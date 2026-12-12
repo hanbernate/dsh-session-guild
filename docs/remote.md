@@ -754,4 +754,85 @@ driver 与隔离工作目录在记录完成后删除；本页保留的是结论�
 该双实例记录使用的是 0.1.0 早期的共享 token 鉴权。当前代码已改为 **Ed25519 签名**：
 出站带 `X-Guild-Node` + 签名头，入站按对方 id 找 profile 里的公钥验签；私钥不出本机，
 token 只作为 `auth: static` 回退。签名/验签、篡改、重放、时钟偏差、公钥配对、SSE 按 peer
-过滤与快速回报竞态由 `node --test` 覆盖；真实桌面端的配对验证由用户在目标机执行后补记。
+过滤与快速回报竞态由 `node --test` 覆盖；真实桌面端的配对验证见第 14 节（2026-12-12 实测）。
+
+## 14. 部署自检：`guild-doctor`
+
+一条命令按段判断「本机 → 对端」断在哪里：
+
+```bash
+node scripts/guild-doctor.mjs                  # 第一个配置的 peer
+node scripts/guild-doctor.mjs winbox           # 指定 peer id 或显示名
+node scripts/guild-doctor.mjs winbox --json    # 机器可读（监控/CI）
+node scripts/guild-doctor.mjs winbox --url http://192.168.0.16:3080   # 临时试别的地址/端口
+```
+
+脚本只读，不会创建密钥或改 profile；`js-yaml` 从 profile 自带的 `node_modules` 解析，
+不为插件新增依赖。退出码：`0` 全通、`2` 有段失败、`1` 用法或配置读取错误。
+
+八段依次执行；某段失败时，依赖它的后续段明确标“跳过”，不会笼统报 failed：
+
+| 段 | 通过的含义 | 失败时通常是什么 |
+|---|---|---|
+| `config` | auth/peer/公钥齐全，本机私钥 0600 | `control.auth` 不是 ed25519；`peers[]` 缺对端公钥；私钥缺失 |
+| `dns` | 主机名解析（IP 字面量跳过） | 主机名拼错、内网 DNS 不解析 |
+| `tcp` | `host:port` 可连 | 对端 DSH 没起、端口不对、防火墙 |
+| `http` | `GET /identity` 返回 200 | 端口通但没挂 guild 路由（反代没放行前缀，或连的是 GUI 端口） |
+| `clock` | 与对端 `Date` 偏差 ≤ 300s | 时钟未同步；超过 5 分钟签名必被拒 |
+| `keys` | 配置的对端公钥 = 对端自报公钥 | 对端换过密钥，本机 profile 没更新 |
+| `sign` | 本机 Ed25519 签名被对端接受 | 对端仍是 static、没登记本机公钥、fingerprint 不匹配、时钟偏差 |
+| `pair` | 本机 trust 表登记了对端公钥 | 收不到对端推送的报告（入站验签缺公钥） |
+
+对端 401 的 `error` 文本 → 断点对照：
+
+| 对端返回 | 断在哪 |
+|---|---|
+| `presented no Authorization: Bearer token` | 对端仍是 `auth: static`，还没切 ed25519 |
+| `is not in the trusted public-key list` | 对端已 ed25519，但没登记本机公钥 |
+| `X-Guild-Key does not match the trusted public key` | 对端存的本机公钥不是本机当前密钥 |
+| `Ed25519 signature did not verify` | 对端存的公钥与本机私钥不配对 |
+| `request timestamp is outside the allowed clock skew` | 时钟偏差 > 5 分钟 |
+| `missing timestamp, nonce, or signature header` | 对端要签名，本机发的是 token（两端 auth 不一致） |
+
+### 14.1 本次真实部署（2026-12-12，LAN）
+
+| | Hub `开发机` | 桌面 `winbox` |
+|---|---|---|
+| 机器 | `liumenghan@192.168.0.52`（Linux） | `LIUMENGHAN-ASRO` / `LiuMenghan-ASROCK-X670E`（Windows 10.19045） |
+| 形态 | `dsh web`，profile `web` | DSH 0.2.2-rc.5 桌面版，profile `desktop` |
+| 监听 | 插件自开 `192.168.0.52:3080`（GUI 只在 `127.0.0.1:3080`） | `control.listen` 自开 `192.168.0.16:3080` |
+| `control.auth` | `ed25519`（token 保留作回退） | `ed25519` |
+| 对方公钥 | winbox `MCow…w3V5_5lmD2SW…` | Hub `MCow…UtY3pgN2oU9x…` |
+
+验证结果：
+
+- `guild_list_workspaces` 列出 `winbox/default-workspace`（`ref: winbox/d19022a6-…`），与 6 个本机工作区并列且带 `[渲染机]` 归属；
+- 从 Hub `guild_publish_quest` 发布 `q-beb2a911`（`read-only`、`unattended`），桌面侧新建普通会话
+  `session-bb4e18aa-…` 真实执行；
+- 报告经推送回到 Hub，`guild_collect` 拿到 hostname / OS 版本 / DSH 版本 / cwd；
+- 失败分段用四种故意坏掉的签名实测：时钟 `-400s`、未知密钥、错误签名、static token，
+  对端分别返回上表四种明确理由。
+
+### 14.2 桌面端（Windows）一次性配对步骤
+
+profile 在 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`，`session-guild` 行：
+
+1. 备份：`Copy-Item cordis.patch.yml "cordis.patch.yml.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"`；
+2. 在 `control` 里加 `auth: ed25519`（`privateKeyFile` 可省略，默认 `%USERPROFILE%\.dsh\session-guild\node-key.pem`，
+   首次启动自动生成，0600/仅当前用户）；
+3. `peers[]` / `control.peers[]` 里给 Hub 加 `publicKey: <Hub 的 node-key.pub>`；
+4. 保存（`patchReload: live` 热重载，无需重启桌面 app）；
+5. 自检：`curl http://<本机IP>:3080/guild-remote/v1/identity` 应返回
+   `{"ok":true,...,"auth":"ed25519","publicKey":"...","fingerprint":"..."}`；
+6. 回退：把 `control.auth` 改回 `static`（两端必须同时），或恢复第 1 步的备份。
+
+Windows 上的密钥权限：插件写私钥时传的是 `0600`，但 **Node 在 Windows 上不执行 mode**，
+文件继承 `%USERPROFILE%\.dsh` 的 ACL（实测：SYSTEM / Administrators / 当前用户 都是继承的
+完全控制，没有 Everyone/Users）。想收紧到“只有本人”：
+
+```powershell
+icacls "$env:USERPROFILE\.dsh\session-guild\node-key.pem" /inheritance:r /grant:r "$($env:USERNAME):(R)"
+icacls "$env:USERPROFILE\.dsh\session-guild\node-key.pem"   # 复核：只剩当前用户
+```
+
+Linux/macOS 上 `stat -c %a` 应为 `600`，`guild-doctor` 的 `config` 段会把它打出来。

@@ -250,8 +250,12 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - **对等直连需要网络可达。** 发起端只做出站连接，因此发起端在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
   `ctx.webServer` 或 `control.listen`；发起端需要 `sessionController`。
-- **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `StaticTokenAuth`；鉴权/权限契约已独立
-  在 `lib/remote/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
+- **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `Ed25519Auth`（推荐，私钥不出本机、
+  对端只存公钥）与 `StaticTokenAuth`（回退）；鉴权/权限契约已独立在
+  `lib/remote/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
+- **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <peer>` 按
+  config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见
+  [docs/remote.md](docs/remote.md) §14。
 - **受托会话默认只读。** 你要在受托会话里放权，或把 `defaultPermissionPreset`
   设成可写预设。插件不会绕过沙箱或审批策略。
 - **默认不弹确认卡。** 任何已注册工作区都可以接收委托；如果这对你的部署太宽松，
@@ -346,5 +350,5 @@ provenance，发布版本会链接回本仓库和提交。
 - [docs/architecture.md](docs/architecture.md) — 各代码文件的用途与状态模型
 - [docs/compatibility.md](docs/compatibility.md) — 适配器矩阵与降级行为
 - [docs/limitations.md](docs/limitations.md) — 详细限制
-- [docs/remote.md](docs/remote.md) — 跨机委托：配置、协议、安全、网络条件与双实例 E2E
+- [docs/remote.md](docs/remote.md) — 跨机委托：配置、协议、安全、网络条件、链路自检与真实 E2E
 

@@ -19,7 +19,8 @@
     "icon.svg",
     "COMPATIBILITY.md",
     "README.md",
-    "README.zh-CN.md"
+    "README.zh-CN.md",
+    "scripts"
   ],
   "keywords": [
     "dsh",
@@ -44,7 +45,8 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check index.js && for f in lib/*.js lib/tools/*.js lib/remote/*.js; do node --check \"$f\" || exit 1; done"
+    "check": "node --check index.js && for f in lib/*.js lib/tools/*.js lib/remote/*.js; do node --check \"$f\" || exit 1; done",
+    "doctor": "node scripts/guild-doctor.mjs"
   },
   "repository": {
     "type": "git",

@@ -217,11 +217,14 @@ export function apply(ctx, config = {}) {
     return () => runtime.inbox.close()
   })
 
-  // Receiver side: one authenticated prefix route on the existing web server.
-  // `webServer` is optional (headless/desktop compositions have none), so it is
-  // injected separately instead of being a hard dependency.
+  // Receiver side. A configured `control.listen` always opens its own port
+  // (desktop hosts expose only a loopback web server); otherwise the route is
+  // registered on the host web server. `webServer` stays optional, so the
+  // plugin never hard-depends on it.
   if (runtime.settings.control?.enabled === true) {
-    if (typeof ctx.inject === 'function') {
+    if (runtime.settings.control.listen !== undefined) {
+      mountRemoteControl({ ctx, scope: ctx, runtime })
+    } else if (typeof ctx.inject === 'function') {
       ctx.inject(['webServer'], scope => mountRemoteControl({ ctx, scope, runtime }))
     } else {
       mountRemoteControl({ ctx, scope: ctx, runtime })

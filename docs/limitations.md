@@ -105,8 +105,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - **直连需要网络可达。** 发起端只做出站 HTTP/SSE，因此发起端在 NAT 后没问题；远端在
   NAT 后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的服务中继。控制路由默认
   明文 HTTP；公网使用必须配 TLS 或反代。
-- **接收端需要 `ctx.webServer`。** 只有 `dsh web` 形态提供 HTTP 监听器；headless 或
-  纯桌面 `file://` 组合没有它，`control.enabled` 会记录不可用并禁用接收端。
+- **接收端需要 `ctx.webServer` 或 `control.listen`。** `dsh web` 复用它的 HTTP 监听器；
+  桌面版宿主自带的 web server 只在 loopback，必须配 `control.listen` 让插件新开一个固定
+  LAN 端口；两者都没有的 headless/纯 `file://` 组合会记录不可用并禁用接收端。
 - **发起端需要 `sessionController`。** 没有 Session 服务的宿主只注册
   `guild_list_workspaces`；shipped `headless` profile 默认不挂载该服务，因此不能作为
   发起端（发现仍可用）。本机没有 `workspaceRegistry` 时，远端发布照常工作，本机发布

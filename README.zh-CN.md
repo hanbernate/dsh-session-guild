@@ -71,8 +71,14 @@
       nodeId: winbox
       nodeName: 渲染机
       allowedPermissions: [read-only, workspace-write]
+      # 桌面版：插件自己开一个固定 LAN 端口
+      # listen:
+      #   host: 192.168.1.20
+      #   port: 3099
 ```
 
+桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
+`control.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。
 之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`），
 `guild_publish_quest` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承发起端
 权限：显式 `permission` 由远端目录与上限核定，省略时用**远端**默认权限。报告通过
@@ -89,7 +95,7 @@
 
 - 要求 **DSH ≥ 0.1.5-rc.1**；本包 **0.1.0** 在发布时选模型、追加轮次、按字节预算的委托标题、`mode` 回报模式（`review` / `unattended`）之外，新增跨机委托
 - 无额外 npm 依赖；需要 DSH 的 `permission-presets` 插件（`ctx.permissionPresets`）
-- 跨机接收端需要 `ctx.webServer`（`dsh web` 形态）；headless/纯桌面没有 HTTP 监听器，不能作为接收端
+- 跨机接收端需要 `ctx.webServer` **或** `control.listen`：`dsh web` 复用 web server；桌面版用插件自己的固定 LAN 监听器；两者都没有的 headless/纯 `file://` 不能作为接收端
 - 跨机发起端需要 `sessionController`；headless profile 默认不挂载它，不能作为发起端（发现工具仍可用）
 - 回报默认经 DSH 的后台任务插件（`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`）送达；
   缺少它们时自动退回消息投递
@@ -187,7 +193,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 | `requireApproval` | `false` | 新建受托会话前是否弹确认卡 |
 | `approveAppend` | `false` | 每条追加指令是否也要确认 |
 | `peers` | `[]` | 远端 DSH 节点列表；`workspace` 用 `peerId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
-| `control` | `{enabled:false}` | 接收端控制路由；配置 token 后才启用，详见 [docs/remote.md](docs/remote.md) |
+| `control` | `{enabled:false}` | 接收端控制路由；配 token 后启用；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
 
 委托文本和回报摘要没有插件层的长度上限，需要多长由模型自行决定；宿主自身的
 工具输出策略仍会限制单次工具结果展示给模型的大小。
@@ -219,7 +225,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   不会自动判失败。
 - **对等直连需要网络可达。** 发起端只做出站连接，因此发起端在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
-  `ctx.webServer`；发起端需要 `sessionController`。
+  `ctx.webServer` 或 `control.listen`；发起端需要 `sessionController`。
 - **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `StaticTokenAuth`；鉴权/权限契约已独立
   在 `lib/remote/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
 - **受托会话默认只读。** 你要在受托会话里放权，或把 `defaultPermissionPreset`

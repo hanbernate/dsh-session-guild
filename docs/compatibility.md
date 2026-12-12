@@ -34,7 +34,9 @@
 ## 跨机委托
 
 - **接收端**需要 `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）来注册
-  `/guild-remote/v1` 控制路由；headless/纯桌面 `file://` 没有 HTTP 监听器，接收端禁用。
+  `/guild-remote/v1` 控制路由，**或**配置 `control.listen` 让插件自己开一个 HTTP(S)
+  监听器。桌面版宿主有自己的 web server，但它绑在 loopback，必须走 `control.listen`；
+  headless/纯 `file://` 两者都没有，接收端禁用。
 - **发起端**需要 `sessionController` 来挂载六个 Session 工具；没有它时只注册
   `guild_list_workspaces`。shipped `headless` profile 默认不挂载 `sessionController`，
   因此不能作为发起端（本页的 E2E 因此用 web 实例作发起端，并用临时 driver 代替模型）。

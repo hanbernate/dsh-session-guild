@@ -339,6 +339,27 @@ async function pair(t, { receiverConfig = {}, initiatorConfig = {}, initiatorOpt
   return { tmp, receiver, initiator, server }
 }
 
+async function freePort() {
+  const probe = createServer()
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
+  const port = probe.address().port
+  await new Promise(resolve => probe.close(resolve))
+  return port
+}
+
+async function waitForHealth(peer, attempts = 100) {
+  let last
+  for (let index = 0; index < attempts; index += 1) {
+    try {
+      return await requestJson(peer, { route: '/health' })
+    } catch (error) {
+      last = error
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
+  throw last
+}
+
 const peerConfig = port => ({
   id: 'win',
   name: '渲染机',
@@ -700,4 +721,71 @@ test('per-peer tokens receive only their own report events', async t => {
   await waitFor(eventsB)
   assert.equal(eventsB[0].questId, 'q-b')
   assert.equal(eventsA.filter(event => event.questId === 'q-b').length, 0)
+})
+
+test('config: control.listen requires a concrete interface and a valid port', () => {
+  const valid = normalizeConfig({
+    control: { enabled: true, token: TOKEN, listen: { host: '192.168.1.20', port: 3099 } },
+  })
+  assert.deepEqual(valid.control.listen, { host: '192.168.1.20', port: 3099 })
+  const wildcard = normalizeConfig({
+    control: { enabled: true, token: TOKEN, listen: { host: '0.0.0.0', port: 3099 } },
+  })
+  assert.equal(wildcard.control.listen, undefined)
+  assert.ok(wildcard.controlErrors.some(message => message.includes('wildcard')))
+  const hostname = normalizeConfig({
+    control: { enabled: true, token: TOKEN, listen: { host: 'localhost', port: 3099 } },
+  })
+  assert.equal(hostname.control.listen, undefined)
+  assert.ok(hostname.controlErrors.some(message => message.includes('literal')))
+})
+
+test('control.listen opens a dedicated listener even when a host web server exists', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-dedicated-'))
+  const port = await freePort()
+  const receiver = makeFixture({
+    config: {
+      defaultPermissionPreset: 'read-only',
+      control: {
+        enabled: true,
+        token: TOKEN,
+        nodeId: 'win',
+        nodeName: '渲染机',
+        path: '/guild-remote/v1',
+        ledgerFile: join(tmp, 'ledger.json'),
+        listen: { host: '127.0.0.1', port },
+      },
+    },
+    workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
+    webServer: true,
+  })
+  t.after(async () => {
+    for (const cleanup of receiver.cleanups) {
+      try { cleanup() } catch {}
+    }
+    await rm(tmp, { recursive: true, force: true })
+  })
+  assert.equal(receiver.handler(), undefined, 'control.listen must not register on the host web server')
+  const peer = { id: 'win', name: '渲染机', url: `http://127.0.0.1:${port}`, path: '/guild-remote/v1', token: TOKEN, timeoutMs: 3000 }
+  const health = await waitForHealth(peer)
+  assert.equal(health.ok, true)
+  assert.equal(health.node.id, 'win')
+  const listed = await requestJson(peer, { route: '/workspaces' })
+  assert.deepEqual(listed.workspaces, [{ id: 'w-video', title: 'video', path: '/ws/video' }])
+  const created = await requestJson(peer, {
+    method: 'POST',
+    route: '/quests',
+    body: {
+      protocol: 1,
+      questId: 'q-dedicated',
+      workspace: 'w-video',
+      title: 'dedicated',
+      quest: 'x',
+      mode: 'unattended',
+      client: { sessionId: 'S1', title: 'client' },
+      initiator: { nodeId: 'linux', nodeName: '开发机' },
+    },
+  })
+  assert.equal(created.ok, true)
+  assert.equal(receiver.created.length, 1)
 })

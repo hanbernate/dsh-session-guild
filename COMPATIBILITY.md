@@ -13,8 +13,8 @@
 > 在 `0.2.2-rc.5` 上复核。**0.1.0 新增跨机委托**：本机行为不变，新增接收端
 > `ctx.webServer` 控制路由、发起端 SSE 链路、鉴权/权限契约与幂等账本；2026-12-12 在
 > `0.2.2-rc.5` 上用两个隔离 `DSH_HOME`/两个 web 实例跑通“发布 → 远端普通会话 →
-> 模型执行 → `guild_report` 含 artifacts → 发起端回收”。套件 86/86（2026-12-12 本地
-> `node --test`，含 13 个跨机集成用例）。跨机 E2E 记录见 [docs/remote.md](docs/remote.md)。
+> 模型执行 → `guild_report` 含 artifacts → 发起端回收”。套件 88/88（2026-12-12 本地
+> `node --test`，含 15 个跨机集成用例）。跨机 E2E 记录见 [docs/remote.md](docs/remote.md)。
 测试日期：2026-11-15（完整矩阵）；复核日期：2026-11-19（`0.2.2-rc.5`，0.0.2）
 测试环境：npm 发布的各 DSH rc 包，每个版本使用独立 `DSH_HOME`、私有 store 与非 3080 端口。生产 checkout 与 3080 服务全程未触碰；一次性产物不属于本仓库。
 
@@ -33,7 +33,7 @@
 
 | 能力 | 作用 | 缺失时 |
 |---|---|---|
-| `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`） | 接收端注册 `/guild-remote/v1` 控制路由 | `control.enabled` 记录“不可用”，接收端禁用；headless/纯桌面不能接收 |
+| `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）**或** `control.listen` | 接收端注册 `/guild-remote/v1` 控制路由（复用 web server 或插件自开固定端口） | `control.enabled` 记录“不可用”，接收端禁用；桌面版必须配 `control.listen` |
 | `sessionController.create/prompt` | 发起端 Mount 六个 Session 工具；接收端创建受托会话 | 只注册 `guild_list_workspaces`，不假装能委托 |
 | `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是发起端硬依赖**：有 peer 时远端发现/发布照常；本机发布报明确错误 |
 | `permissionPresets` | 接收端解析默认权限与 `allowedPermissions` | 接收端无法核定权限，publish 返回明确错误 |
@@ -79,7 +79,7 @@
 | 0.2.0-rc.2 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 同上，cwd 用会话头 |
 | 0.2.1-rc.5 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 有 `workingDirectory.get`，仍无 `state` |
 | 0.2.2-rc.3 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 完整：`state` + `when` + 双归档事件 |
-| 0.2.2-rc.5 | ✅ | ✅（7 个工具由单测覆盖；宿主无 HTTP 工具列表接口） | 未重跑 | 未重跑 | 未重跑 | 未重跑 | 0.0.2 复核：rc.3→rc.5 插件调用面仅版本号变化，仍选 `latest`；rc.4/rc.5 只改 web-search 默认与 LiveShare 修复；发布版 86/86 单测（0.1.0） |
+| 0.2.2-rc.5 | ✅ | ✅（7 个工具由单测覆盖；宿主无 HTTP 工具列表接口） | 未重跑 | 未重跑 | 未重跑 | 未重跑 | 0.0.2 复核：rc.3→rc.5 插件调用面仅版本号变化，仍选 `latest`；rc.4/rc.5 只改 web-search 默认与 LiveShare 修复；发布版 88/88 单测（0.1.0） |
 
 ## 能力首次出现版本
 

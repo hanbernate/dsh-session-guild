@@ -36,7 +36,7 @@ GuildEndpoint {
 }
 ```
 
-- 本期实现 `DirectEndpoint`：打在对端 `ctx.webServer` 上的一条控制路由。
+- 本期实现 `DirectEndpoint`：打在对端 `ctx.webServer` 上的一条控制路由；桌面版对端则用插件自己的 `control.listen` 监听器（见 2.4）。
 - 未来实现 `ServiceEndpoint`：节点主动外连服务并注册；服务负责中继、发现、离线暂存。
   工具层不感知两者差异。
 - 鉴权与权限判定已经从传输里剥离（见第 4 节），因此接入 DSH 0.2.3 的远程鉴权时只需
@@ -85,6 +85,11 @@ GuildEndpoint {
       nodeId: winbox                   # 默认 os.hostname()
       nodeName: 渲染机
       path: /guild-remote/v1
+      # 桌面版/无可用 webServer 时：插件自己开一个固定 LAN 端口
+      # listen:
+      #   host: 192.168.1.20
+      #   port: 3099
+      #   tls: { certFile: C:/dsh/cert.pem, keyFile: C:/dsh/key.pem }
       allowedPermissions: [read-only, workspace-write]  # 可选权限上限
       allowedWorkspaces: [w-video]                       # 可选工作区白名单
       maxBodyBytes: 1048576
@@ -104,7 +109,35 @@ GuildEndpoint {
 反向 B→A 需要 B 再配 A（`peers: [A]`）。这是有意的：不做 TOFU、不做隐式互信、不做
 `guild_pair` 工具。配对/信任就是配置；第一次 publish 即验证联通性。
 
-### 2.4 热加载
+### 2.4 桌面版：`control.listen`
+
+桌面版宿主**有** `ctx.webServer`，但它被 Electron 绑在 `127.0.0.1:0`（随机端口），只服务自己的窗口，
+外部不可达。桌面版要作为接收端时，配置一个插件自己的监听器：
+
+```yaml
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      token: !!js process.env.GUILD_TOKEN_WINBOX
+      nodeId: winbox
+      nodeName: 渲染机
+      listen:
+        host: 192.168.1.20   # 桌面机的 LAN IP，必须是具体网卡地址
+        port: 3099           # 固定端口；防火墙放行入站 TCP
+        # tls: { certFile: C:/dsh/cert.pem, keyFile: C:/dsh/key.pem }
+```
+
+选择规则（代码里显式判断）：
+
+- 配了 `control.listen` → **新开**一个插件专属 HTTP(S) 监听器，不注册到宿主的 `webServer`；
+- 没配 `control.listen` → 复用 `ctx.webServer`（`dsh web` 的常规情况）；
+- 两者都没有 → 记录“control 不可用”并禁用接收端。
+
+监听器的生命周期与桌面 app 一致：app 启动时开始监听，app 退出/插件卸载时关闭。端口、防火墙、
+自启动见第 11 节。桌面 app 仍然照常提供它自己的 GUI；这个监听器只暴露 guild 控制路由，不暴露 GUI API。
+
+### 2.5 热加载
 
 DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重载插件行，
 新配置随下一次工具调用生效，无需重启进程。profile 未开 live reload 时重启生效。
@@ -321,8 +354,9 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 ### 传输加密
 
-- 远端 `ctx.webServer` 配 `tls`（`certFile`/`keyFile`）即 HTTPS；发起端 `url` 写
-  `https://`，自签证书用 `peer.caFile`。
+- 复用 `ctx.webServer` 时，给 web server 配 `tls`（`certFile`/`keyFile`）即 HTTPS；
+  用 `control.listen` 时，把证书放在 `control.listen.tls`（同样 `certFile`/`keyFile`）。
+  发起端 `url` 写 `https://`，自签证书用 `peer.caFile`。
 - 未配 TLS 时是明文 HTTP：token、委托正文、报告都可被同网段嗅探。**只应在受信
   LAN/VPN 使用，或走 `ssh -L` / 反向代理 HTTPS。**
 - `insecure: true` 仅用于调试，配置会记录一条告警。
@@ -355,14 +389,15 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 ## 11. 生命周期、端口与自启动
 
-- 远端只需运行 `dsh web`（web profile）；控制路由挂在它已有的 `ctx.webServer` 上，
-  随进程启动/退出，**端口就是远端 Web GUI 端口**。
-- `headless`/纯桌面 `file://` 组合没有 `webServer`：插件会记录“control 不可用”并禁用
-  接收端，不会假装可用。
+- `dsh web` 形态：控制路由挂在它已有的 `ctx.webServer` 上，随进程启动/退出，**端口就是
+  Web GUI 端口**。
+- 桌面版形态：配 `control.listen` 后插件自己开固定端口；监听器随桌面 app 启动/退出。
+  桌面 app 保持运行即可，不需要额外进程。
+- 两者都没有（headless/纯 `file://`）：插件记录“control 不可用”并禁用接收端，不会假装可用。
 - Windows 自启动（任选）：
-  - 任务计划程序：登录时运行 `dsh web --no-open --port 3080`；
-  - NSSM 注册为服务（开机即起，无需登录）；
-  - `shell:startup` 快捷方式（仅登录后）。
+  - `dsh web`：任务计划程序登录时运行 `dsh web --no-open --host <LAN IP> --port 3080`；
+  - 桌面版：把桌面 app 加入启动项（或任务计划程序启动桌面 app），`control.listen` 随 app 启动；
+  - NSSM 注册为服务只适用于 `dsh web`（桌面 app 是 GUI，不适合做服务）。
 - Linux：systemd user unit，`ExecStart=/usr/local/bin/dsh web --no-open --port 3080`，
   `Restart=on-failure`。
 - 健康检查：`GET {path}/health` + Bearer token。
@@ -372,7 +407,7 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 - **文件不跨机传输**：报告只带远端路径与存在性/大小。
 - **一次发布一个目标**：peer 可以很多，但广播/竞价/首个接受者属于未来的公会服务。
 - **对等直连需要可达性**：双向 NAT 需要隧道或服务中继。
-- **接收端需要 `ctx.webServer`**：headless/纯桌面不能作为接收端。
+- **接收端需要 `ctx.webServer` 或 `control.listen`**：`dsh web` 可复用 web server；桌面版必须配 `control.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。
 - **发起端需要 `sessionController`**：只有发现工具在没有 Session 服务的宿主上可用；
   headless profile 默认不挂载该服务，不能作为发起端（见 E2E 记录）。
 - **DSH 0.2.3 远程鉴权适配未实现**：当前只实现 `StaticTokenAuth`；`DshRemoteAuth`
@@ -488,9 +523,13 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
    }
    ```
 
+本记录使用的是 `dsh web` 复用 `ctx.webServer` 的形态；桌面版 `control.listen` 的
+“新开监听器、不注册到宿主 webServer”路径由 15 项跨机集成用例覆盖（`node --test`），
+尚未在真实 Electron 桌面 app 上重跑。
+
 结论：控制路由、鉴权、远端普通会话创建、标题、权限写入、模型执行、`guild_report`
 （含 artifacts）、状态查询与发起端回收在真实双实例上全部跑通。临时 `DSH_HOME`、
 driver 与隔离工作目录在记录完成后删除；本页保留的是结论与可复现步骤，不依赖临时路径。
 
 该记录在 0.1.0 功能代码上完成；之后加固的“幂等账本先写、每 peer SSE 事件过滤、
-快速回报竞态结算”由 86 项 `node --test` 覆盖（其中 13 项是跨机集成用例）。
+快速回报竞态结算”由 88 项 `node --test` 覆盖（其中 15 项是跨机集成用例）。

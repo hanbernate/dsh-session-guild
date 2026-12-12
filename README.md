@@ -85,8 +85,15 @@ side is enough for one-way publishing):
       nodeId: winbox
       nodeName: renderbox
       allowedPermissions: [read-only, workspace-write]
+      # desktop: open a dedicated fixed LAN port
+      # listen:
+      #   host: 192.168.1.20
+      #   port: 3099
 ```
 
+The desktop host's own web server is loopback-only, so a desktop receiver must set
+`control.listen` (the plugin opens a new listener instead of registering on the
+host web server); a `dsh web` receiver needs no `listen`.
 `guild_list_workspaces` then lists local and remote workspaces side by side
 (remote rows carry `peer`/`ref`), and `guild_publish_quest` accepts
 `workspace: "winbox/<workspaceId>"`. The receiver never inherits the
@@ -111,8 +118,7 @@ security, network conditions, lifecycle, and the two-instance end-to-end record.
 - Reports travel through the DSH background-job plugins (`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`);
   without them the plugin falls back to message delivery
 - No new commands or UI to learn; the assistant uses the plugin on your behalf
-- A remote receiver needs `ctx.webServer` (the `dsh web` shape); a headless or
-  file:// desktop composition has no HTTP listener and cannot receive quests
+- A remote receiver needs `ctx.webServer` **or** `control.listen`: `dsh web` reuses its web server, while the desktop app opens its own fixed LAN listener; a composition with neither cannot receive quests
 - A remote initiator needs `sessionController`; the shipped headless profile does
   not mount it (discovery still works there)
 - Every registered workspace can host a quest by default

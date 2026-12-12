@@ -728,6 +728,18 @@ test('config: control.listen requires a concrete interface and a valid port', ()
     control: { enabled: true, token: TOKEN, listen: { host: '192.168.1.20', port: 3099 } },
   })
   assert.deepEqual(valid.control.listen, { host: '192.168.1.20', port: 3099 })
+  assert.deepEqual(
+    normalizeConfig({ control: { enabled: true, token: TOKEN, listen: true } }).control.listen,
+    { port: 3080 },
+  )
+  assert.deepEqual(
+    normalizeConfig({ control: { enabled: true, token: TOKEN, listen: { port: 3099 } } }).control.listen,
+    { port: 3099 },
+  )
+  assert.deepEqual(
+    normalizeConfig({ control: { enabled: true, token: TOKEN, listen: { host: '192.168.1.20' } } }).control.listen,
+    { host: '192.168.1.20', port: 3080 },
+  )
   const wildcard = normalizeConfig({
     control: { enabled: true, token: TOKEN, listen: { host: '0.0.0.0', port: 3099 } },
   })

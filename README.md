@@ -85,15 +85,18 @@ side is enough for one-way publishing):
       nodeId: winbox
       nodeName: renderbox
       allowedPermissions: [read-only, workspace-write]
-      # desktop: open a dedicated fixed LAN port
-      # listen:
-      #   host: 192.168.1.20
-      #   port: 3099
+      # desktop: open a dedicated LAN port
+      # listen: true            # auto non-loopback IPv4, default port 3080
+      # or { host: 192.168.1.20, port: 3099 }
 ```
 
-The desktop host's own web server is loopback-only, so a desktop receiver must set
-`control.listen` (the plugin opens a new listener instead of registering on the
-host web server); a `dsh web` receiver needs no `listen`.
+`listen.host` may be omitted (the plugin picks the first non-loopback IPv4,
+preferring a private range) and `listen.port` defaults to the DSH web port 3080.
+`peers[].url` names the other machine's IP and port. Once both sides are
+configured, have the desktop publish the first quest to the hub; the hub replies
+with a return quest and the pair is verified. The desktop host's own web server
+is loopback-only, so a desktop receiver must set `control.listen`; a `dsh web`
+receiver needs no `listen`.
 `guild_list_workspaces` then lists local and remote workspaces side by side
 (remote rows carry `peer`/`ref`), and `guild_publish_quest` accepts
 `workspace: "winbox/<workspaceId>"`. The receiver never inherits the

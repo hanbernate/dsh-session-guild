@@ -71,14 +71,17 @@
       nodeId: winbox
       nodeName: 渲染机
       allowedPermissions: [read-only, workspace-write]
-      # 桌面版：插件自己开一个固定 LAN 端口
-      # listen:
-      #   host: 192.168.1.20
-      #   port: 3099
+      # 桌面版：插件自己开 LAN 端口
+      # listen: true            # 自动选非 loopback IPv4，端口默认 3080
+      # 或者 { host: 192.168.1.20, port: 3099 }
 ```
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
 `control.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。
+`listen` 的 `host` 可省略：插件自动选第一个非 loopback IPv4（优先 192.168/10/172.16-31）；
+`port` 省略时用 DSH 默认 3080。`peers[].url` 写对方的 IP:端口；两边都配好后，桌面端先发
+一条委托到 Hub 验证联通，Hub 再发一条回程委托，配对完成。
+
 之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`），
 `guild_publish_quest` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承发起端
 权限：显式 `permission` 由远端目录与上限核定，省略时用**远端**默认权限。报告通过

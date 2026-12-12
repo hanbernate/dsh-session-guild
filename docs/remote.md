@@ -85,10 +85,12 @@ GuildEndpoint {
       nodeId: winbox                   # 默认 os.hostname()
       nodeName: 渲染机
       path: /guild-remote/v1
-      # 桌面版/无可用 webServer 时：插件自己开一个固定 LAN 端口
-      # listen:
+      # 桌面版/需要独立端口时：插件自己开一个 LAN 端口
+      # listen: true                 # 自动选非 loopback IPv4，端口 3080
+      # listen: { port: 3099 }       # 自动 host，指定端口
+      # listen:                       # 两者都指定
       #   host: 192.168.1.20
-      #   port: 3099
+      #   port: 3080
       #   tls: { certFile: C:/dsh/cert.pem, keyFile: C:/dsh/key.pem }
       allowedPermissions: [read-only, workspace-write]  # 可选权限上限
       allowedWorkspaces: [w-video]                       # 可选工作区白名单
@@ -109,6 +111,16 @@ GuildEndpoint {
 反向 B→A 需要 B 再配 A（`peers: [A]`）。这是有意的：不做 TOFU、不做隐式互信、不做
 `guild_pair` 工具。配对/信任就是配置；第一次 publish 即验证联通性。
 
+### 2.3.1 两个地址别混淆
+
+| 配置 | 含义 | 示例 |
+|---|---|---|
+| `control.listen.host` / `port` | **本机监听地址**：别人连你时用的 IP/端口 | `192.168.1.20:3080` |
+| `peers[].url` | **你要连的远端地址**：对方的监听地址 | `http://192.168.1.10:3080` |
+
+桌面端先发委托时，`peers[].url` 写 Hub 的 `control.listen` 地址；Hub 回程委托时，
+`peers[].url` 写桌面端的 `control.listen` 地址。两边各自只写“对方”的 IP/端口。
+
 ### 2.4 桌面版：`control.listen`
 
 桌面版宿主**有** `ctx.webServer`，但它被 Electron 绑在 `127.0.0.1:0`（随机端口），只服务自己的窗口，
@@ -122,22 +134,55 @@ GuildEndpoint {
       token: !!js process.env.GUILD_TOKEN_WINBOX
       nodeId: winbox
       nodeName: 渲染机
-      listen:
-        host: 192.168.1.20   # 桌面机的 LAN IP，必须是具体网卡地址
-        port: 3099           # 固定端口；防火墙放行入站 TCP
-        # tls: { certFile: C:/dsh/cert.pem, keyFile: C:/dsh/key.pem }
+      listen: true           # 或 { host: 192.168.1.20, port: 3080 }
+                             # 省略 host 时自动选非 loopback IPv4；
+                             # 省略 port 时用 DSH 默认 3080
 ```
 
 选择规则（代码里显式判断）：
 
-- 配了 `control.listen` → **新开**一个插件专属 HTTP(S) 监听器，不注册到宿主的 `webServer`；
+- 配了 `control.listen`（`true`、`{}` 或对象）→ **新开**一个插件专属 HTTP(S) 监听器，
+  不注册到宿主的 `webServer`；
 - 没配 `control.listen` → 复用 `ctx.webServer`（`dsh web` 的常规情况）；
 - 两者都没有 → 记录“control 不可用”并禁用接收端。
+
+`listen.host` 为什么存在：它决定监听**哪块网卡**。不写时插件自动选第一个非
+loopback IPv4（优先 192.168/10/172.16-31），启动日志会打印最终地址；多网卡/多 VPN
+时用 `host` 明确指定。`listen.port` 不写时用 **DSH 默认端口 3080**；如果 3080 被本机
+别的进程占用，设一个别的端口。
 
 监听器的生命周期与桌面 app 一致：app 启动时开始监听，app 退出/插件卸载时关闭。端口、防火墙、
 自启动见第 11 节。桌面 app 仍然照常提供它自己的 GUI；这个监听器只暴露 guild 控制路由，不暴露 GUI API。
 
-### 2.5 热加载
+### 2.5 配对：桌面端先发一条委托
+
+两边都配好监听和 peer 后，用桌面端先发一条委托来验证/建立配对：
+
+```
+桌面端（winbox）                                   Hub（我们）
+control.listen: true                              control.listen: true
+peers: [{ id: hub, url: http://<我们>:3080, token }]   peers: [{ id: winbox, url: http://<桌面>:3080, token }]
+
+  桌面端 agent 调 guild_publish_quest
+  workspace: "hub/<workspaceId>"  ───────────────▶  Hub 收到，建普通会话
+                                                    （我们这边侧栏可见）
+  ◀──── 我们再用 guild_publish_quest ───────────────
+        workspace: "winbox/<workspaceId>"
+```
+
+- 这是一条**普通委托**，不是 `guild_pair` 工具；配对就是“两边配置 + 第一封委托验证联通”。
+- 桌面端先发，证明桌面→Hub 通；Hub 再发一封回去，证明 Hub→桌面通。两边都收到过对方的
+  委托，配对完成。
+- Hub 需要知道桌面端的 `url`（`http://<桌面IP>:<端口>`）和 token；如果还没配，先把桌面端
+  的 `control.listen` 地址和 token 加进 Hub 的 `peers`，再发回程委托。
+- 两边端口默认都是 3080，但地址不同（各自 LAN IP），不冲突；如果同一台机器跑两个实例，
+  用不同端口。
+
+如果希望“桌面端第一封委托自动把桌面端 endpoint 注册进 Hub 的 peers”，需要额外做一个
+配对请求/审批（携带 endpoint 与配对 token，Hub 本地确认后才信任）。当前版本没有自动
+注册；这属于安全敏感的扩展，等你确认要不要做。
+
+### 2.6 热加载
 
 DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重载插件行，
 新配置随下一次工具调用生效，无需重启进程。profile 未开 live reload 时重启生效。

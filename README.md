@@ -89,14 +89,13 @@ side is enough for one-way publishing):
       token: !!js process.env.GUILD_TOKEN_WINBOX    # this node's identity
       nodeId: winbox
       nodeName: renderbox
-      peers:                                        # trusted callers
-        - id: hub
-          name: hub
-          token: !!js process.env.GUILD_TOKEN_HUB   # the hub's identity
+      listen: true                                    # the desktop opens a LAN port
       allowedPermissions: [read-only, workspace-write]
-      # desktop: open a dedicated LAN port
-      # listen: true            # auto non-loopback IPv4, default port 3080
-      # or { host: 192.168.1.20, port: 3099 }
+    peers:                                            # one table: outbound target + trusted peer
+      - id: hub
+        name: hub
+        url: http://192.168.1.10:3080                 # the hub's listener
+        token: !!js process.env.GUILD_TOKEN_HUB       # the hub's identity
 ```
 
 Identity is **1 + n tokens**: `control.token` is this node's identity (presented

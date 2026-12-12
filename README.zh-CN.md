@@ -75,14 +75,13 @@
       token: !!js process.env.GUILD_TOKEN_WINBOX    # 本机身份 token
       nodeId: winbox
       nodeName: 渲染机
-      peers:                                        # 信任的调用方
-        - id: hub
-          name: 开发机
-          token: !!js process.env.GUILD_TOKEN_HUB   # Hub 身份 token
+      listen: true                                    # 桌面版自开 LAN 端口
       allowedPermissions: [read-only, workspace-write]
-      # 桌面版：插件自己开 LAN 端口
-      # listen: true            # 自动选非 loopback IPv4，端口默认 3080
-      # 或者 { host: 192.168.1.20, port: 3099 }
+    peers:                                            # 同一张表：出站目标 + 信任对端
+      - id: hub
+        name: 开发机
+        url: http://192.168.1.10:3080                 # Hub 监听地址
+        token: !!js process.env.GUILD_TOKEN_HUB       # Hub 身份 token
 ```
 
 身份模型是 **1+n 个 token**：`control.token` 是本机身份（出站时发送），`peers[].token`

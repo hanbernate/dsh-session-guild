@@ -67,28 +67,42 @@ The initiator configures a peer; the receiver enables its control route (one
 side is enough for one-way publishing):
 
 ```yaml
-# initiator
-- id: session-guild
-  config:
-    peers:
-      - id: winbox
-        name: renderbox
-        url: http://192.168.1.20:3080
-        token: !!js process.env.GUILD_TOKEN_WINBOX
-
-# receiver
+# initiator (hub)
 - id: session-guild
   config:
     control:
       enabled: true
-      token: !!js process.env.GUILD_TOKEN_WINBOX
+      nodeId: hub
+      token: !!js process.env.GUILD_TOKEN_HUB       # this node's identity
+      listen: true                                   # the hub receives the desktop's first quest
+    peers:
+      - id: winbox
+        name: renderbox
+        url: http://192.168.1.20:3080
+        token: !!js process.env.GUILD_TOKEN_WINBOX  # the peer's identity
+
+# receiver (desktop)
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      token: !!js process.env.GUILD_TOKEN_WINBOX    # this node's identity
       nodeId: winbox
       nodeName: renderbox
+      peers:                                        # trusted callers
+        - id: hub
+          name: hub
+          token: !!js process.env.GUILD_TOKEN_HUB   # the hub's identity
       allowedPermissions: [read-only, workspace-write]
       # desktop: open a dedicated LAN port
       # listen: true            # auto non-loopback IPv4, default port 3080
       # or { host: 192.168.1.20, port: 3099 }
 ```
+
+Identity is **1 + n tokens**: `control.token` is this node's identity (presented
+outbound); `peers[].token` / `control.peers[].token` are the identities of
+trusted peers (verified inbound). There is no shared token, and this node's
+token is never accepted as an inbound credential.
 
 `listen.host` may be omitted (the plugin picks the first non-loopback IPv4,
 preferring a private range) and `listen.port` defaults to the DSH web port 3080.

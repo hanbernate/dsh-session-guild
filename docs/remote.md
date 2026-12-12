@@ -44,82 +44,122 @@ GuildEndpoint {
 
 ## 2. 配置
 
-### 2.1 发起端：`peers`
+### 2.1 身份与信任：1 + n 个 token
 
-```yaml
-- id: session-guild
-  config:
-    defaultPermissionPreset: read-only
-    peers:
-      - id: winbox                       # 必填；用于 workspace ref 前缀
-        name: 渲染机                      # 显示名
-        url: http://192.168.1.20:3080    # 远端 Web 根地址（http/https）
-        token: !!js process.env.GUILD_TOKEN_WINBOX
-        timeoutMs: 15000                 # 单次请求超时
-        connectTimeoutMs: 10000          # SSE 建连超时
-        idleTimeoutMs: 60000             # SSE 无数据多久重连
-        reconnectMinMs: 1000             # 重连退避下限
-        reconnectMaxMs: 30000            # 重连退避上限
-        autoConnect: true                # 启动时即建立事件流
-        caFile: /etc/dsh/peer-ca.pem     # 可选：自签证书
-        insecure: false                  # 仅调试；true 会关闭 TLS 校验并告警
+每个 DSH 节点只有一个**自己的身份 token**，加上它信任的每个对端的 token：
+
+| 字段 | 是谁的 token | 作用 |
+|---|---|---|
+| `control.token` | **本机**的身份 token（≥16 字符） | 出站时放在 `Authorization: Bearer` 里；对端用它验证本机 |
+| `peers[].token` | **对端**的身份 token | 入站时验证对端；本机出站**不会**把它发回给对端 |
+| `control.peers[].token` | 只入站、不主动连的对端的身份 token | 同上，没有 `url` 的纯信任项 |
+
+出站请求带两个头：
+
+```
+Authorization: Bearer <本机 control.token>
+X-Guild-Node: <本机 control.nodeId>
 ```
 
-可以有**任意多个** peer；一次发布只选一个目标。远端地址不带结尾 `/`，`path` 默认
-`/guild-remote/v1`。
+入站时接收端按 `X-Guild-Node` 找到信任列表里的同 id 对端，再常量时间比较对端 token。
+**没有共享 token**：本机的 `control.token` 永远不会被当作入站凭据接受；对端必须用它
+自己的 token。`control.enabled` 要求本机 token 和至少一个可信对端 token 都存在。
 
-### 2.2 接收端：`control`
+> 这是 1+n 的节点身份模型：一个本机 token + n 个可信对端 token。同一个本机 token 会
+> 给所有信任它的对端；如果泄露，要在所有对端同步轮换。需要“每对节点一个独立 token”
+> 时再做 per-pair token，当前不提供。
+
+Hub（我们）的配置：
 
 ```yaml
 - id: session-guild
   config:
-    defaultPermissionPreset: read-only
     control:
       enabled: true
-      token: !!js process.env.GUILD_TOKEN_WINBOX   # 共享 token；与发起端 peer.token 一致
-      # 或按 peer 发 token（可归属、可单独吊销）：
-      # peers:
-      #   - id: linux-box
-      #     name: 开发机
-      #     token: !!js process.env.GUILD_TOKEN_LINUX
-      nodeId: winbox                   # 默认 os.hostname()
-      nodeName: 渲染机
-      path: /guild-remote/v1
-      # 桌面版/需要独立端口时：插件自己开一个 LAN 端口
-      # listen: true                 # 自动选非 loopback IPv4，端口 3080
-      # listen: { port: 3099 }       # 自动 host，指定端口
-      # listen:                       # 两者都指定
-      #   host: 192.168.1.20
-      #   port: 3080
-      #   tls: { certFile: C:/dsh/cert.pem, keyFile: C:/dsh/key.pem }
-      allowedPermissions: [read-only, workspace-write]  # 可选权限上限
-      allowedWorkspaces: [w-video]                       # 可选工作区白名单
-      maxBodyBytes: 1048576
-      maxArtifacts: 50
-      ledgerTtlMs: 604800000           # 幂等账本保留 7 天
-      # ledgerFile: /var/lib/dsh/remote-quests.json
+      nodeId: hub
+      nodeName: 开发机
+      token: !!js process.env.GUILD_TOKEN_HUB       # 本机身份 token
+      listen: true                                   # 可选：自开 LAN 监听器
+    defaultPermissionPreset: read-only
+    peers:
+      - id: winbox                                   # 桌面端的 control.nodeId
+        name: 渲染机
+        url: http://192.168.1.20:3080                # 桌面端监听地址
+        token: !!js process.env.GUILD_TOKEN_WINBOX   # 桌面端身份 token
+        timeoutMs: 15000
+        connectTimeoutMs: 10000
+        idleTimeoutMs: 60000
+        reconnectMinMs: 1000
+        reconnectMaxMs: 30000
+        autoConnect: true
 ```
 
-### 2.3 只配一边
+桌面端的配置：
 
-发起端 A 只配 `peers: [B]`、B 只配 `control.token`，A→B 就能工作：
+```yaml
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      nodeId: winbox
+      nodeName: 渲染机
+      token: !!js process.env.GUILD_TOKEN_WINBOX    # 本机身份 token
+      listen: true                                   # 桌面版自开 LAN 端口
+    defaultPermissionPreset: read-only
+    peers:
+      - id: hub                                     # Hub 的 control.nodeId
+        name: 开发机
+        url: http://192.168.1.10:3080                # Hub 监听地址
+        token: !!js process.env.GUILD_TOKEN_HUB      # Hub 身份 token
+```
 
-- B 只校验 token，不需要知道 A 的地址；
-- A 在 publish 请求里自报 `initiator.nodeId/nodeName`，B 用它做展示与审计；
-- 报告走 **A 主动打开的 SSE 连接**回到 A，所以 B 永远不需要连回 A。
+只入站的对端（它调用你，你不主动连它）可以只写在 `control.peers`，不需要 `url`：
 
-反向 B→A 需要 B 再配 A（`peers: [A]`）。这是有意的：不做 TOFU、不做隐式互信、不做
-`guild_pair` 工具。配对/信任就是配置；第一次 publish 即验证联通性。
+```yaml
+control:
+  peers:
+    - id: linux-box
+      name: 开发机
+      token: !!js process.env.GUILD_TOKEN_HUB
+```
 
-### 2.3.1 两个地址别混淆
+`peers[].id` 和 `control.peers[].id` 必须等于对方的 `control.nodeId`。重复 id 但 token
+不一致会报配置错误。
+
+### 2.2 地址：本机监听 vs 远端地址
 
 | 配置 | 含义 | 示例 |
 |---|---|---|
 | `control.listen.host` / `port` | **本机监听地址**：别人连你时用的 IP/端口 | `192.168.1.20:3080` |
 | `peers[].url` | **你要连的远端地址**：对方的监听地址 | `http://192.168.1.10:3080` |
 
-桌面端先发委托时，`peers[].url` 写 Hub 的 `control.listen` 地址；Hub 回程委托时，
-`peers[].url` 写桌面端的 `control.listen` 地址。两边各自只写“对方”的 IP/端口。
+`control.listen` 省略时复用 `ctx.webServer`；配了就是插件自己开的监听器：
+
+```yaml
+control:
+  listen: true                 # 自动选非 loopback IPv4，端口默认 3080
+  # listen: { port: 3099 }     # 自动 host，指定端口
+  # listen: { host: 192.168.1.20, port: 3080 }
+  # listen: { host: 192.168.1.20, port: 3080, tls: { certFile: ..., keyFile: ... } }
+```
+
+- `host` 省略：自动选第一个非 loopback IPv4（优先 192.168/10/172.16–31），启动日志打印最终地址；
+  多网卡/多 VPN 时显式指定。
+- `port` 省略：用 DSH 默认 **3080**；如果被占用，换一个，对端 `peers[].url` 跟着改。
+- `listen` 是**本机哪块网卡**；`peers[].url` 是**对方哪台机器**，两个别混。
+
+### 2.3 只配一边（单向调用）
+
+A→B，A 主动调用 B：
+
+- A：`control.token` 是本机身份；`peers: [{ id: B, url: B 的监听地址, token: B 的身份 token }]`。
+  A 出站时发送 **A 自己的 id + token**，不是 B 的 token。
+- B：`control.token` 是本机身份；`control.enabled`；`control.peers: [{ id: A, token: A 的身份 token }]`
+  或 `peers` 里带 A 的 token。B 校验 A 的 id+token；B 不需要 A 的地址（报告沿 A 打开的 SSE 回来）。
+- B 不需要配置 A 的 `url`，A 也不需要 B 的 token 来出站；但 A 的 `peers` 里仍有 B 的 token，
+  因为它是信任表的一部分（若 B 反向调用 A 时使用）。**1+n 的 n 是信任对端，不是“出站凭据”。**
+
+反向 B→A 需要 B 配置 A 的 `url`，A 的 `control.peers` 里有 B 的 token 即可。
 
 ### 2.4 桌面版：`control.listen`
 
@@ -131,12 +171,15 @@ GuildEndpoint {
   config:
     control:
       enabled: true
-      token: !!js process.env.GUILD_TOKEN_WINBOX
+      token: !!js process.env.GUILD_TOKEN_WINBOX    # 本机身份
       nodeId: winbox
       nodeName: 渲染机
       listen: true           # 或 { host: 192.168.1.20, port: 3080 }
-                             # 省略 host 时自动选非 loopback IPv4；
-                             # 省略 port 时用 DSH 默认 3080
+    peers:
+      - id: hub
+        name: 开发机
+        url: http://192.168.1.10:3080
+        token: !!js process.env.GUILD_TOKEN_HUB      # Hub 身份
 ```
 
 选择规则（代码里显式判断）：
@@ -146,41 +189,38 @@ GuildEndpoint {
 - 没配 `control.listen` → 复用 `ctx.webServer`（`dsh web` 的常规情况）；
 - 两者都没有 → 记录“control 不可用”并禁用接收端。
 
-`listen.host` 为什么存在：它决定监听**哪块网卡**。不写时插件自动选第一个非
-loopback IPv4（优先 192.168/10/172.16-31），启动日志会打印最终地址；多网卡/多 VPN
-时用 `host` 明确指定。`listen.port` 不写时用 **DSH 默认端口 3080**；如果 3080 被本机
-别的进程占用，设一个别的端口。
-
-监听器的生命周期与桌面 app 一致：app 启动时开始监听，app 退出/插件卸载时关闭。端口、防火墙、
-自启动见第 11 节。桌面 app 仍然照常提供它自己的 GUI；这个监听器只暴露 guild 控制路由，不暴露 GUI API。
+监听器的生命周期与桌面 app 一致：app 启动时开始监听，app 退出/插件卸载时关闭。桌面 app
+仍然照常提供它自己的 GUI；这个监听器只暴露 guild 控制路由，不暴露 GUI API。
 
 ### 2.5 配对：桌面端先发一条委托
 
 两边都配好监听和 peer 后，用桌面端先发一条委托来验证/建立配对：
 
 ```
-桌面端（winbox）                                   Hub（我们）
-control.listen: true                              control.listen: true
-peers: [{ id: hub, url: http://<我们>:3080, token }]   peers: [{ id: winbox, url: http://<桌面>:3080, token }]
+桌面端（winbox）                                      Hub（我们）
+control.nodeId: winbox                               control.nodeId: hub
+control.token: WINBOX_TOKEN                          control.token: HUB_TOKEN
+control.listen: true                                 control.listen: true
+peers: [{ id: hub, url: http://<我们>:3080,          peers: [{ id: winbox, url: http://<桌面>:3080,
+           token: HUB_TOKEN }]                                    token: WINBOX_TOKEN }]
 
-  桌面端 agent 调 guild_publish_quest
-  workspace: "hub/<workspaceId>"  ───────────────▶  Hub 收到，建普通会话
-                                                    （我们这边侧栏可见）
-  ◀──── 我们再用 guild_publish_quest ───────────────
-        workspace: "winbox/<workspaceId>"
+桌面端 agent 调 guild_publish_quest
+Authorization: Bearer WINBOX_TOKEN
+X-Guild-Node: winbox        ──────────────────────▶  Hub 按 winbox 找到 HUB_TOKEN 这一项校验
+workspace: "hub/<workspaceId>"                        Hub 建普通会话（我们侧栏可见）
+                                                      Hub 回程：
+                                                      Authorization: Bearer HUB_TOKEN
+                                                      X-Guild-Node: hub
+◀──────────────────────────────────────────────────  workspace: "winbox/<workspaceId>"
+                                                      桌面端按 hub 找到 HUB_TOKEN 校验
 ```
 
-- 这是一条**普通委托**，不是 `guild_pair` 工具；配对就是“两边配置 + 第一封委托验证联通”。
+- 这是普通委托，不是 `guild_pair` 工具；配对就是“两边配置 + 第一封委托验证联通”。
 - 桌面端先发，证明桌面→Hub 通；Hub 再发一封回去，证明 Hub→桌面通。两边都收到过对方的
   委托，配对完成。
-- Hub 需要知道桌面端的 `url`（`http://<桌面IP>:<端口>`）和 token；如果还没配，先把桌面端
-  的 `control.listen` 地址和 token 加进 Hub 的 `peers`，再发回程委托。
-- 两边端口默认都是 3080，但地址不同（各自 LAN IP），不冲突；如果同一台机器跑两个实例，
-  用不同端口。
-
-如果希望“桌面端第一封委托自动把桌面端 endpoint 注册进 Hub 的 peers”，需要额外做一个
-配对请求/审批（携带 endpoint 与配对 token，Hub 本地确认后才信任）。当前版本没有自动
-注册；这属于安全敏感的扩展，等你确认要不要做。
+- Hub 需要知道桌面端的 `url` 和 **桌面端的 token**（`peers[].token`）；桌面端需要知道 Hub
+  的 `url` 和 **Hub 的 token**。两边各自只保存“对方”的身份 token。
+- 两边端口默认都是 3080，但地址不同（各自 LAN IP），不冲突；同一台机器跑两个实例时用不同端口。
 
 ### 2.6 热加载
 
@@ -234,7 +274,7 @@ description: Acceptance rules for remote guild quests arriving on this machine.
 
 ```
 lib/remote/contracts.js   GuildPrincipal / PermissionRequest / PermissionDecision / AuthProvider / PermissionPolicy
-lib/remote/auth.js        StaticTokenAuth（共享 token 或每 peer token）
+lib/remote/auth.js        StaticTokenAuth（本机 id+token 出站；按信任对端 id+token 入站）
 lib/remote/policy.js      RemoteCatalogPolicy（远端目录 + 上限 + 默认权限）
 ```
 
@@ -251,11 +291,21 @@ lib/remote/policy.js      RemoteCatalogPolicy（远端目录 + 上限 + 默认�
 }
 ```
 
-`StaticTokenAuth` 用 `Authorization: Bearer <token>`，常量时间比较：
+`StaticTokenAuth` 校验两个头：
 
-- 配了 `control.peers[].token`：token 映射到具体 principal，可按 peer 归属与吊销；
-- 只配 `control.token`：所有持有者共用一个 `shared` principal；发起端自报的 nodeId/name
-  只用于展示，不作为身份凭证。
+```
+X-Guild-Node: <调用方 control.nodeId>
+Authorization: Bearer <调用方 control.token>
+```
+
+- 接收端在 `control.peers[]` + 顶层 `peers[]`（只取带 token 的项）里按 `X-Guild-Node`
+  找同 id 的对端；
+- 找到后用常量时间比较该对端的 token；不匹配或找不到 id 都返回 401；
+- 通过后 principal 的 id/name 就是该对端；`questId` 账本的 `peerId` 用它做归属；
+- 本机的 `control.token` **只用于出站**，从不在入站被接受；没有共享 token 的 principal。
+
+重复 id 但 token 不一致会在配置加载时报错；同一台机器同时出现在 `control.peers` 和
+`peers` 时，token 必须一致。
 
 ### PermissionPolicy
 
@@ -284,7 +334,14 @@ lib/remote/policy.js      RemoteCatalogPolicy（远端目录 + 上限 + 默认�
 
 ## 5. HTTP 协议（版本 1）
 
-前缀默认 `/guild-remote/v1`，所有响应 `application/json`，错误形如：
+前缀默认 `/guild-remote/v1`，所有请求带：
+
+```
+X-Guild-Node: <本机 control.nodeId>
+Authorization: Bearer <本机 control.token>
+```
+
+所有响应 `application/json`，错误形如：
 
 ```json
 { "ok": false, "code": "unauthorized", "error": "token rejected", "protocol": 1 }
@@ -393,9 +450,12 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 ### 凭据存放
 
-- 推荐 `token: !!js process.env.GUILD_TOKEN_…`，避免明文写进 profile。
+- `control.token` 是**本机**身份；`peers[].token` / `control.peers[].token` 是**对端**身份。
+  推荐都用 `!!js process.env.GUILD_TOKEN_…`，避免明文写进 profile。
 - 若写进 `cordis.patch.yml`，确保文件权限 0600，并纳入密钥轮换。
-- 每 peer 独立 token（`control.peers`）可单独吊销；共享 token 适合家庭/LAN。
+- 没有共享 token；每个节点的 token 是 1 个、对端各 1 个（1+n）。同一节点的 token 给所有
+  信任它的对端使用；泄露时在所有对端同步轮换，或给每对节点发独立 token（当前未实现 per-pair）。
+- 入站按 `X-Guild-Node` 找对端再比对 token；只偷到一个 token 而没有对应 id 不会匹配。
 
 ### 传输加密
 
@@ -409,7 +469,7 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 ### 远端被冒用发布
 
 - 控制路由要求 Bearer token；未配置 token 时路由不注册（fail closed）。
-- 共享 token 下无法区分持有者；需要审计/追责时用每 peer token 或未来的服务签发凭据。
+- 入站 principal 就是对方的 `control.nodeId`；审计/归属按节点，不再有“共享持有者”。
 - 幂等账本防止重复发布产生重复会话；内容不同的同 id 请求直接 409。
 - 权限上限、workspace 白名单、远端 sandbox/approval 策略共同限制影响面。
 - 控制路由不依赖浏览器登录 cookie；如果前面加了反向代理鉴权，需要放行
@@ -461,7 +521,8 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
   位置；中继、撮合、托管、评价属于服务侧。
 - **SSE 使用 Bearer 头**：浏览器原生 `EventSource` 不能带头，本插件的链路是 Node 端
   发起；未来 Web 客户端可改用服务端签发的短期查询凭据或 WebSocket。
-- **共享 token 不提供 peer 级身份**：需要归属/吊销时用 `control.peers`。
+- **节点 token 是 1+n，不是 per-pair**：一个节点一个身份 token，所有信任它的对端共享；
+  泄露时在所有对端同步轮换。per-pair 独立 token 目前未实现。
 
 ## 13. 双实例端到端记录（2026-12-12）
 
@@ -576,5 +637,8 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 （含 artifacts）、状态查询与发起端回收在真实双实例上全部跑通。临时 `DSH_HOME`、
 driver 与隔离工作目录在记录完成后删除；本页保留的是结论与可复现步骤，不依赖临时路径。
 
-该记录在 0.1.0 功能代码上完成；之后加固的“幂等账本先写、每 peer SSE 事件过滤、
-快速回报竞态结算”由 88 项 `node --test` 覆盖（其中 15 项是跨机集成用例）。
+该双实例记录使用的是 0.1.0 早期的共享 token 鉴权。当前代码已改为 **1+n 节点身份
+token**：出站带 `X-Guild-Node` + 本机 `control.token`，入站按对方 id 找信任 token 校验；
+本机 token 不再被当作入站凭据。身份模型、SSE 按 peer 过滤、快速回报竞态与失败路径由
+89 项 `node --test` 覆盖（其中 16 项是跨机集成用例）；真实桌面端的配对验证由用户在
+目标机执行后补记。

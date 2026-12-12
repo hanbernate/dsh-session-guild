@@ -116,9 +116,10 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   的 note；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
   如果用户希望主动放弃，`job_kill` 会尽力通知远端取消当前 turn；远端不可达时本地仍
   完成取消。
-- **共享 token 不提供 peer 身份。** 只配 `control.token` 时，所有持有者共用一个
-  `shared` principal，发起端自报的 nodeId/name 只用于展示；需要归属、审计或单独吊销时
-  配 `control.peers[].token`。
+- **节点 token 是 1+n，不是 per-pair。** 每个节点只有一个身份 token（`control.token`），
+  所有信任它的对端共享这个 token；`peers[].token` 是各对端的身份，入站按
+  `X-Guild-Node` + 该 token 校验。某一对节点的 token 泄露时，要在所有对端同步轮换；
+  需要每对节点独立 token 的 per-pair 模型目前未实现。
 - **DSH 0.2.3 远程鉴权尚未接入。** 当前只有 `StaticTokenAuth`；`control.auth` 配其他
   值会明确报未实现并禁用路由。鉴权/权限契约已在 `lib/remote/contracts.js` 独立，接入
   官方实现不需要改工具或协议。

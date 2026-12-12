@@ -53,28 +53,41 @@
 发起端配置 peer，接收端配置控制路由（只配一边也能单向发布）：
 
 ```yaml
-# 发起端
-- id: session-guild
-  config:
-    peers:
-      - id: winbox
-        name: 渲染机
-        url: http://192.168.1.20:3080
-        token: !!js process.env.GUILD_TOKEN_WINBOX
-
-# 接收端
+# 发起端（Hub）
 - id: session-guild
   config:
     control:
       enabled: true
-      token: !!js process.env.GUILD_TOKEN_WINBOX
+      nodeId: hub
+      token: !!js process.env.GUILD_TOKEN_HUB       # 本机身份 token
+      listen: true                                   # Hub 也接收桌面端的第一封委托
+    peers:
+      - id: winbox
+        name: 渲染机
+        url: http://192.168.1.20:3080
+        token: !!js process.env.GUILD_TOKEN_WINBOX  # 对端身份 token
+
+# 接收端（桌面端）
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      token: !!js process.env.GUILD_TOKEN_WINBOX    # 本机身份 token
       nodeId: winbox
       nodeName: 渲染机
+      peers:                                        # 信任的调用方
+        - id: hub
+          name: 开发机
+          token: !!js process.env.GUILD_TOKEN_HUB   # Hub 身份 token
       allowedPermissions: [read-only, workspace-write]
       # 桌面版：插件自己开 LAN 端口
       # listen: true            # 自动选非 loopback IPv4，端口默认 3080
       # 或者 { host: 192.168.1.20, port: 3099 }
 ```
+
+身份模型是 **1+n 个 token**：`control.token` 是本机身份（出站时发送），`peers[].token`
+/`control.peers[].token` 是各对端身份（入站时校验）。没有共享 token；本机 token 不会
+被当作入站凭据。
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
 `control.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。

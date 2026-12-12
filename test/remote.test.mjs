@@ -17,7 +17,11 @@ import { apply } from '../index.js'
 import { normalizeConfig } from '../lib/config.js'
 import { connectEvents, requestJson } from '../lib/remote/client.js'
 
-const TOKEN = 'test-shared-token-1234567890'
+const HUB_ID = 'linux'
+const DESKTOP_ID = 'win'
+const HUB_TOKEN = 'test-hub-identity-token-1234567890'
+const DESKTOP_TOKEN = 'test-desktop-identity-token-1234567890'
+const HUB_AUTH = { nodeId: HUB_ID, token: HUB_TOKEN }
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
   'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
@@ -289,9 +293,11 @@ async function pair(t, { receiverConfig = {}, initiatorConfig = {}, initiatorOpt
       ...receiverConfig,
       control: {
         enabled: true,
-        token: TOKEN,
+        token: DESKTOP_TOKEN,
         nodeId: 'win',
         nodeName: '渲染机',
+        // Trusted initiator identity: its control.token, not a shared secret.
+        peers: [{ id: HUB_ID, name: '开发机', token: HUB_TOKEN }],
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
         ...(receiverConfig.control ?? {}),
@@ -308,11 +314,18 @@ async function pair(t, { receiverConfig = {}, initiatorConfig = {}, initiatorOpt
     config: {
       defaultPermissionPreset: null,
       ...initiatorConfig,
+      control: {
+        enabled: false,
+        token: HUB_TOKEN,
+        nodeId: HUB_ID,
+        nodeName: '开发机',
+        ...(initiatorConfig.control ?? {}),
+      },
       peers: [{
         id: 'win',
         name: '渲染机',
         url: `http://127.0.0.1:${server.port}`,
-        token: TOKEN,
+        token: DESKTOP_TOKEN,
         reconnectMinMs: 50,
         reconnectMaxMs: 100,
         timeoutMs: 2000,
@@ -347,11 +360,11 @@ async function freePort() {
   return port
 }
 
-async function waitForHealth(peer, attempts = 100) {
+async function waitForHealth(peer, auth, attempts = 100) {
   let last
   for (let index = 0; index < attempts; index += 1) {
     try {
-      return await requestJson(peer, { route: '/health' })
+      return await requestJson(peer, { route: '/health', auth })
     } catch (error) {
       last = error
       await new Promise(resolve => setTimeout(resolve, 25))
@@ -365,7 +378,7 @@ const peerConfig = port => ({
   name: '渲染机',
   url: `http://127.0.0.1:${port}`,
   path: '/guild-remote/v1',
-  token: TOKEN,
+  token: DESKTOP_TOKEN,
   timeoutMs: 2000,
 })
 
@@ -373,7 +386,7 @@ test('config: invalid peers are dropped and a short control token disables the r
   const settings = normalizeConfig({
     peers: [
       { id: 'bad id', name: 'x', url: 'http://localhost:1', token: 't' },
-      { id: 'ok', name: 'ok', url: 'http://localhost:2/', token: 't', timeoutMs: 2000 },
+      { id: 'ok', name: 'ok', url: 'http://localhost:2/', token: HUB_TOKEN, timeoutMs: 2000 },
     ],
     control: { enabled: true, token: 'short' },
   })
@@ -487,23 +500,23 @@ test('the same quest id is idempotent on the peer', async t => {
     initiator: { nodeId: 'linux', nodeName: '开发机' },
   }
   const peer = peerConfig(server.port)
-  const first = await requestJson(peer, { method: 'POST', route: '/quests', body })
-  const second = await requestJson(peer, { method: 'POST', route: '/quests', body })
+  const first = await requestJson(peer, { method: 'POST', route: '/quests', body, auth: HUB_AUTH })
+  const second = await requestJson(peer, { method: 'POST', route: '/quests', body, auth: HUB_AUTH })
   assert.equal(first.sessionId, second.sessionId)
   assert.equal(second.duplicate, true)
   assert.equal(receiver.created.length, 1)
   await assert.rejects(
-    () => requestJson(peer, { method: 'POST', route: '/quests', body: { ...body, quest: '不同内容' } }),
+    () => requestJson(peer, { method: 'POST', route: '/quests', body: { ...body, quest: '不同内容' }, auth: HUB_AUTH }),
     /409|different content/,
   )
 })
 
 test('a wrong token fails clearly and creates nothing', async t => {
   const { receiver, server } = await pair(t)
-  const peer = { ...peerConfig(server.port), token: 'wrong-token-1234567890' }
+  const peer = peerConfig(server.port)
   await assert.rejects(
-    () => requestJson(peer, { route: '/workspaces' }),
-    /401|token rejected/,
+    () => requestJson(peer, { route: '/workspaces', auth: { nodeId: HUB_ID, token: 'wrong-token-1234567890' } }),
+    /401|did not match|token/,
   )
   assert.equal(receiver.created.length, 0)
 })
@@ -515,7 +528,7 @@ test('an unreachable peer fails fast instead of hanging', async t => {
         id: 'down',
         name: '离线机',
         url: 'http://127.0.0.1:1',
-        token: TOKEN,
+        token: DESKTOP_TOKEN,
         timeoutMs: 500,
         connectTimeoutMs: 500,
         reconnectMinMs: 50,
@@ -643,7 +656,7 @@ test('per-peer tokens receive only their own report events', async t => {
       defaultPermissionPreset: 'read-only',
       control: {
         enabled: true,
-        token: '',
+        token: DESKTOP_TOKEN,
         peers: [
           { id: 'peer-a', name: 'A', token: 'token-peer-a-123456' },
           { id: 'peer-b', name: 'B', token: 'token-peer-b-123456' },
@@ -670,11 +683,12 @@ test('per-peer tokens receive only their own report events', async t => {
     await rm(tmp, { recursive: true, force: true })
   })
 
-  const publish = (token, questId) => requestJson(
-    { id: 'client', name: 'client', url: `http://127.0.0.1:${server.port}`, path: '/guild-remote/v1', token, timeoutMs: 3000 },
+  const publish = (auth, questId) => requestJson(
+    { id: 'client', name: 'client', url: `http://127.0.0.1:${server.port}`, path: '/guild-remote/v1', token: DESKTOP_TOKEN, timeoutMs: 3000 },
     {
       method: 'POST',
       route: '/quests',
+      auth,
       body: {
         protocol: 1,
         questId,
@@ -683,28 +697,31 @@ test('per-peer tokens receive only their own report events', async t => {
         quest: 'x',
         mode: 'unattended',
         client: { sessionId: 'S1', title: 'client' },
-        initiator: { nodeId: 'linux', nodeName: '开发机' },
+        initiator: { nodeId: auth.nodeId, nodeName: auth.nodeId },
       },
     },
   )
-  const a = await publish('token-peer-a-123456', 'q-a')
-  const b = await publish('token-peer-b-123456', 'q-b')
+  const authA = { nodeId: 'peer-a', token: 'token-peer-a-123456' }
+  const authB = { nodeId: 'peer-b', token: 'token-peer-b-123456' }
+  const a = await publish(authA, 'q-a')
+  const b = await publish(authB, 'q-b')
 
-  const open = async (token, events) => {
+  const open = async (auth, events) => {
     let ready
     const readyPromise = new Promise(resolve => { ready = resolve })
     void connectEvents(
-      { id: 'client', name: 'client', url: `http://127.0.0.1:${server.port}`, path: '/guild-remote/v1', token, connectTimeoutMs: 2000, idleTimeoutMs: 5000 },
+      { id: 'client', name: 'client', url: `http://127.0.0.1:${server.port}`, path: '/guild-remote/v1', token: DESKTOP_TOKEN, connectTimeoutMs: 2000, idleTimeoutMs: 5000 },
       {
         signal: controller.signal,
+        auth,
         onReady: () => ready(),
         onEvent: (_name, payload) => events.push(payload),
       },
     ).catch(() => {})
     await readyPromise
   }
-  await open('token-peer-a-123456', eventsA)
-  await open('token-peer-b-123456', eventsB)
+  await open(authA, eventsA)
+  await open(authB, eventsB)
 
   const report = receiver.tools.get('guild_report')
   await report.execute({ summary: 'A done' }, { agent: { session: receiver.sessions.get(a.sessionId) } })
@@ -725,28 +742,28 @@ test('per-peer tokens receive only their own report events', async t => {
 
 test('config: control.listen requires a concrete interface and a valid port', () => {
   const valid = normalizeConfig({
-    control: { enabled: true, token: TOKEN, listen: { host: '192.168.1.20', port: 3099 } },
+    control: { enabled: true, token: HUB_TOKEN, listen: { host: '192.168.1.20', port: 3099 } },
   })
   assert.deepEqual(valid.control.listen, { host: '192.168.1.20', port: 3099 })
   assert.deepEqual(
-    normalizeConfig({ control: { enabled: true, token: TOKEN, listen: true } }).control.listen,
+    normalizeConfig({ control: { enabled: true, token: HUB_TOKEN, listen: true } }).control.listen,
     { port: 3080 },
   )
   assert.deepEqual(
-    normalizeConfig({ control: { enabled: true, token: TOKEN, listen: { port: 3099 } } }).control.listen,
+    normalizeConfig({ control: { enabled: true, token: HUB_TOKEN, listen: { port: 3099 } } }).control.listen,
     { port: 3099 },
   )
   assert.deepEqual(
-    normalizeConfig({ control: { enabled: true, token: TOKEN, listen: { host: '192.168.1.20' } } }).control.listen,
+    normalizeConfig({ control: { enabled: true, token: HUB_TOKEN, listen: { host: '192.168.1.20' } } }).control.listen,
     { host: '192.168.1.20', port: 3080 },
   )
   const wildcard = normalizeConfig({
-    control: { enabled: true, token: TOKEN, listen: { host: '0.0.0.0', port: 3099 } },
+    control: { enabled: true, token: HUB_TOKEN, listen: { host: '0.0.0.0', port: 3099 } },
   })
   assert.equal(wildcard.control.listen, undefined)
   assert.ok(wildcard.controlErrors.some(message => message.includes('wildcard')))
   const hostname = normalizeConfig({
-    control: { enabled: true, token: TOKEN, listen: { host: 'localhost', port: 3099 } },
+    control: { enabled: true, token: HUB_TOKEN, listen: { host: 'localhost', port: 3099 } },
   })
   assert.equal(hostname.control.listen, undefined)
   assert.ok(hostname.controlErrors.some(message => message.includes('literal')))
@@ -760,9 +777,10 @@ test('control.listen opens a dedicated listener even when a host web server exis
       defaultPermissionPreset: 'read-only',
       control: {
         enabled: true,
-        token: TOKEN,
+        token: DESKTOP_TOKEN,
         nodeId: 'win',
         nodeName: '渲染机',
+        peers: [{ id: HUB_ID, name: '开发机', token: HUB_TOKEN }],
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
         listen: { host: '127.0.0.1', port },
@@ -778,15 +796,16 @@ test('control.listen opens a dedicated listener even when a host web server exis
     await rm(tmp, { recursive: true, force: true })
   })
   assert.equal(receiver.handler(), undefined, 'control.listen must not register on the host web server')
-  const peer = { id: 'win', name: '渲染机', url: `http://127.0.0.1:${port}`, path: '/guild-remote/v1', token: TOKEN, timeoutMs: 3000 }
-  const health = await waitForHealth(peer)
+  const peer = { id: 'win', name: '渲染机', url: `http://127.0.0.1:${port}`, path: '/guild-remote/v1', token: DESKTOP_TOKEN, timeoutMs: 3000 }
+  const health = await waitForHealth(peer, HUB_AUTH)
   assert.equal(health.ok, true)
   assert.equal(health.node.id, 'win')
-  const listed = await requestJson(peer, { route: '/workspaces' })
+  const listed = await requestJson(peer, { route: '/workspaces', auth: HUB_AUTH })
   assert.deepEqual(listed.workspaces, [{ id: 'w-video', title: 'video', path: '/ws/video' }])
   const created = await requestJson(peer, {
     method: 'POST',
     route: '/quests',
+    auth: HUB_AUTH,
     body: {
       protocol: 1,
       questId: 'q-dedicated',
@@ -800,4 +819,30 @@ test('control.listen opens a dedicated listener even when a host web server exis
   })
   assert.equal(created.ok, true)
   assert.equal(receiver.created.length, 1)
+})
+
+test('config: one local identity token plus trusted peer tokens', () => {
+  const settings = normalizeConfig({
+    control: { enabled: true, nodeId: 'hub', token: HUB_TOKEN },
+    peers: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', token: DESKTOP_TOKEN }],
+  })
+  assert.equal(settings.control.enabled, true)
+  assert.equal(settings.control.token, HUB_TOKEN, 'control.token is the local identity')
+  assert.deepEqual(settings.control.trustedPeers, [{
+    id: 'winbox', name: '渲染机', token: DESKTOP_TOKEN,
+  }], 'peers[].token is the trusted remote identity')
+  assert.equal(settings.peers[0].token, DESKTOP_TOKEN)
+
+  const missingLocal = normalizeConfig({
+    control: { enabled: true, nodeId: 'hub' },
+    peers: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', token: DESKTOP_TOKEN }],
+  })
+  assert.equal(missingLocal.control.enabled, false)
+  assert.ok(missingLocal.controlErrors.some(message => message.includes('identity token')))
+
+  const noTrust = normalizeConfig({
+    control: { enabled: true, nodeId: 'hub', token: HUB_TOKEN },
+  })
+  assert.equal(noTrust.control.enabled, false)
+  assert.ok(noTrust.controlErrors.some(message => message.includes('trusted peer token')))
 })

@@ -1,6 +1,6 @@
 # dsh-session-guild × DSH rc 兼容性与适配器
 
-测试对象：`dsh-session-guild 0.0.1`（`0.0.x` 分支；下表完整矩阵实测对象）与 `0.0.2`（2026-11-19 在 `0.2.2-rc.5` 上复核；公测版，npm `beta` 标签）
+测试对象：`dsh-session-guild 0.0.1`（`0.0.x` 分支；下表完整矩阵实测对象）、`0.0.2`（2026-11-19 在 `0.2.2-rc.5` 上复核）与 `0.1.0`（跨机委托；2026-12-12 在 `0.2.2-rc.5` 上完成双实例端到端）
 
 > 版本说明：本包由 `dsh-workspace-guild` 改名而来，版本从 `0.0.1` 重新起算；文中「旧包 0.0.2」指改名前的 `dsh-workspace-guild@0.0.2`（与本包 `0.0.2` 不是同一版本号）及其写下的会话数据。
 >
@@ -10,8 +10,11 @@
 > `sessionController.modelCatalog` / `selectModel`、`llm.resolveCallConfig`）见
 > [`docs/compatibility.md`](docs/compatibility.md) 与 [`docs/limitations.md`](docs/limitations.md)。
 > 下表的宿主兼容结论来自 0.0.1 实测，0.0.2 的委托/回报/归档链路未改变；0.0.2 已于 2026-11-19
-> 在 `0.2.2-rc.5` 上复核：rc.3→rc.5 插件调用面契约零变化、隔离实例装载与工具注册正常；发布版套件
-> 73/73（2026-11-21 本地 `node --test`，比复核时新增回报模式用例）。
+> 在 `0.2.2-rc.5` 上复核。**0.1.0 新增跨机委托**：本机行为不变，新增接收端
+> `ctx.webServer` 控制路由、发起端 SSE 链路、鉴权/权限契约与幂等账本；2026-12-12 在
+> `0.2.2-rc.5` 上用两个隔离 `DSH_HOME`/两个 web 实例跑通“发布 → 远端普通会话 →
+> 模型执行 → `guild_report` 含 artifacts → 发起端回收”。套件 86/86（2026-12-12 本地
+> `node --test`，含 13 个跨机集成用例）。跨机 E2E 记录见 [docs/remote.md](docs/remote.md)。
 测试日期：2026-11-15（完整矩阵）；复核日期：2026-11-19（`0.2.2-rc.5`，0.0.2）
 测试环境：npm 发布的各 DSH rc 包，每个版本使用独立 `DSH_HOME`、私有 store 与非 3080 端口。生产 checkout 与 3080 服务全程未触碰；一次性产物不属于本仓库。
 
@@ -23,6 +26,24 @@
 - **0.1.2-rc.1**：插件能安装、加载并注册 6 个工具，适配器选择 `v1`；但该版本自身在创建会话时 `agent-presets` 的 `standard` preset 挂载失败（`Cannot read properties of undefined (reading 'parent')`），委托无法完成，与本插件无关。
 - **< 0.1.2**：没有 `sessionController`，只注册 `guild_list_workspaces` 并告警，不假装能委托。
 - `package.json` 的 `engines.dsh` 因此定为 `>=0.1.5-rc.1`（第一个实际可完成委托的版本）。
+
+## 跨机委托的宿主能力
+
+跨机能力与本地能力按宿主服务分别探测；缺失时只禁用对应方向，不影响本地委托。
+
+| 能力 | 作用 | 缺失时 |
+|---|---|---|
+| `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`） | 接收端注册 `/guild-remote/v1` 控制路由 | `control.enabled` 记录“不可用”，接收端禁用；headless/纯桌面不能接收 |
+| `sessionController.create/prompt` | 发起端 Mount 六个 Session 工具；接收端创建受托会话 | 只注册 `guild_list_workspaces`，不假装能委托 |
+| `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是发起端硬依赖**：有 peer 时远端发现/发布照常；本机发布报明确错误 |
+| `permissionPresets` | 接收端解析默认权限与 `allowedPermissions` | 接收端无法核定权限，publish 返回明确错误 |
+| `jobs` | 发起端回报通知载体 | 远端发布降级为 collect-only（对端已接收，不回滚）；本机保持原有降级 |
+| Node `node:http`/`node:https` | 发起端 unary + SSE、接收端 HTTP handler | 无（Node 内置） |
+
+远端链路不读取发起端 session 的权限，也不把 DSH 的浏览器 owner Cookie 发给 peer；
+`control.auth: static` 的共享/每 peer token 只作用于 guild 控制面。DSH 0.2.3 的远程
+鉴权实现接入时替换 `AuthProvider`，不改工具与协议。
+
 
 ## 适配器
 
@@ -58,7 +79,7 @@
 | 0.2.0-rc.2 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 同上，cwd 用会话头 |
 | 0.2.1-rc.5 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 有 `workingDirectory.get`，仍无 `state` |
 | 0.2.2-rc.3 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 完整：`state` + `when` + 双归档事件 |
-| 0.2.2-rc.5 | ✅ | ✅（7 个工具由单测覆盖；宿主无 HTTP 工具列表接口） | 未重跑 | 未重跑 | 未重跑 | 未重跑 | 0.0.2 复核：rc.3→rc.5 插件调用面仅版本号变化，仍选 `latest`；rc.4/rc.5 只改 web-search 默认与 LiveShare 修复；发布版 73/73 单测 |
+| 0.2.2-rc.5 | ✅ | ✅（7 个工具由单测覆盖；宿主无 HTTP 工具列表接口） | 未重跑 | 未重跑 | 未重跑 | 未重跑 | 0.0.2 复核：rc.3→rc.5 插件调用面仅版本号变化，仍选 `latest`；rc.4/rc.5 只改 web-search 默认与 LiveShare 修复；发布版 86/86 单测（0.1.0） |
 
 ## 能力首次出现版本
 
@@ -89,7 +110,7 @@
 
 - **0.1.2-rc.1**：`agent-presets` 的 `standard` preset 在创建会话时挂载失败，任何 `sessionController.create()` 都会失败。0.1.5 已修复。插件在该版本上能加载、列出工作区，但委托无法完成。
 - **0.0.1-rc.5**：该 npm 包在本机启动即失败（`user patch-layer watching requires the Cordis HMR service`），且没有 `sessionController`；不在支持范围。
-- **0.1.0 / 0.1.1 系列**：没有 `sessionController`，插件只注册工作区发现。
+- **DSH 0.1.0 / 0.1.1 系列**：没有 `sessionController`，插件只注册工作区发现。
 
 ## 与旧版兼容性结论的差异
 

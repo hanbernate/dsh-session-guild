@@ -6,8 +6,11 @@
 把结果给你看，你确认后再把摘要带回原会话——原会话只留目标和结果。委托全程有一条可追踪
 的记录。
 
-> **状态：公测版（0.0.2）。** 已发布到 npm 的 `beta` 标签，安装用
-> `dsh-session-guild@beta`；beta 之间工具契约仍可能变化。
+> **状态：公测版（0.1.0）。** 0.1.0 代码在本仓库；可以从本地路径安装，或按
+> `beta` 标签发布（在发布 0.1.0 之前，npm 上的 `beta` 仍是 0.0.2）。beta 之间
+> 工具契约仍可能变化。0.1.0 新增**跨机委托**：
+> 可以把委托发布到另一台机器上的 DSH，远端仍是普通会话、可从侧栏打开，报告与产物路径
+> 通过常驻事件流收回。详见 [docs/remote.md](docs/remote.md)。
 
 ## 与标准 subagent 的对比
 
@@ -42,10 +45,52 @@
 任务就在当前工作区，但会话已经很长，或者你不想在这里跟进方案和执行细节。委托会在同一个
 工作区里并列开一个子会话：方案、读过的文件、改动都留在那边，这边只留目标和摘要。
 
+## 跨机委托（0.1.0）
+
+目标机器和当前机器都装本插件后，两台 DSH 可以**相互**发布委托。远端新建的仍是普通会话：
+它出现在那台机器的侧栏里，人可以打开、插话、改权限；插件只负责把需求送过去、把报告收回来。
+
+发起端配置 peer，接收端配置控制路由（只配一边也能单向发布）：
+
+```yaml
+# 发起端
+- id: session-guild
+  config:
+    peers:
+      - id: winbox
+        name: 渲染机
+        url: http://192.168.1.20:3080
+        token: !!js process.env.GUILD_TOKEN_WINBOX
+
+# 接收端
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      token: !!js process.env.GUILD_TOKEN_WINBOX
+      nodeId: winbox
+      nodeName: 渲染机
+      allowedPermissions: [read-only, workspace-write]
+```
+
+之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`），
+`guild_publish_quest` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承发起端
+权限：显式 `permission` 由远端目录与上限核定，省略时用**远端**默认权限。报告通过
+发起端主动打开的 SSE 长连接推回；断线时任务保持 `in_progress`，恢复后自动对账，**不自动
+判失败**。`guild_report` 新增 `outcome`（`completed`/`declined`）与 `artifacts`：接收方
+用同一个工具拒收，产物只回传远端绝对路径与存在性/大小，文件不跨机传输。
+
+接收规则以远端 `guild-receive` skill 表达；没有接收侧专用工具，也没有 `guild_pair`。配置、
+协议、安全、网络条件、生命周期与双实例端到端记录见
+[docs/remote.md](docs/remote.md)。
+
+
 ## 要求与说明
 
-- 要求 **DSH ≥ 0.1.5-rc.1**；本包 **0.0.2** 起支持发布时选模型、追加轮次、按字节预算的委托标题，以及 `mode` 回报模式（`review` / `unattended`，默认人在环）
+- 要求 **DSH ≥ 0.1.5-rc.1**；本包 **0.1.0** 在发布时选模型、追加轮次、按字节预算的委托标题、`mode` 回报模式（`review` / `unattended`）之外，新增跨机委托
 - 无额外 npm 依赖；需要 DSH 的 `permission-presets` 插件（`ctx.permissionPresets`）
+- 跨机接收端需要 `ctx.webServer`（`dsh web` 形态）；headless/纯桌面没有 HTTP 监听器，不能作为接收端
+- 跨机发起端需要 `sessionController`；headless profile 默认不挂载它，不能作为发起端（发现工具仍可用）
 - 回报默认经 DSH 的后台任务插件（`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`）送达；
   缺少它们时自动退回消息投递
 - 不需要学习新命令或新界面，助手会在你需要时使用插件
@@ -141,6 +186,8 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 | `titleMaxBytes` | `80` | 受托会话标题的 UTF-8 字节预算；放不下时先截 `(from 工作区)`，标题本身最后才截。应与部署里 `session-title` 的 `maxTitleBytes` 保持一致或更小 |
 | `requireApproval` | `false` | 新建受托会话前是否弹确认卡 |
 | `approveAppend` | `false` | 每条追加指令是否也要确认 |
+| `peers` | `[]` | 远端 DSH 节点列表；`workspace` 用 `peerId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
+| `control` | `{enabled:false}` | 接收端控制路由；配置 token 后才启用，详见 [docs/remote.md](docs/remote.md) |
 
 委托文本和回报摘要没有插件层的长度上限，需要多长由模型自行决定；宿主自身的
 工具输出策略仍会限制单次工具结果展示给模型的大小。
@@ -167,6 +214,14 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   重复回报会被拒绝。cancelled/failed 的委托不能追加，需要新开一条委托。
   默认的 `mode: review`（人在环）要求受托会话先把结果发在自己的会话里、等用户确认
   再回报；只有 `unattended` 才完成即回报。
+- **跨机委托不传输文件。** 报告只带远端路径与 `exists/bytes`；视频、构建产物由人类在远端
+  自行取用。跨机报告回收依赖发起端的常驻事件流/对账；远端离线时委托保持 `in_progress`，
+  不会自动判失败。
+- **对等直连需要网络可达。** 发起端只做出站连接，因此发起端在 NAT 后没问题；远端在 NAT
+  后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
+  `ctx.webServer`；发起端需要 `sessionController`。
+- **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `StaticTokenAuth`；鉴权/权限契约已独立
+  在 `lib/remote/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
 - **受托会话默认只读。** 你要在受托会话里放权，或把 `defaultPermissionPreset`
   设成可写预设。插件不会绕过沙箱或审批策略。
 - **默认不弹确认卡。** 任何已注册工作区都可以接收委托；如果这对你的部署太宽松，
@@ -245,7 +300,7 @@ npm run check
 
 1. 改 `package.json` 的 `version` 并提交。
 2. 创建并推送同名标签：
-   `git tag -a v0.0.2 -m "dsh-session-guild 0.0.2" && git push origin v0.0.2`。
+   `git tag -a v0.1.0 -m "dsh-session-guild 0.1.0" && git push origin v0.1.0`。
 3. CI 校验标签与 `package.json` 一致、跑测试，然后发布。
 
 npm dist-tag 默认 `beta`，所以打标签不会顶掉 `latest`；正式版发布前把仓库变量
@@ -261,4 +316,5 @@ provenance，发布版本会链接回本仓库和提交。
 - [docs/architecture.md](docs/architecture.md) — 各代码文件的用途与状态模型
 - [docs/compatibility.md](docs/compatibility.md) — 适配器矩阵与降级行为
 - [docs/limitations.md](docs/limitations.md) — 详细限制
+- [docs/remote.md](docs/remote.md) — 跨机委托：配置、协议、安全、网络条件与双实例 E2E
 

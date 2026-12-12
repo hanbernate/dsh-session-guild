@@ -10,11 +10,17 @@
  * - `lib/tools/*.js` holds one tool per file.
  * - `lib/models.js` owns per-quest model selection (Agent-level first, the
  *   deployment-default-rewriting `selectModel` only as a reported fallback).
+ * - `lib/remote/*` owns cross-machine quests: the initiator's peer registry,
+ *   HTTP/SSE transport and push inbox, and the receiver's authenticated control
+ *   route. Auth and permission decisions are separate contracts in
+ *   `lib/remote/contracts.js`.
  * - `lib/register.js` owns the tool set and the mount/event subscriptions.
  *
  * State model (see docs/architecture.md):
- * - The plugin never persists quest state. The Session's derived messages are
- *   the source of truth: the `guild_publish_quest` / `guild_append` results
+ * - The plugin persists no quest state, with one exception: a receiver keeps a
+ *   tiny `questId -> sessionId` idempotency ledger so a retried remote publish
+ *   cannot create a second Session. The Session's derived messages remain the
+ *   source of truth: the `guild_publish_quest` / `guild_append` results
  *   carry structured `guild.quest` blocks (with `round`, `jobId`, `delivery`,
  *   `mode`, and `selection` when a model was named), `guild_report` carries a
  *   `guild.report` block with the round and summary, and only a legacy
@@ -48,6 +54,13 @@ import { createPermissions } from './lib/permissions.js'
 import { createRegistration, mountQuestTools } from './lib/register.js'
 import { createSessions } from './lib/sessions.js'
 import { createQuestCache } from './lib/cache.js'
+import { createEventBus } from './lib/remote/bus.js'
+import { createPeerInbox } from './lib/remote/inbox.js'
+import { RemoteQuestLedger, defaultLedgerFile } from './lib/remote/ledger.js'
+import { createPeers } from './lib/remote/peers.js'
+import { createAuthProvider } from './lib/remote/auth.js'
+import { createPermissionPolicy } from './lib/remote/policy.js'
+import { mountRemoteControl } from './lib/remote/server.js'
 import { createQuestJobs } from './lib/quest-jobs.js'
 import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
 import { createWorkspaces } from './lib/workspaces.js'
@@ -120,7 +133,39 @@ function createRuntime(ctx, settings) {
   const permissions = createPermissions({ ctx, settings, host })
   const models = createModels({ host, ctx })
   const cache = createQuestCache()
-  const questJobs = createQuestJobs({ ctx, host, settings, cache })
+  const bus = createEventBus()
+  const peers = createPeers({ settings, workspaces })
+  const control = settings.control
+  // Receiver-side pieces exist only when the control route is enabled; the
+  // initiator side (`peers`) works without them.
+  const ledger = control?.enabled === true
+    ? new RemoteQuestLedger({
+        file: control.ledgerFile ?? defaultLedgerFile(),
+        ttlMs: control.ledgerTtlMs,
+        logger: ctx.logger,
+      })
+    : undefined
+  const auth = control?.enabled === true ? createAuthProvider(control) : undefined
+  const policy = control?.enabled === true
+    ? createPermissionPolicy({
+        catalog: () => permissions.presetCatalog(),
+        defaultPermissionPreset: settings.defaultPermissionPreset,
+        control,
+      })
+    : undefined
+  const questJobs = createQuestJobs({
+    ctx,
+    host,
+    settings,
+    cache,
+    // A cancelled remote quest must ask the peer to stop its turn; the local
+    // controller has no session with that id.
+    cancelRemote: record => {
+      const peer = peers.peerOfRecord(record)
+      return peers.cancel(peer, { questId: record.id, sessionId: record.contractorSessionId })
+    },
+  })
+  const inbox = createPeerInbox({ ctx, settings, peers, cache, questJobs })
   /** Observation only; it never changes quest state. */
   const observeContractor = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)
@@ -129,7 +174,24 @@ function createRuntime(ctx, settings) {
     return { archived, running: state?.running === true, active: state?.active === true, live: live !== undefined }
   }
 
-  return { ctx, settings, host, workspaces, sessions, permissions, models, cache, questJobs, observeContractor }
+  return {
+    ctx,
+    settings,
+    host,
+    workspaces,
+    sessions,
+    permissions,
+    models,
+    cache,
+    questJobs,
+    peers,
+    inbox,
+    ledger,
+    auth,
+    policy,
+    bus,
+    observeContractor,
+  }
 }
 
 /**
@@ -139,12 +201,32 @@ function createRuntime(ctx, settings) {
  */
 export function apply(ctx, config = {}) {
   const settings = normalizeConfig(config)
+  for (const message of settings.peersErrors ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
+  for (const message of settings.controlErrors ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
   const runtime = createRuntime(ctx, settings)
   // `tools` is the plugin's only hard dependency; per-step visibility is a
   // property of the tools service alone (0.2.2-rc.1+), so it can be decided
   // before the optional Session services mount.
   const perStepVisibility = detectCapabilities(ctx).toolWhen
   const registration = createRegistration({ ctx, runtime, perStepVisibility })
+
+  // The peer event links run for the plugin's lifetime. They are what turns a
+  // reported quest into a job settlement without polling.
+  ctx.effect(() => {
+    runtime.inbox.start()
+    return () => runtime.inbox.close()
+  })
+
+  // Receiver side: one authenticated prefix route on the existing web server.
+  // `webServer` is optional (headless/desktop compositions have none), so it is
+  // injected separately instead of being a hard dependency.
+  if (runtime.settings.control?.enabled === true) {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['webServer'], scope => mountRemoteControl({ ctx, scope, runtime }))
+    } else {
+      mountRemoteControl({ ctx, scope: ctx, runtime })
+    }
+  }
 
   // Discovery is always available, including on hosts older than 0.1.2.
   // `guild_list_workspaces` is registered once at apply time; the Session-backed
@@ -157,7 +239,12 @@ export function apply(ctx, config = {}) {
   // The quest tools need the Session services. Waiting for them here (rather
   // than selecting an adapter during apply) keeps a slow service from pinning
   // the plugin to the read-only fallback, and leaves < 0.1.2 with discovery.
-  const dependencies = ['sessionController', 'workspaceRegistry']
+  // Only the Session controller is required to mount the quest tools: a
+  // headless/remote-only initiator may compose no local workspace registry, and
+  // remote publishing must still work. A local publish then fails inside its
+  // own `workspaceRegistry is not mounted` message, which is the truthful
+  // degradation.
+  const dependencies = ['sessionController']
   if (typeof ctx.inject === 'function') {
     ctx.inject(dependencies, scope => mountQuestTools({
       ctx,

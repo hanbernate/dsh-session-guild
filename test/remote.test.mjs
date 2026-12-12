@@ -1,0 +1,703 @@
+/**
+ * Remote-guild integration tests.
+ *
+ * The receiver is a real plugin instance whose control route is served by a
+ * real `node:http` server; the initiator is a second plugin instance driving
+ * the same tools a model would call. Discovery, publish, report push, decline,
+ * artifacts, append, auth failure, unreachable peers, and the offline rule are
+ * all exercised through the actual wire path.
+ */
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { apply } from '../index.js'
+import { normalizeConfig } from '../lib/config.js'
+import { connectEvents, requestJson } from '../lib/remote/client.js'
+
+const TOKEN = 'test-shared-token-1234567890'
+const PRESET_SPECS = {
+  'read-only': { sandbox: 'read-only', approval: 'ask' },
+  'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+  'danger-full-access': { sandbox: 'danger-full-access', approval: 'ask' },
+}
+
+function makeSession(id, cwd) {
+  return {
+    id,
+    header: { cwd },
+    preset: undefined,
+    title: undefined,
+    messages: [],
+    events: [],
+    append(type, data) {
+      this.events.push({ type, data, seq: this.events.length })
+    },
+    deriveMessages() {
+      return this.messages
+    },
+  }
+}
+
+function makeJobs() {
+  const records = new Map()
+  let seq = 0
+  return {
+    start(spec) {
+      const id = `guild-quest-${++seq}`
+      const hooks = spec.run({ id, append() {}, updateProgress() {} })
+      const record = { id, spec, hooks, status: 'running' }
+      hooks.done.then(outcome => { record.status = outcome.status }, () => { record.status = 'failed' })
+      records.set(id, record)
+      return id
+    },
+    get(id) {
+      return records.get(id)
+    },
+    settled(id) {
+      return records.get(id).hooks.done
+    },
+    kill(id, reason) {
+      records.get(id).hooks.cancel(reason)
+    },
+  }
+}
+
+function makeCtx(services) {
+  const tools = new Map()
+  const registrations = []
+  const listeners = new Map()
+  const ctx = {
+    get: name => name === 'tools' ? ctx.tools : services[name],
+    tools: {
+      register(definition, options) {
+        registrations.push({ name: definition.name, options })
+        tools.set(definition.name, definition)
+        return () => { tools.delete(definition.name) }
+      },
+    },
+    effect(callback) {
+      const cleanup = callback()
+      if (typeof cleanup === 'function') services.cleanups.push(cleanup)
+    },
+    inject(deps, callback) {
+      if (deps.every(name => services[name] !== undefined)) return callback(ctx)
+      return undefined
+    },
+    on(name, listener) {
+      listeners.set(name, [...(listeners.get(name) ?? []), listener])
+      return () => {}
+    },
+    logger: { info() {}, warn() {} },
+  }
+  return { ctx, tools, registrations, listeners }
+}
+
+function makeFixture({
+  config,
+  workspaces,
+  initialSessions = [],
+  jobs = true,
+  webServer = false,
+  omitRegistry = false,
+}) {
+  const sessions = new Map()
+  const agents = new Map()
+  for (const [id, cwd] of initialSessions) {
+    const session = makeSession(id, cwd)
+    sessions.set(id, session)
+    agents.set(id, { session })
+  }
+  const prompts = []
+  const created = []
+  const cancels = []
+  const archiveCalls = []
+  const archived = []
+  const cleanups = []
+  let handler
+  let seq = 0
+
+  const presets = {
+    current: session => session.preset ?? 'read-only',
+    resolve: name => PRESET_SPECS[name],
+    catalog: () => ({
+      options: Object.keys(PRESET_SPECS).map(value => ({ value, name: value })),
+      defaultOptions: Object.keys(PRESET_SPECS).map(value => ({ value, name: value })),
+      defaultPreset: 'read-only',
+    }),
+    set: (session, name) => { session.preset = name },
+  }
+
+  const controller = {
+    async create(request) {
+      const workspace = workspaces.find(item => item.id === request.workspaceId)
+      const id = `R${++seq}`
+      const session = makeSession(id, workspace?.path ?? '/ws/unknown')
+      sessions.set(id, session)
+      agents.set(id, { session })
+      created.push(request)
+      return { sessionId: id }
+    },
+    async prompt(request) {
+      const session = sessions.get(request.sessionId)
+      if (session === undefined) throw new Error(`no session ${request.sessionId}`)
+      prompts.push(request)
+      session.messages.push({
+        role: 'user',
+        content: request.content,
+        source: { rpcId: request.requestId },
+      })
+      return { accepted: true }
+    },
+    cancel(request) {
+      cancels.push(request)
+      return { accepted: true }
+    },
+    async state() {
+      return { running: false, active: true }
+    },
+    async events(request) {
+      const session = sessions.get(request.address.sessionId)
+      if (session === undefined) throw new Error(`missing session ${request.address.sessionId}`)
+      return {
+        records: session.messages.map(message => ({
+          event: { data: { content: message.content } },
+        })),
+      }
+    },
+  }
+
+  const registry = {
+    list: () => workspaces.map(workspace => ({ ...workspace })),
+    get archivedSessionIds() {
+      return archived
+    },
+    archiveSession(id, options) {
+      archiveCalls.push(options === undefined ? [id] : [id, options])
+      if (!archived.includes(id)) archived.push(id)
+    },
+    unarchiveSession(id) {
+      const index = archived.indexOf(id)
+      if (index >= 0) archived.splice(index, 1)
+    },
+  }
+
+  const services = {
+    ...(omitRegistry ? {} : { workspaceRegistry: registry }),
+    sessionController: controller,
+    sessions: { get: id => sessions.get(id) },
+    agents: { get: id => agents.get(id) },
+    permissionPresets: presets,
+    sessionTitle: {
+      get: session => ({ title: session.title }),
+      rename: (session, title) => {
+        session.title = title
+        return { title }
+      },
+    },
+    approval: { overrideOf: () => undefined, request: async () => 'allowed-once' },
+    workingDirectory: { get: session => session.header.cwd },
+    sandboxPolicy: { resolve: () => ({ mode: 'read-only' }) },
+    cleanups,
+    ...(jobs ? { jobs: makeJobs() } : {}),
+    ...(webServer
+      ? {
+          webServer: {
+            register(route) {
+              handler = route.handler
+              return () => { handler = undefined }
+            },
+          },
+        }
+      : {}),
+  }
+
+  const built = makeCtx(services)
+  apply(built.ctx, config)
+  const exec = (sessionId = 'S1') => ({
+    agent: { session: sessions.get(sessionId) },
+    signal: new AbortController().signal,
+    callId: 'call-1',
+    rootCallId: 'call-1',
+  })
+  return {
+    ...built,
+    services,
+    sessions,
+    agents,
+    prompts,
+    created,
+    cancels,
+    archiveCalls,
+    archived,
+    cleanups,
+    registry,
+    presets,
+    exec,
+    handler: () => handler,
+  }
+}
+
+async function serve(handler) {
+  const server = createServer((req, res) => handler()(req, res))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  return {
+    port,
+    async close() {
+      server.closeAllConnections?.()
+      await new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+async function withTimeout(promise, ms = 4000) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timed out waiting for settlement')), ms) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Record the tool result the way the host would, so a cold read can find it. */
+function recordReport(receiver, session, args, value) {
+  const tool = receiver.tools.get('guild_report')
+  const blocks = tool.output.render(args, value)
+  session.messages.push({ role: 'tool', toolCallId: `report-${session.messages.length}`, content: blocks })
+  return value
+}
+
+async function runReport(receiver, session, args) {
+  const tool = receiver.tools.get('guild_report')
+  const value = await tool.execute(args, { agent: { session } })
+  return recordReport(receiver, session, args, value)
+}
+
+
+/** Create a receiver + server + initiator, and clean all three up after the test. */
+async function pair(t, { receiverConfig = {}, initiatorConfig = {}, initiatorOptions = {}, receiverWorkspaces } = {}) {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-remote-'))
+  const receiver = makeFixture({
+    config: {
+      defaultPermissionPreset: 'read-only',
+      ...receiverConfig,
+      control: {
+        enabled: true,
+        token: TOKEN,
+        nodeId: 'win',
+        nodeName: '渲染机',
+        path: '/guild-remote/v1',
+        ledgerFile: join(tmp, 'ledger.json'),
+        ...(receiverConfig.control ?? {}),
+      },
+    },
+    workspaces: receiverWorkspaces ?? [
+      { id: 'w-video', title: 'video', path: '/ws/video' },
+      { id: 'w-audio', title: 'audio', path: '/ws/audio' },
+    ],
+    webServer: true,
+  })
+  const server = await serve(receiver.handler)
+  const initiator = makeFixture({
+    config: {
+      defaultPermissionPreset: null,
+      ...initiatorConfig,
+      peers: [{
+        id: 'win',
+        name: '渲染机',
+        url: `http://127.0.0.1:${server.port}`,
+        token: TOKEN,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+        timeoutMs: 2000,
+        connectTimeoutMs: 1000,
+        idleTimeoutMs: 5000,
+        ...(initiatorConfig.peers?.[0] ?? {}),
+      }],
+    },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+    ...initiatorOptions,
+  })
+  t.after(async () => {
+    for (const cleanup of [...initiator.cleanups, ...receiver.cleanups]) {
+      try {
+        cleanup()
+      } catch {
+        // Best effort.
+      }
+    }
+    await server.close()
+    await rm(tmp, { recursive: true, force: true })
+  })
+  return { tmp, receiver, initiator, server }
+}
+
+const peerConfig = port => ({
+  id: 'win',
+  name: '渲染机',
+  url: `http://127.0.0.1:${port}`,
+  path: '/guild-remote/v1',
+  token: TOKEN,
+  timeoutMs: 2000,
+})
+
+test('config: invalid peers are dropped and a short control token disables the route', () => {
+  const settings = normalizeConfig({
+    peers: [
+      { id: 'bad id', name: 'x', url: 'http://localhost:1', token: 't' },
+      { id: 'ok', name: 'ok', url: 'http://localhost:2/', token: 't', timeoutMs: 2000 },
+    ],
+    control: { enabled: true, token: 'short' },
+  })
+  assert.equal(settings.peers.length, 1)
+  assert.equal(settings.peers[0].id, 'ok')
+  assert.equal(settings.peers[0].url, 'http://localhost:2')
+  assert.ok(settings.peersErrors.some(message => message.includes('bad id')))
+  assert.ok(settings.controlErrors.some(message => message.includes('at least 16')))
+  assert.equal(settings.control.enabled, false)
+})
+
+test('discovery merges local and peer workspaces with a peer ref and node label', async t => {
+  const { initiator } = await pair(t)
+  const listed = await initiator.tools.get('guild_list_workspaces').execute({}, initiator.exec())
+  assert.equal(listed.workspaces[0].id, 'local')
+  assert.equal(listed.workspaces[0].current, true)
+  const remote = listed.workspaces.find(workspace => workspace.peer === 'win')
+  assert.equal(remote.ref, 'win/w-video')
+  assert.equal(remote.peerName, '渲染机')
+  assert.equal(remote.current, false)
+  assert.equal(listed.peers[0].ok, true)
+  assert.equal(listed.peers[0].workspaceCount, 2)
+})
+
+test('publish creates a peer session and the pushed report settles the local job', async t => {
+  const { tmp, receiver, initiator } = await pair(t)
+  const artifact = join(tmp, 'trailer.mp4')
+  await writeFile(artifact, 'video-bytes')
+
+  const published = await initiator.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video',
+    quest: '渲染预告片',
+    title: '渲染预告片',
+    mode: 'unattended',
+    permission: 'workspace-write',
+  }, initiator.exec())
+  assert.equal(published.peer, 'win')
+  assert.equal(published.peerName, '渲染机')
+  assert.match(published.sessionId, /^R/)
+  assert.equal(receiver.created.length, 1)
+  assert.equal(receiver.created[0].workspaceId, 'w-video')
+  const contractor = receiver.sessions.get(published.sessionId)
+  assert.equal(contractor.preset, 'workspace-write')
+  assert.match(receiver.prompts[0].content[0].text, /远端执行规则/)
+  assert.match(receiver.prompts[0].content[0].text, /guild-receive/)
+  assert.match(contractor.title, /渲染预告片.*来自「另一台机器」|渲染预告片.*from/)
+
+  const reported = await runReport(receiver, contractor, {
+    summary: '渲染完成',
+    artifacts: [{ path: artifact, description: '成片' }],
+  })
+  assert.equal(reported.delivery, 'remote')
+  const outcome = await withTimeout(initiator.services.jobs.settled(published.jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.match(outcome.result, /渲染完成/)
+  assert.match(outcome.result, /渲染机/)
+  assert.match(outcome.result, /trailer\.mp4/)
+  assert.match(outcome.result, /文件没有跨机传输/)
+
+  const collected = await initiator.tools.get('guild_collect').execute({ questId: published.questId }, initiator.exec())
+  assert.equal(collected.quests[0].status, 'completed')
+  assert.equal(collected.quests[0].summary, '渲染完成')
+  assert.equal(collected.quests[0].peerName, '渲染机')
+  assert.equal(collected.quests[0].artifacts[0].exists, true)
+  assert.equal(collected.quests[0].artifacts[0].bytes, Buffer.byteLength('video-bytes'))
+})
+
+test('permission is the peer default, never the initiator permission, and the ceiling is enforced', async t => {
+  const { receiver, initiator } = await pair(t, {
+    receiverConfig: {
+      defaultPermissionPreset: null,
+      control: { allowedPermissions: ['read-only', 'workspace-write'] },
+    },
+    initiatorConfig: { defaultPermissionPreset: null },
+  })
+  initiator.sessions.get('S1').preset = 'danger-full-access'
+
+  const inherited = await initiator.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended',
+  }, initiator.exec())
+  assert.equal(inherited.permission, 'read-only', 'the peer has no caller permission to inherit')
+  assert.equal(receiver.sessions.get(inherited.sessionId).preset, 'read-only')
+
+  const explicit = await initiator.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended', permission: 'workspace-write',
+  }, initiator.exec())
+  assert.equal(explicit.permission, 'workspace-write')
+  assert.equal(receiver.sessions.get(explicit.sessionId).preset, 'workspace-write')
+
+  const before = receiver.created.length
+  await assert.rejects(
+    () => initiator.tools.get('guild_publish_quest').execute({
+      workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended', permission: 'danger-full-access',
+    }, initiator.exec()),
+    /ceiling|forbidden/i,
+  )
+  assert.equal(receiver.created.length, before, 'a denied publish creates no session')
+})
+
+test('the same quest id is idempotent on the peer', async t => {
+  const { receiver, server } = await pair(t)
+  const body = {
+    protocol: 1,
+    questId: 'q-idempotent',
+    workspace: 'w-video',
+    title: '幂等',
+    quest: '只创建一个会话',
+    mode: 'unattended',
+    permission: 'read-only',
+    client: { sessionId: 'S1', title: 'client' },
+    initiator: { nodeId: 'linux', nodeName: '开发机' },
+  }
+  const peer = peerConfig(server.port)
+  const first = await requestJson(peer, { method: 'POST', route: '/quests', body })
+  const second = await requestJson(peer, { method: 'POST', route: '/quests', body })
+  assert.equal(first.sessionId, second.sessionId)
+  assert.equal(second.duplicate, true)
+  assert.equal(receiver.created.length, 1)
+  await assert.rejects(
+    () => requestJson(peer, { method: 'POST', route: '/quests', body: { ...body, quest: '不同内容' } }),
+    /409|different content/,
+  )
+})
+
+test('a wrong token fails clearly and creates nothing', async t => {
+  const { receiver, server } = await pair(t)
+  const peer = { ...peerConfig(server.port), token: 'wrong-token-1234567890' }
+  await assert.rejects(
+    () => requestJson(peer, { route: '/workspaces' }),
+    /401|token rejected/,
+  )
+  assert.equal(receiver.created.length, 0)
+})
+
+test('an unreachable peer fails fast instead of hanging', async t => {
+  const { initiator } = await pair(t, {
+    initiatorConfig: {
+      peers: [{
+        id: 'down',
+        name: '离线机',
+        url: 'http://127.0.0.1:1',
+        token: TOKEN,
+        timeoutMs: 500,
+        connectTimeoutMs: 500,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+  })
+  await assert.rejects(
+    () => initiator.tools.get('guild_publish_quest').execute({
+      workspace: 'down/w-video', quest: 'x', title: 'x',
+    }, initiator.exec()),
+    /无法连接|unreachable/,
+  )
+})
+
+test('offline keeps the quest in_progress and surfaces a note, never an automatic failure', async t => {
+  const { receiver, initiator, server } = await pair(t)
+  const published = await initiator.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended',
+  }, initiator.exec())
+  assert.ok(published.jobId)
+  await server.close()
+  const collected = await initiator.tools.get('guild_collect').execute({ questId: published.questId }, initiator.exec())
+  assert.equal(collected.quests[0].status, 'in_progress')
+  assert.match(collected.quests[0].note, /不可达|离线/)
+  assert.equal(initiator.services.jobs.get(published.jobId).status, 'running', 'no automatic failed/unknown settlement')
+  assert.ok(receiver)
+})
+
+test('a declined report settles the job as failed with the reason', async t => {
+  const { receiver, initiator } = await pair(t)
+  const published = await initiator.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: '渲染', title: '渲染', mode: 'unattended',
+  }, initiator.exec())
+  const contractor = receiver.sessions.get(published.sessionId)
+  const declined = await runReport(receiver, contractor, { outcome: 'declined', summary: '本机没有 GPU' })
+  assert.equal(declined.outcome, 'declined')
+  const outcome = await withTimeout(initiator.services.jobs.settled(published.jobId))
+  assert.equal(outcome.status, 'failed')
+  assert.match(outcome.detail, /declined/)
+  assert.match(outcome.detail, /没有 GPU/)
+  const collected = await initiator.tools.get('guild_collect').execute({ questId: published.questId }, initiator.exec())
+  assert.equal(collected.quests[0].status, 'declined')
+  assert.match(collected.quests[0].note, /没有 GPU/)
+})
+
+test('remote append opens round 2 and the next report settles the second job', async t => {
+  const { receiver, initiator } = await pair(t)
+  const published = await initiator.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: '第一轮', title: '两轮', mode: 'unattended',
+  }, initiator.exec())
+  const contractor = receiver.sessions.get(published.sessionId)
+  await runReport(receiver, contractor, { summary: '第一轮结论' })
+  await withTimeout(initiator.services.jobs.settled(published.jobId))
+
+  const appended = await initiator.tools.get('guild_append').execute({
+    sessionId: published.sessionId,
+    message: '再补一轮',
+  }, initiator.exec())
+  assert.equal(appended.round, 2)
+  assert.ok(appended.jobId)
+  assert.notEqual(appended.jobId, published.jobId)
+  assert.match(receiver.prompts.at(-1).content[0].text, /round=2/)
+
+  await runReport(receiver, contractor, { summary: '第二轮结论' })
+  const outcome = await withTimeout(initiator.services.jobs.settled(appended.jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.match(outcome.result, /第二轮结论/)
+  const collected = await initiator.tools.get('guild_collect').execute({ questId: published.questId }, initiator.exec())
+  assert.equal(collected.quests[0].round, 2)
+  assert.equal(collected.quests[0].summary, '第二轮结论')
+})
+
+test('a rebuilt remote record whose peer was removed fails collect with a clear note', async t => {
+  const fixture = makeFixture({
+    config: { defaultPermissionPreset: null, peers: [] },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+  })
+  t.after(() => {
+    for (const cleanup of fixture.cleanups) cleanup()
+  })
+  fixture.sessions.get('S1').messages.push({
+    role: 'tool',
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        kind: 'guild.quest',
+        questId: 'q-old',
+        clientSessionId: 'S1',
+        contractorSessionId: 'R9',
+        workspace: 'video',
+        workspacePath: '/ws/video',
+        permission: 'read-only',
+        mode: 'unattended',
+        round: 1,
+        delivery: 'job',
+        jobId: 'j-old',
+        remote: { role: 'client', peer: 'win', peerName: '渲染机', questId: 'q-old' },
+      }),
+    }],
+  })
+  const collected = await fixture.tools.get('guild_collect').execute({}, fixture.exec())
+  assert.equal(collected.quests[0].status, 'in_progress')
+  assert.equal(collected.quests[0].peer, 'win')
+  assert.match(collected.quests[0].note, /不在本机 peers 配置/)
+})
+
+test('a remote-only initiator without a local workspace registry still discovers and publishes', async t => {
+  const { initiator } = await pair(t, { initiatorOptions: { omitRegistry: true } })
+  const listed = await initiator.tools.get('guild_list_workspaces').execute({}, initiator.exec())
+  assert.match(listed.localError, /workspaceRegistry is not mounted/)
+  assert.ok(listed.workspaces.some(workspace => workspace.peer === 'win'))
+  const published = await initiator.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended',
+  }, initiator.exec())
+  assert.equal(published.peer, 'win')
+  assert.match(published.sessionId, /^R/)
+})
+
+test('per-peer tokens receive only their own report events', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-peer-isolation-'))
+  const receiver = makeFixture({
+    config: {
+      defaultPermissionPreset: 'read-only',
+      control: {
+        enabled: true,
+        token: '',
+        peers: [
+          { id: 'peer-a', name: 'A', token: 'token-peer-a-123456' },
+          { id: 'peer-b', name: 'B', token: 'token-peer-b-123456' },
+        ],
+        nodeId: 'win',
+        nodeName: '渲染机',
+        path: '/guild-remote/v1',
+        ledgerFile: join(tmp, 'ledger.json'),
+      },
+    },
+    workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
+    webServer: true,
+  })
+  const server = await serve(receiver.handler)
+  const controller = new AbortController()
+  const eventsA = []
+  const eventsB = []
+  t.after(async () => {
+    controller.abort()
+    for (const cleanup of receiver.cleanups) {
+      try { cleanup() } catch {}
+    }
+    await server.close()
+    await rm(tmp, { recursive: true, force: true })
+  })
+
+  const publish = (token, questId) => requestJson(
+    { id: 'client', name: 'client', url: `http://127.0.0.1:${server.port}`, path: '/guild-remote/v1', token, timeoutMs: 3000 },
+    {
+      method: 'POST',
+      route: '/quests',
+      body: {
+        protocol: 1,
+        questId,
+        workspace: 'w-video',
+        title: questId,
+        quest: 'x',
+        mode: 'unattended',
+        client: { sessionId: 'S1', title: 'client' },
+        initiator: { nodeId: 'linux', nodeName: '开发机' },
+      },
+    },
+  )
+  const a = await publish('token-peer-a-123456', 'q-a')
+  const b = await publish('token-peer-b-123456', 'q-b')
+
+  const open = async (token, events) => {
+    let ready
+    const readyPromise = new Promise(resolve => { ready = resolve })
+    void connectEvents(
+      { id: 'client', name: 'client', url: `http://127.0.0.1:${server.port}`, path: '/guild-remote/v1', token, connectTimeoutMs: 2000, idleTimeoutMs: 5000 },
+      {
+        signal: controller.signal,
+        onReady: () => ready(),
+        onEvent: (_name, payload) => events.push(payload),
+      },
+    ).catch(() => {})
+    await readyPromise
+  }
+  await open('token-peer-a-123456', eventsA)
+  await open('token-peer-b-123456', eventsB)
+
+  const report = receiver.tools.get('guild_report')
+  await report.execute({ summary: 'A done' }, { agent: { session: receiver.sessions.get(a.sessionId) } })
+  const waitFor = async (list, ms = 2000) => {
+    const start = Date.now()
+    while (list.length === 0 && Date.now() - start < ms) await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  await waitFor(eventsA)
+  assert.equal(eventsA[0].questId, 'q-a')
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.equal(eventsB.length, 0, 'peer B must not receive peer A report')
+
+  await report.execute({ summary: 'B done' }, { agent: { session: receiver.sessions.get(b.sessionId) } })
+  await waitFor(eventsB)
+  assert.equal(eventsB[0].questId, 'q-b')
+  assert.equal(eventsA.filter(event => event.questId === 'q-b').length, 0)
+})

@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-guild",
-  "version": "0.0.2",
-  "description": "Quest publishing for DeepSeek Harness: hand a quest to a fresh ordinary session that works out the detailed design itself, has the user review the result, and reports a summary back, with every quest tracked until it completes.",
+  "version": "0.1.0",
+  "description": "Quest publishing for DeepSeek Harness across local workspaces and remote DSH peers: hand a quest to a fresh ordinary session on another machine, keep it in that machine's sidebar, receive the report and artifact paths back, and track every quest until it completes.",
   "type": "module",
   "license": "MIT",
   "exports": {
@@ -44,7 +44,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check index.js && for f in lib/*.js lib/tools/*.js; do node --check \"$f\" || exit 1; done"
+    "check": "node --check index.js && for f in lib/*.js lib/tools/*.js lib/remote/*.js; do node --check \"$f\" || exit 1; done"
   },
   "repository": {
     "type": "git",

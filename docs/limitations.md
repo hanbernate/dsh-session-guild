@@ -96,6 +96,36 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - 停止委托人 turn 不会停止受托会话。投递和回报使用不可取消信号；追加指令和继续操作
   使用工具调用自己的信号。
 
+## 跨机委托
+
+- **文件不跨机传输。** 远端报告只回传 `artifacts` 的绝对路径、`exists/bytes`；视频、
+  构建产物等由人类在远端自行取用。插件不会打包、上传或同步文件。
+- **一次发布一个目标。** `peers` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
+  或竞价语义；这属于未来的公会服务。
+- **直连需要网络可达。** 发起端只做出站 HTTP/SSE，因此发起端在 NAT 后没问题；远端在
+  NAT 后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的服务中继。控制路由默认
+  明文 HTTP；公网使用必须配 TLS 或反代。
+- **接收端需要 `ctx.webServer`。** 只有 `dsh web` 形态提供 HTTP 监听器；headless 或
+  纯桌面 `file://` 组合没有它，`control.enabled` 会记录不可用并禁用接收端。
+- **发起端需要 `sessionController`。** 没有 Session 服务的宿主只注册
+  `guild_list_workspaces`；shipped `headless` profile 默认不挂载该服务，因此不能作为
+  发起端（发现仍可用）。本机没有 `workspaceRegistry` 时，远端发布照常工作，本机发布
+  会给出明确错误。
+- **离线不自动判失败。** 链路断开期间委托保持 `in_progress` 并带“远端离线/重连中”
+  的 note；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
+  如果用户希望主动放弃，`job_kill` 会尽力通知远端取消当前 turn；远端不可达时本地仍
+  完成取消。
+- **共享 token 不提供 peer 身份。** 只配 `control.token` 时，所有持有者共用一个
+  `shared` principal，发起端自报的 nodeId/name 只用于展示；需要归属、审计或单独吊销时
+  配 `control.peers[].token`。
+- **DSH 0.2.3 远程鉴权尚未接入。** 当前只有 `StaticTokenAuth`；`control.auth` 配其他
+  值会明确报未实现并禁用路由。鉴权/权限契约已在 `lib/remote/contracts.js` 独立，接入
+  官方实现不需要改工具或协议。
+- **SSE 使用 Bearer 头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
+  端发起；未来 Web 客户端需要服务端短期凭据或 WebSocket 载体。
+- **公会服务、价格、能力评价未实现。** 插件只预留 `capabilities/requirements/reward`
+  的扩展位置；中继、撮合、托管、评价属于服务侧，不在本包范围内。
+
 ## 宿主与部署
 
 - 跨会话委托需要 `sessionController`、`permissionPresets`、`workspaceRegistry`。

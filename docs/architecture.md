@@ -27,6 +27,19 @@ lib/tools/collect.js        guild_collect
 lib/tools/append.js         guild_append
 lib/tools/resume.js         guild_resume
 lib/tools/report.js         guild_report
+lib/remote/contracts.js     鉴权/权限契约（AuthProvider / PermissionPolicy / 决定类型）
+lib/remote/auth.js          StaticTokenAuth（共享或每 peer token）；未来 DSH 0.2.3 的 AuthProvider 插槽
+lib/remote/policy.js        RemoteCatalogPolicy：远端目录、默认权限、上限、workspace 白名单
+lib/remote/protocol.js      协议版本、错误、常量时间比较、跨平台 workspace 匹配
+lib/remote/client.js        发起端 HTTP + SSE 传输（node:http/https）
+lib/remote/peers.js         peer 注册表、发现合并、目标解析、unary 操作
+lib/remote/link.js          单个 peer 的 SSE 链路与重连状态
+lib/remote/inbox.js         链路管理、事件应用、重连对账、collect 刷新
+lib/remote/apply.js         把 peer 状态写进 cache / 结算 job
+lib/remote/publish.js       发起端远端发布编排
+lib/remote/server.js        接收端控制路由（鉴权 → 权限 → 操作，SSE）
+lib/remote/ledger.js        questId → sessionId 幂等账本（唯一持久化）
+lib/remote/bus.js           报告事件总线（guild_report → SSE 订阅者）
 ```
 
 `index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。工具接收
@@ -73,7 +86,8 @@ runtime 并调用辅助方法；工具之间不互相 import。
 | `lib/tools/collect.js` | `guild_collect`：不等待地读回报。摘要来源：内存 cache → live 受托会话派生消息 → 冷读 `sessionController.events` 历史页里的 `guild.report` 块。记录 `completed` 但回报任务仍 `running` 时（句柄丢失的僵尸任务）追加一条点名任务与 `job_kill` 清理动作的 `note`。 |
 | `lib/tools/append.js` | `guild_append`：`in_progress` 只 steering；`completed` 先登记新一轮任务、把记录改回 `in_progress`（带 `round` / 新 `jobId`）、再投递带 `guild.quest` 块的追加消息（注入句按 `mode` 分叉）；`cancelled`/`failed` 拒绝；已归档时拒绝并给出可执行路径（`guild_resume` 带 `questIds` 恢复后重试）。 |
 | `lib/tools/resume.js` | `guild_resume`：省略 `questIds` 时只恢复 `in_progress` 记录（与旧版一致）；显式点名 `questIds` 时也接受 `completed` 记录——归档受托会话先 unarchive，再唤醒（`completed` 的唤醒消息注明等待下一轮追加、不要主动回报），只追加 `resumedAt`/`resumeCount` 元数据，不改状态、不开轮次、不登记回报任务；运行中的跳过。 |
-| `lib/tools/report.js` | `guild_report`：受托会话回报**本轮**摘要（同一轮只能一次）；`job` 投递结算当前轮的后台任务（不产生用户消息），找不到结算句柄时只记录并带 `note`（用记录里的 `jobId` 向 jobs registry 读一次状态，区分「仍 running、句柄丢失」与「已不存在/已终止」），`prompt` 投递保持旧的消息路径并按轮次使用不同的请求身份。 |
+| `lib/tools/report.js` | `guild_report`：受托会话回报**本轮**摘要或拒绝（同一轮只能一次）；`job` 投递结算当前轮的后台任务（不产生用户消息），找不到结算句柄时只记录并带 `note`；`prompt` 投递保持旧的消息路径并按轮次使用不同的请求身份；`outcome`/`artifacts` 支持完成/拒绝与产物路径。远端受托会话只写本机账本并发布事件，不向本地委托人投递。 |
+| `lib/remote/*` | 跨机委托：`contracts/auth/policy` 把鉴权与权限从传输中剥离；`peers/client` 负责发现、发布、状态、追加、恢复、取消；`link/inbox` 维护每个 peer 的常驻 SSE、重连与对账；`server` 在接收端 `ctx.webServer` 上提供带鉴权的控制路由；`ledger` 只保存幂等所需的 id/哈希；`bus` 把 `guild_report` 推给订阅者。 |
 
 ### 测试、配置与文档
 
@@ -104,12 +118,14 @@ apply(ctx, config)
   ├─ detectCapabilities(ctx).toolWhen
   ├─ createRegistration
   ├─ ctx.effect(() => register(guild_list_workspaces))
-  └─ ctx.inject([...Session 服务], scope =>
+  └─ ctx.inject(['sessionController'], scope =>
        mountQuestTools
          ├─ selectAdapter + host.pin
          ├─ registration.register()
          ├─ on('permission-presets/catalog-changed', 重注册)
          └─ on(archiveEvents, cascadeArchive)
+  ├─ ctx.effect(() => inbox.start(); dispose => inbox.close())
+  └─ control.enabled 时 ctx.inject(['webServer'], mountRemoteControl)
 ```
 
 ## 状态模型
@@ -124,13 +140,16 @@ apply(ctx, config)
 | 完成 | 进程内 `guild_report` 直接 patch cache；重启后由受托会话工具结果里的 `guild.report` 块（含 `summary`）重建，或由冷读历史页恢复。`prompt` 投递的旧委托仍以 client 会话中的 `report:<questId>` 用户消息为证据 |
 | 汇报载体 | 当前轮 `guild.quest` 块里的 `jobId` / `delivery` / `mode`；`guild-quest` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |
 | 受托侧身份 | contractor 会话中投递消息里的 `guild.quest` 块 |
+| 跨机身份 | `guild.quest` 块的可选 `remote: { role, peer, peerName, url?, questId }`；发起端 `role: "client"`，受托端 `role: "contractor"` |
+| 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
+| 跨机幂等 | 接收端 `$DSH_HOME/session-guild/remote-quests.json`（0600）：`questId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与 token |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
 
 `lib/cache.js` 的 `ensureClient` / `ensureContractor` 负责重建；`guild_list_quests`、
 `guild_collect`、`guild_append`、`guild_resume`、`guild_report` 和 `when` 谓词都会先确
 保对应缓存。
 
-### 为什么不持久化
+### 为什么不持久化（跨机幂等账本除外）
 
 DSH 的 Session log 本身已经是可回放的持久事实。插件再维护一份
 `storageDomain` 只会带来重复状态、迁移和版本兼容问题。现在：
@@ -139,8 +158,11 @@ DSH 的 Session log 本身已经是可回放的持久事实。插件再维护一
 - 完成证据是 report 用户消息的 `report:<questId>`（或 `:r<n>`）请求身份与 `guild.report` 块；
 - 受托侧只需要投递消息里的 `guild.quest` 块；
 - 重启后 cache 从 `Session.deriveMessages()`（DSH 已为下一次请求算好的 surface 投影）
-  按需重建：不扫事件日志、不使用已弃用的同步历史读 API、不做文本正则，也没有插件
-  私有的持久化文件。
+  按需重建：不扫事件日志、不使用已弃用的同步历史读 API、不做文本正则。
+
+唯一的例外是接收端的跨机幂等账本：发起端在响应丢失后可能重试同一个 `questId`，
+没有账本就会在接收端创建第二个会话。它只保存 id、workspace、权限与请求哈希，
+不保存委托正文或 token，7 天 TTL，写入失败只告警。
 
 代价是：
 
@@ -184,7 +206,7 @@ DSH 的 Session log 本身已经是可回放的持久事实。插件再维护一
 
 1. `apply` 立即注册 `guild_list_workspaces`。
 2. 探测 `tools.resolve` / `tools.executable`，决定是否支持按需可见。
-3. `ctx.inject` 等待 `sessionController` 与 `workspaceRegistry`。
+3. `ctx.inject` 等待 `sessionController`；`workspaceRegistry` 不再是硬依赖（本机发布时再报错）。
 4. `lib/register.js` 选择适配器并 pin，注册六个工具，订阅：
    - `permission-presets/catalog-changed` → 重新注册，刷新权限 enum；
    - 适配器的归档事件 → 级联归档。

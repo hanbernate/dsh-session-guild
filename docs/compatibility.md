@@ -25,10 +25,27 @@
   `lib/models.js`），不进入适配器选择。
 - `guild_list_workspaces` 在所有宿主上都于 apply 时注册。
 - `permissionPresets` 是插件级 `inject` 的硬依赖；另外六个工具再等待
-  `ctx.inject(['sessionController', 'workspaceRegistry'])` 后注册。此时才读取
-  能力，避免服务晚挂载时把插件钉死在只读回退上。
+  `ctx.inject(['sessionController'])` 后注册。`workspaceRegistry` 不再是硬依赖：
+  headless/远端发起端可以没有本机 registry，远端发布照常，本机发布会给出明确错误。
+  此时才读取能力，避免服务晚挂载时把插件钉死在只读回退上。
 - 按需可见是 `tools` 服务自身的能力，所以在 apply 时单独探测，而不是跟
   Session 服务一起延迟。
+
+## 跨机委托
+
+- **接收端**需要 `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）来注册
+  `/guild-remote/v1` 控制路由；headless/纯桌面 `file://` 没有 HTTP 监听器，接收端禁用。
+- **发起端**需要 `sessionController` 来挂载六个 Session 工具；没有它时只注册
+  `guild_list_workspaces`。shipped `headless` profile 默认不挂载 `sessionController`，
+  因此不能作为发起端（本页的 E2E 因此用 web 实例作发起端，并用临时 driver 代替模型）。
+- **本机 `workspaceRegistry`** 不是远端发布的硬依赖：`guild_list_workspaces` 会返回
+  `localError` 并照常列 peer；`guild_publish_quest` 的 `peer/workspace` 目标不读本机
+  registry。本机目标仍需要它。
+- **`jobs`** 只是发起端的通知载体：远端发布时缺失会降级为 collect-only，不回滚已经
+  被对端接收的委托。
+- **鉴权/权限**：控制路由使用 `control.auth`（当前 `static`）与
+  `RemoteCatalogPolicy`；与 DSH 浏览器 owner Cookie 无关。DSH 0.2.3 的远程鉴权实现
+  接入时新增一个 `AuthProvider` 即可，见 [docs/remote.md](remote.md)。
 
 ## 能力首次出现版本
 
@@ -55,6 +72,8 @@
 - **0.1.2 – 0.1.5：** 权限目录由 `names` / `optionOf` / `resolve` 合成；
   连 `names` 都没有时，用三个内置 preset 通过 `resolve` 探测。
 - **0.1.2 – 0.1.5：** cwd 来自持久的会话头。
+- **headless/无 `webServer`：** 只能发现，不能作为接收端；无 `sessionController` 时
+  连发现之外的六个工具都不注册。
 - **0.1.5：** `guild_resume` 返回 `restored: false`、`delivered: true`，
   唤醒原会话但让它留在归档列表里。`guild_append` 会解释同样的降级，而不是
   承诺能恢复。

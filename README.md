@@ -8,9 +8,13 @@ once the user in that session has confirmed the result — reports a summary bac
 as a background-job result, so the delegating session keeps only the goal and
 the result. No user message is inserted into the client session.
 
-> **Status: public beta (0.0.2).** Published on npm under the `beta` tag;
-> install with `dsh-session-guild@beta`. The tool contract may still change
-> between beta releases.
+> **Status: public beta (0.1.0).** The 0.1.0 feature set lives in this
+> checkout; install it from the local path or publish it under the `beta` tag
+> (the npm `beta` tag still points at 0.0.2 until then). The tool contract may
+> still change between beta releases. 0.1.0 adds **remote peers**: publish a quest to a DSH
+> instance on another machine, keep it as a normal Session in that machine's
+> sidebar, and receive the report and artifact paths over a persistent event
+> stream. See [docs/remote.md](docs/remote.md).
 
 ## Standard subagent vs. a contractor sub-session
 
@@ -52,13 +56,65 @@ rather not follow the design and execution here. The quest opens a sub-session
 beside this one in the same workspace: the plan, the file reads, and the edits
 stay there, and only the goal and the summary stay here.
 
+## Remote peers (0.1.0)
+
+Install this plugin on both machines and they can publish quests to each other.
+The peer still creates a normal Session: it appears in that machine's sidebar,
+the user can open it, steer it, and change its permission. The plugin only moves
+the requirement there and the report back.
+
+The initiator configures a peer; the receiver enables its control route (one
+side is enough for one-way publishing):
+
+```yaml
+# initiator
+- id: session-guild
+  config:
+    peers:
+      - id: winbox
+        name: renderbox
+        url: http://192.168.1.20:3080
+        token: !!js process.env.GUILD_TOKEN_WINBOX
+
+# receiver
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      token: !!js process.env.GUILD_TOKEN_WINBOX
+      nodeId: winbox
+      nodeName: renderbox
+      allowedPermissions: [read-only, workspace-write]
+```
+
+`guild_list_workspaces` then lists local and remote workspaces side by side
+(remote rows carry `peer`/`ref`), and `guild_publish_quest` accepts
+`workspace: "winbox/<workspaceId>"`. The receiver never inherits the
+initiator's permission: an explicit `permission` is validated against the
+receiver's catalog and ceiling, and an omitted one uses the **receiver's**
+default. Reports arrive on the initiator's outbound SSE link; a disconnected
+peer leaves the quest `in_progress` and is reconciled on reconnect — never
+failed automatically. `guild_report` gains `outcome` (`completed`/`declined`)
+and `artifacts`: a receiver declines with the same tool, and artifacts travel
+as remote absolute paths plus existence/size, never as files.
+
+Acceptance rules live in the receiver's `guild-receive` skill. There is no
+receiver-only tool set and no `guild_pair`; pairing is configuration. See
+[docs/remote.md](docs/remote.md) for the protocol, auth/permission contracts,
+security, network conditions, lifecycle, and the two-instance end-to-end record.
+
+
 ## Requirements
 
-- Requires **DSH ≥ 0.1.5-rc.1**; this package **0.0.2** adds per-quest model selection, follow-up rounds, byte-budgeted quest titles, and the `mode` reporting rule (`review` / `unattended`)
+- Requires **DSH ≥ 0.1.5-rc.1**; this package **0.1.0** adds remote peers on top of per-quest model selection, follow-up rounds, byte-budgeted quest titles, and the `mode` reporting rule (`review` / `unattended`)
 - No npm dependencies; requires the DSH `permission-presets` plugin (`ctx.permissionPresets`)
 - Reports travel through the DSH background-job plugins (`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`);
   without them the plugin falls back to message delivery
 - No new commands or UI to learn; the assistant uses the plugin on your behalf
+- A remote receiver needs `ctx.webServer` (the `dsh web` shape); a headless or
+  file:// desktop composition has no HTTP listener and cannot receive quests
+- A remote initiator needs `sessionController`; the shipped headless profile does
+  not mount it (discovery still works there)
 - Every registered workspace can host a quest by default
 - Quests are `mode: "review"` (human-in-the-loop) by default: the contractor
   shows the result and waits for your confirmation before reporting;
@@ -304,7 +360,7 @@ Pushing a `v*` tag publishes the package through GitHub Actions
 
 1. Bump `version` in `package.json` and commit it.
 2. Create and push the matching tag:
-   `git tag -a v0.0.2 -m "dsh-session-guild 0.0.2" && git push origin v0.0.2`.
+   `git tag -a v0.1.0 -m "dsh-session-guild 0.1.0" && git push origin v0.1.0`.
 3. CI checks the tag against `package.json`, runs the tests, then publishes.
 
 The npm dist-tag defaults to `beta`, so a tagged beta cannot replace `latest`.
@@ -326,5 +382,6 @@ default package entry.
 - [docs/lifecycle.md](docs/lifecycle.md) — quest/session lifecycle, archive, resume
 - [docs/architecture.md](docs/architecture.md) — purpose of every code file and the state model
 - [docs/compatibility.md](docs/compatibility.md) — adapter matrix and degraded behavior
+- [docs/remote.md](docs/remote.md) — remote quests: config, protocol, security, network conditions, and the two-instance E2E record
 - [docs/limitations.md](docs/limitations.md) — detailed limitations
 

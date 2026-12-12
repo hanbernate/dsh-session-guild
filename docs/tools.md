@@ -7,13 +7,13 @@
 
 | 工具 | 调用方 | 注册时机 | 作用 |
 |---|---|---|---|
-| `guild_list_workspaces` | 任意会话 | `apply` 时始终注册 | 列出已注册工作区，标出当前工作区 |
-| `guild_publish_quest` | 委托人 | Session 服务就绪后 | 新建受托会话、写入初始权限、按需选模型、保存委托、投递任务 |
-| `guild_list_quests` | 委托人 | Session 服务就绪后 | 查看委托状态与受托会话实时观测 |
-| `guild_collect` | 委托人 | Session 服务就绪后 | 不等待地读取委托回报（含重启后补读） |
-| `guild_append` | 委托人 | Session 服务就绪后 | 投递追加指令；已完成时开下一轮并登记新的回报任务 |
-| `guild_resume` | 委托人 | Session 服务就绪后 | 用户要求后恢复/唤醒受托会话（显式指定 questIds 时含已结委托，供追加） |
-| `guild_report` | 被委托人 | Session 服务就绪后 | 回报本轮摘要：结算该轮的后台任务，并把该轮置为 completed |
+| `guild_list_workspaces` | 任意会话 | `apply` 时始终注册 | 列出本机与 peer 的工作区，标出当前工作区与远端 `ref` |
+| `guild_publish_quest` | 委托人 | Session 服务就绪后 | 新建本机或远端受托会话、写入初始权限、按需选模型、保存委托、投递任务 |
+| `guild_list_quests` | 委托人 | Session 服务就绪后 | 查看委托状态、peer 与（本机）受托会话实时观测 |
+| `guild_collect` | 委托人 | Session 服务就绪后 | 不等待地读取委托回报（含重启/远端离线后的对账） |
+| `guild_append` | 委托人 | Session 服务就绪后 | 投递追加指令（本机或远端）；已完成时开下一轮并登记新的回报任务 |
+| `guild_resume` | 委托人 | Session 服务就绪后 | 用户要求后恢复/唤醒受托会话（本机或远端；显式指定 questIds 时含已结委托，供追加） |
+| `guild_report` | 被委托人 | Session 服务就绪后 | 回报本轮摘要/拒绝与产物：结算该轮的后台任务或写入远端报告，并把该轮置为 completed/declined |
 
 `guild_list_workspaces` 是唯一在 Session 服务挂载前就可用的工具；0.1.2 之前的宿主
 上，它也是唯一注册的工具。
@@ -39,10 +39,15 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 ## `guild_list_workspaces`
 
 - 输入：无。
-- 输出：`{ workspaces: [{ id, title, path, current }] }`。
-- `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
+- 输出：`{ workspaces: [{ id, title, path, current, peer?, peerName?, ref? }], peers? }`。
+  未配置 `peers` 时与旧版完全一致（只有 `workspaces`）。
+- 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
-- `workspaceRegistry` 未挂载时直接报错。
+- 配了 peer 时，远端项带 `peer`/`peerName`/`ref`（`peerId/workspaceId`），可直接作为
+  `guild_publish_quest` 的 `workspace`。单个 peer 失败只出现在 `peers[].ok=false` +
+  `error`，不影响本机和其他 peer。
+- `workspaceRegistry` 未挂载时：没有 peer 仍然报错；配了 peer 时本机列表为空，并在
+  `localError` 中说明，远端发现照常工作。
 
 ## `guild_publish_quest`
 
@@ -57,6 +62,9 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   标题本身最后才截，截断处补 `…`。
 - 工作区解析顺序：精确 id、大小写不敏感的标题、路径 basename、symlink 感知的
   绝对路径。找不到时错误信息会列出可用工作区。
+- **跨机目标**：`workspace` 可写 `peerId/workspaceId`（或 peer 显示名），此时在远端
+  创建普通会话；裸名字先按本机规则匹配，失败后再在所有在线 peer 中找唯一匹配，多个
+  匹配会报歧义并列出 `ref`。远端权限语义见下一条和 [docs/remote.md](remote.md)。
 - 允许当前工作区：目标就是调用方所在工作区时，在同一个工作区里新开一个与调用方并列的
   子会话，用来承接长任务、让主会话只留下目标和结果。子会话共用同一份 checkout，插件
   不做文件级冲突检测。
@@ -68,10 +76,16 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   - `unattended`：完成后直接回报。只有用户明确要求无人值守、且任务必须发生在另一个
     工作区（subagent 去不了）时才选它；不需要人介入的任务应该直接用标准 subagent。
   `quest` 正文里的旧写法与注入的这条冲突时，以注入的 `mode` 行为准。
-- 权限解析顺序：
+- 本机权限解析顺序：
   1. 显式 `permission` 参数，并按宿主权限目录校验；
   2. `defaultPermissionPreset`（配置值不存在时退回 `read-only` 或目录第一项）；
   3. `null` 表示继承调用方当前权限，包括自定义的沙箱/审批策略。
+- **远端权限解析顺序**（与上面不同，且永不继承）：
+  1. 显式 `permission` 仍由发起端 schema 约束，并由**远端**目录与 `allowedPermissions`
+     上限核定；未知/超限 → 明确错误；
+  2. 省略时用**远端**的 `defaultPermissionPreset`；远端为 `null` 时回落 `read-only`
+     （没有调用方会话可继承）；
+  3. 远端 sandbox/approval 策略照常生效。
 - `requireApproval: true` 时，在创建任何东西之前先弹确认卡。委托人会话的审批策略
   为 `never` 时，委托会被拒绝，而不是未经确认就启动。
 - 在投递需求之前登记回报载体：`reportDelivery` 为 `auto`（默认）时，宿主有 `jobs`
@@ -96,8 +110,12 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
     无法预检，会在 `notes` 里注明"无法确认可用性"后继续。
   - 选择会写进 `guild.quest` 块的 `selection` 字段、工具结果和委托记录；
     `guild_list_quests` 会显示模型。
-- 用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
+- 本机目标用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
+- 远端目标走 `lib/remote`：`POST /quests` 由对端创建普通会话并投递；发起端记录
+  `remote: { role: "client", peer, peerName, questId }`，并打开/复用该 peer 的 SSE
+  链路。远端回报通过推送或 `guild_collect` 对账写回；本机没有 `jobs` 时降级为
+  collect-only（对端已经接收，不能回滚发布）。
 - 投递使用全新的、永不中止的信号：停止委托人 turn 不会取消一个已经创建了会话的
   委托。
 - 投递失败时 cache 记录变为 `failed`（重启后不会重建失败记录），工具抛出带
@@ -113,7 +131,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 - 输入：无。
 - 输出：`{ quests: [...] }`，包含调用方创建过的每条记录，按消息顺序（委托先后）排列。
-- `status` 是委托状态：`in_progress`、`completed`、`failed` 或 `cancelled`。重建时 report 用户
+- `status` 是委托状态：`in_progress`、`completed`、`declined`、`failed` 或 `cancelled`。
+  远端记录额外带 `peer`/`peerName`；链路离线/鉴权失败会作为 `note` 出现，不改变状态。重建时 report 用户
   消息（`report:<questId>` / `report:<questId>:r<n>` / `guild.report` 块）会按轮次把记录置为
   `completed`。
 - `round` 是当前轮次（publish 为 1，每次重开加 1）；`model` 是发布时指定的模型
@@ -165,7 +184,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 ## `guild_report`
 
-- 输入：`summary`（必填，不能为空）。
+- 输入：`summary`（必填，不能为空）、`outcome`（可选，`completed`/`declined`，默认
+  `completed`）、`artifacts`（可选，`[{ path, description? }]`）。
 - 只有收到过委托的受托会话可以回报。
 - **一轮一次**：同一轮重复回报会被拒绝。`guild_append` 开的下一轮可以再报一次。
 - **回报前先给在场用户过目（默认，`mode: review`）。** 完成工作后不要未经用户同意就
@@ -188,8 +208,14 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   裸 id 会让接收 turn 解析失败，而规范化 URI 会让受托会话的 surface 被反复注入
   委托人会话的后续 turn。
 - 摘要不截断（长度由模型决定），并写进 `guild.report` 记录块（受托会话自己的工具
-  结果里，含 `round`），作为重启后的补读来源。prompt 投递的请求身份按轮次区分：
-  第 1 轮是 `report:<questId>`，第 n 轮是 `report:<questId>:r<n>`。
+  结果里，含 `round`、`outcome`、`artifacts`），作为重启后的补读来源。prompt 投递的
+  请求身份按轮次区分：第 1 轮是 `report:<questId>`，第 n 轮是 `report:<questId>:r<n>`。
+- `artifacts` 在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；文件不跨机传输。
+- 跨机受托会话（`remote.role === "contractor"`）不向本地委托人投递：它写入本会话的
+  `guild.report` 块与内存 cache，并通过进程内事件总线通知接收端的 SSE 订阅者。发起端
+  从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
+- `outcome: "declined"` 是接收方拒绝委托的唯一表达：同一轮关闭为 `declined`，发起端
+  的回报任务以失败结算并带原因；不需要 `guild_decline_quest` 之类的专用工具。
 
 ## `guild_collect`
 
@@ -205,12 +231,17 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   时，`note` 会点名该任务并给出清理动作：`job_kill` 释放名额——它只结算任务本身，
   不会改动这条已完成的委托记录。
 - 解释性 `note` 会说明受托会话未加载、历史读取失败等无法确认的情况。
+- 远端记录：未完成时向 peer 做**一次**状态对账（不是周期轮询）。成功则写入
+  `completed`/`declined`、摘要与 `artifacts`；peer 不可达时返回
+  “暂时不可达、仍保持 in_progress、恢复后自动对账”的 `note`，不把委托判失败。
+  输出额外带 `peer`/`peerName`/`outcome`/`artifacts`。
 
 ## 注册细节
 
 - `guild_list_workspaces` 在 `apply` 里用 `ctx.effect` 注册，随插件一起释放。
 - `permissionPresets` 由插件级 `inject` 保证；六个 Session 相关工具再等待
-  `sessionController`、`workspaceRegistry` 就绪后注册。
+  `sessionController` 就绪后注册（`workspaceRegistry` 不再是硬依赖：headless/远端
+  发起端可以没有本机 registry，本机发布时会给出明确错误）。
 - `permission-presets/catalog-changed` 事件会触发重新注册，让
   `guild_publish_quest` 的权限 enum 与实时目录一致。
 - 注销只释放最近一次注册创建的定义。

@@ -116,14 +116,16 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   的 note；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
   如果用户希望主动放弃，`job_kill` 会尽力通知远端取消当前 turn；远端不可达时本地仍
   完成取消。
-- **节点 token 是 1+n，不是 per-pair。** 每个节点只有一个身份 token（`control.token`），
-  所有信任它的对端共享这个 token；`peers[].token` 是各对端的身份，入站按
-  `X-Guild-Node` + 该 token 校验。某一对节点的 token 泄露时，要在所有对端同步轮换；
-  需要每对节点独立 token 的 per-pair 模型目前未实现。
-- **DSH 0.2.3 远程鉴权尚未接入。** 当前只有 `StaticTokenAuth`；`control.auth` 配其他
-  值会明确报未实现并禁用路由。鉴权/权限契约已在 `lib/remote/contracts.js` 独立，接入
-  官方实现不需要改工具或协议。
-- **SSE 使用 Bearer 头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
+- **节点密钥是 1 私钥 + n 公钥，不是 per-pair。** 每个节点一个 Ed25519 私钥，所有信任
+  它的对端保存同一个公钥；私钥泄露时生成新 keypair 并在所有对端更新。per-pair 密钥
+  未实现。`auth: static` 仍保留为 token 回退。
+- **签名不加密正文。** Ed25519 只保证身份/完整性；委托正文、报告仍依赖 TLS/VPN。端到端
+  payload 加密未实现。
+- **时钟偏差 > 5 分钟会拒绝签名。** 需要 NTP；错误会指出 timestamp。
+- **DSH 0.2.3 远程鉴权尚未接入。** 当前实现 `Ed25519Auth` 与 `StaticTokenAuth`；
+  `control.auth` 配其他值会明确报未实现并禁用路由。鉴权/权限契约已在
+  `lib/remote/contracts.js` 独立，接入官方实现不需要改工具或协议。
+- **SSE 使用签名/token 头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
   端发起；未来 Web 客户端需要服务端短期凭据或 WebSocket 载体。
 - **公会服务、价格、能力评价未实现。** 插件只预留 `capabilities/requirements/reward`
   的扩展位置；中继、撮合、托管、评价属于服务侧，不在本包范围内。

@@ -72,42 +72,51 @@ side is enough for one-way publishing):
   config:
     control:
       enabled: true
+      auth: ed25519
       nodeId: hub
-      token: !!js process.env.GUILD_TOKEN_HUB       # this node's identity
+      nodeName: dev
+      privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
       listen: true                                   # the hub receives the desktop's first quest
-    peers:
+      peers:                                         # first quest only needs inbound trust
+        - id: winbox
+          name: renderbox
+          publicKey: <win node-key.pub>
+    peers:                                           # return quest needs the desktop url
       - id: winbox
         name: renderbox
-        url: http://192.168.1.20:3080
-        token: !!js process.env.GUILD_TOKEN_WINBOX  # the peer's identity
+        url: http://<desktop-ip>:3080
+        publicKey: <win node-key.pub>
 
 # receiver (desktop)
 - id: session-guild
   config:
     control:
       enabled: true
-      token: !!js process.env.GUILD_TOKEN_WINBOX    # this node's identity
+      auth: ed25519
       nodeId: winbox
       nodeName: renderbox
+      privateKeyFile: C:/Users/<you>/.dsh/session-guild/node-key.pem
       listen: true                                    # the desktop opens a LAN port
       allowedPermissions: [read-only, workspace-write]
     peers:                                            # one table: outbound target + trusted peer
       - id: hub
         name: hub
-        url: http://192.168.1.10:3080                 # the hub's listener
-        token: !!js process.env.GUILD_TOKEN_HUB       # the hub's identity
+        url: http://deepseek-harness.hanbernate.internal
+        publicKey: <hub node-key.pub>
 ```
 
-Identity is **1 + n tokens**: `control.token` is this node's identity (presented
-outbound); `peers[].token` / `control.peers[].token` are the identities of
-trusted peers (verified inbound). There is no shared token, and this node's
-token is never accepted as an inbound credential.
+Identity is **1 private key + n public keys**: the private key stays on this
+node (`node-key.pem`, 0600); `peers[].publicKey` / `control.peers[].publicKey`
+are the peers' public keys. Requests are signed outbound and verified inbound
+with Ed25519 from `node:crypto`; there is no shared token and no secret to send
+to a peer. Static tokens remain available as `auth: static` (see
+[docs/remote.md](docs/remote.md) 2.1).
 
 `listen.host` may be omitted (the plugin picks the first non-loopback IPv4,
 preferring a private range) and `listen.port` defaults to the DSH web port 3080.
-`peers[].url` names the other machine's IP and port. Once both sides are
-configured, have the desktop publish the first quest to the hub; the hub replies
-with a return quest and the pair is verified. The desktop host's own web server
+`peers[].url` names the other machine's address. Once both profiles trust the
+other side's public key, have the desktop publish the first quest to the hub;
+the hub replies with a return quest and the pair is verified. The desktop host's own web server
 is loopback-only, so a desktop receiver must set `control.listen`; a `dsh web`
 receiver needs no `listen`.
 `guild_list_workspaces` then lists local and remote workspaces side by side

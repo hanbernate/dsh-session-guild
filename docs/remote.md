@@ -44,7 +44,86 @@ GuildEndpoint {
 
 ## 2. 配置
 
-### 2.1 身份与信任：1 + n 个 token
+### 2.0 认证方式：Ed25519（推荐）
+
+`control.auth: ed25519` 用 **Ed25519 签名**，没有共享 token，也没有把 secret 放进委托：
+
+- 每个节点一对 Ed25519 密钥。私钥只在本地：`$DSH_HOME/session-guild/node-key.pem`（0600）；
+  公钥写在同目录的 `node-key.pub`，可以随便公开。
+- 对端信任表里写**对方的公钥**：`peers[].publicKey`（或 `publicKeyFile`）、
+  `control.peers[].publicKey`。
+- 出站请求带：
+
+  ```http
+  X-Guild-Node: hub
+  X-Guild-Key: <public key fingerprint>
+  X-Guild-Timestamp: 1760000000
+  X-Guild-Nonce: <16 字节随机 base64url>
+  X-Guild-Signature: <Ed25519(canonical) base64url>
+  ```
+
+  签名内容：`v1`、method、path+query、timestamp、nonce、`sha256(raw body)`。
+- 入站按 `X-Guild-Node` 找到 profile 里的公钥，校验 fingerprint、±5 分钟时间戳、nonce
+  未使用，再验签；通过后 principal 就是该节点。
+- 公钥只用于验签，不是秘密；私钥不出本机。**没有 token 需要传给对方**。
+- 签名算法用 `node:crypto` 的 Ed25519（`generateKeyPairSync` / `sign` / `verify`），
+  和 DSH 自己使用的 `node:crypto` 同源，不引入新依赖，也不手写算法。
+
+Hub 配置：
+
+```yaml
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      auth: ed25519
+      nodeId: hub
+      nodeName: 开发机
+      privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
+      listen: true
+      allowedPermissions: [read-only, workspace-write]
+      # 第一封委托只需要入站信任；回程委托再在顶层 peers 加 url
+      peers:
+        - id: winbox
+          name: 渲染机
+          publicKey: <win 的 node-key.pub>
+    peers:
+      - id: winbox
+        name: 渲染机
+        url: http://<桌面IP>:3080
+        publicKey: <win 的 node-key.pub>
+```
+
+桌面端配置：
+
+```yaml
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      auth: ed25519
+      nodeId: winbox
+      nodeName: 渲染机
+      privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
+      listen: true
+      allowedPermissions: [read-only, workspace-write]
+    peers:
+      - id: hub
+        name: 开发机
+        url: http://deepseek-harness.hanbernate.internal
+        publicKey: <Hub 的 node-key.pub>
+```
+
+公钥获取：
+
+- 插件首次启动会在日志打印 `session-guild: Ed25519 identity <fingerprint> ...`；
+- 公钥文件就是 `$DSH_HOME/session-guild/node-key.pub`（一行 base64url）；
+- 也可以 `GET /guild-remote/v1/identity`（公开）拿 `publicKey` + `fingerprint`。
+
+公钥直接写进 profile，**没有动态信任库**；第一封委托的签名验证通过就证明联通，
+回程委托再证明反向。静态 token 仍保留为 `auth: static` 回退（见 2.1）。
+
+### 2.1 静态 token 回退（auth: static）
 
 每个 DSH 节点只有一个**自己的身份 token**，加上它信任的每个对端的 token：
 
@@ -171,15 +250,16 @@ A→B，A 主动调用 B：
   config:
     control:
       enabled: true
-      token: !!js process.env.GUILD_TOKEN_WINBOX    # 本机身份
+      auth: ed25519
       nodeId: winbox
       nodeName: 渲染机
+      privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
       listen: true           # 或 { host: 192.168.1.20, port: 3080 }
     peers:
       - id: hub
         name: 开发机
-        url: http://192.168.1.10:3080
-        token: !!js process.env.GUILD_TOKEN_HUB      # Hub 身份
+        url: http://deepseek-harness.hanbernate.internal
+        publicKey: <Hub 的 node-key.pub>
 ```
 
 选择规则（代码里显式判断）：
@@ -198,28 +278,30 @@ A→B，A 主动调用 B：
 
 ```
 桌面端（winbox）                                      Hub（我们）
+control.auth: ed25519                                control.auth: ed25519
 control.nodeId: winbox                               control.nodeId: hub
-control.token: WINBOX_TOKEN                          control.token: HUB_TOKEN
+control.privateKeyFile: <win 私钥>                   control.privateKeyFile: <hub 私钥>
 control.listen: true                                 control.listen: true
-peers: [{ id: hub, url: http://<我们>:3080,          peers: [{ id: winbox, url: http://<桌面>:3080,
-           token: HUB_TOKEN }]                                    token: WINBOX_TOKEN }]
+peers: [{ id: hub, url: http://<我们>,              peers: [{ id: winbox,
+           publicKey: <hub 公钥> }]                              publicKey: <win 公钥> }]
 
 桌面端 agent 调 guild_publish_quest
-Authorization: Bearer WINBOX_TOKEN
-X-Guild-Node: winbox        ──────────────────────▶  Hub 按 winbox 找到 HUB_TOKEN 这一项校验
+X-Guild-Node: winbox
+X-Guild-Signature: <win 私钥签名>  ──────────────▶  Hub 用 win 公钥验签
 workspace: "hub/<workspaceId>"                        Hub 建普通会话（我们侧栏可见）
                                                       Hub 回程：
-                                                      Authorization: Bearer HUB_TOKEN
                                                       X-Guild-Node: hub
+                                                      X-Guild-Signature: <hub 私钥签名>
 ◀──────────────────────────────────────────────────  workspace: "winbox/<workspaceId>"
-                                                      桌面端按 hub 找到 HUB_TOKEN 校验
+                                                      桌面端用 hub 公钥验签
 ```
 
-- 这是普通委托，不是 `guild_pair` 工具；配对就是“两边配置 + 第一封委托验证联通”。
+- 这是普通委托，不是 `guild_pair` 工具；配对就是“两边 profile 写对方公钥 + 第一封委托验证联通”。
 - 桌面端先发，证明桌面→Hub 通；Hub 再发一封回去，证明 Hub→桌面通。两边都收到过对方的
   委托，配对完成。
-- Hub 需要知道桌面端的 `url` 和 **桌面端的 token**（`peers[].token`）；桌面端需要知道 Hub
-  的 `url` 和 **Hub 的 token**。两边各自只保存“对方”的身份 token。
+- Hub 需要知道桌面端的 `url` 和 **桌面端的公钥**；桌面端需要知道 Hub 的 `url` 和 **Hub 的公钥**。
+  公钥可以随便传，私钥不出本机。
+- 公钥直接写进 profile；没有动态信任库，也没有 token 需要传给对方。
 - 两边端口默认都是 3080，但地址不同（各自 LAN IP），不冲突；同一台机器跑两个实例时用不同端口。
 
 ### 2.6 热加载
@@ -274,7 +356,8 @@ description: Acceptance rules for remote guild quests arriving on this machine.
 
 ```
 lib/remote/contracts.js   GuildPrincipal / PermissionRequest / PermissionDecision / AuthProvider / PermissionPolicy
-lib/remote/auth.js        StaticTokenAuth（本机 id+token 出站；按信任对端 id+token 入站）
+lib/remote/keys.js        Ed25519 密钥、签名、验签、nonce 缓存（node:crypto）
+lib/remote/auth.js        Ed25519Auth（签名）与 StaticTokenAuth（token 回退）
 lib/remote/policy.js      RemoteCatalogPolicy（远端目录 + 上限 + 默认权限）
 ```
 
@@ -291,21 +374,33 @@ lib/remote/policy.js      RemoteCatalogPolicy（远端目录 + 上限 + 默认�
 }
 ```
 
-`StaticTokenAuth` 校验两个头：
+`Ed25519Auth`（推荐）校验签名：
+
+```
+X-Guild-Node: <调用方 control.nodeId>
+X-Guild-Key: <调用方公钥 fingerprint>
+X-Guild-Timestamp: <Unix 秒>
+X-Guild-Nonce: <16 字节 base64url>
+X-Guild-Signature: <Ed25519(canonical) base64url>
+```
+
+- 接收端在 `control.peers[]` + 顶层 `peers[]`（只取带 `publicKey`/`publicKeyFile` 的项）
+  里按 `X-Guild-Node` 找同 id 的公钥；
+- 校验 fingerprint、时间戳 ±5 分钟、nonce 未使用，再用公钥验签；
+- 通过后 principal 的 id/name 就是该对端；`questId` 账本的 `peerId` 用它做归属；
+- 私钥只在调用方本机；公钥不是秘密，入站/出站都不需要共享 secret。
+
+`StaticTokenAuth`（回退）校验：
 
 ```
 X-Guild-Node: <调用方 control.nodeId>
 Authorization: Bearer <调用方 control.token>
 ```
 
-- 接收端在 `control.peers[]` + 顶层 `peers[]`（只取带 token 的项）里按 `X-Guild-Node`
-  找同 id 的对端；
-- 找到后用常量时间比较该对端的 token；不匹配或找不到 id 都返回 401；
-- 通过后 principal 的 id/name 就是该对端；`questId` 账本的 `peerId` 用它做归属；
-- 本机的 `control.token` **只用于出站**，从不在入站被接受；没有共享 token 的 principal。
+- 接收端按 `X-Guild-Node` 找同 id 的 token，常量时间比较；不匹配/找不到都 401；
+- 本机的 `control.token` 只用于出站，从不在入站被接受。
 
-重复 id 但 token 不一致会在配置加载时报错；同一台机器同时出现在 `control.peers` 和
-`peers` 时，token 必须一致。
+两种模式都由 `control.auth` 选择；重复 id 但身份不一致会在配置加载时报错。
 
 ### PermissionPolicy
 
@@ -329,26 +424,33 @@ Authorization: Bearer <调用方 control.token>
    `ServicePermissionPolicy`）；
 3. 配置切 `control.auth: dsh-remote` 即可，工具与协议不变。
 
-在资料缺失期间，`control.auth` 只接受 `static`；配其他值会明确报“尚未实现”并禁用
-控制路由，不会静默降级。
+在资料缺失期间，`control.auth` 接受 `static` 和 `ed25519`；配其他值会明确报
+“尚未实现”并禁用控制路由，不会静默降级。
 
 ## 5. HTTP 协议（版本 1）
 
-前缀默认 `/guild-remote/v1`，所有请求带：
+前缀默认 `/guild-remote/v1`。`auth: ed25519` 时所有请求带：
 
 ```
 X-Guild-Node: <本机 control.nodeId>
-Authorization: Bearer <本机 control.token>
+X-Guild-Key: <本机公钥 fingerprint>
+X-Guild-Timestamp: <Unix 秒>
+X-Guild-Nonce: <16 字节 base64url>
+X-Guild-Signature: <Ed25519(canonical) base64url>
 ```
+
+`auth: static` 时带 `X-Guild-Node` + `Authorization: Bearer <本机 control.token>`。
+`GET /identity` 是公开端点，返回 `nodeId`、`publicKey`、`fingerprint`，不需要认证。
 
 所有响应 `application/json`，错误形如：
 
 ```json
-{ "ok": false, "code": "unauthorized", "error": "token rejected", "protocol": 1 }
+{ "ok": false, "code": "unauthorized", "error": "signature rejected", "protocol": 1 }
 ```
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
+| GET | `/identity` | 公开的 nodeId、公钥、fingerprint |
 | GET | `/health` | 节点身份、协议版本、能力 |
 | GET | `/workspaces` | 接收端的工作区（受白名单过滤） |
 | POST | `/quests` | 发布委托；幂等 |
@@ -450,30 +552,39 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 ### 凭据存放
 
-- `control.token` 是**本机**身份；`peers[].token` / `control.peers[].token` 是**对端**身份。
-  推荐都用 `!!js process.env.GUILD_TOKEN_…`，避免明文写进 profile。
-- 若写进 `cordis.patch.yml`，确保文件权限 0600，并纳入密钥轮换。
-- 没有共享 token；每个节点的 token 是 1 个、对端各 1 个（1+n）。同一节点的 token 给所有
-  信任它的对端使用；泄露时在所有对端同步轮换，或给每对节点发独立 token（当前未实现 per-pair）。
-- 入站按 `X-Guild-Node` 找对端再比对 token；只偷到一个 token 而没有对应 id 不会匹配。
+- `auth: ed25519`：私钥在 `$DSH_HOME/session-guild/node-key.pem`（0600）；公钥
+  `node-key.pub` 可公开。`peers[].publicKey` / `control.peers[].publicKey` 是**对端**公钥。
+- 私钥只在本机，不进 profile、不进委托、不进日志；公钥可以随便写/传。
+- 轮换：生成新 keypair，把新公钥更新到所有对端的 profile；旧私钥删除。`X-Guild-Key`
+  fingerprint 让对端发现密钥不匹配。
+- `auth: static` 回退：`control.token` 是本机 token，`peers[].token` 是对端 token；
+  推荐 `!!js process.env.GUILD_TOKEN_…`，profile 权限 0600。
+- 入站按 `X-Guild-Node` 找身份再验签/比对；只偷到公钥无法冒充。
+
+### 重放与时钟
+
+- 每个请求带 `X-Guild-Timestamp` + `X-Guild-Nonce`；接收端拒绝 ±5 分钟外的时间戳和
+  已用过的 nonce（10 分钟 TTL 的 LRU）。
+- 需要 NTP/时钟同步；偏差超过 5 分钟会 401，错误信息会指出 timestamp。
+- 签名覆盖 method、path+query、timestamp、nonce、body hash；改路径/正文/时间都会失败。
 
 ### 传输加密
 
 - 复用 `ctx.webServer` 时，给 web server 配 `tls`（`certFile`/`keyFile`）即 HTTPS；
   用 `control.listen` 时，把证书放在 `control.listen.tls`（同样 `certFile`/`keyFile`）。
   发起端 `url` 写 `https://`，自签证书用 `peer.caFile`。
-- 未配 TLS 时是明文 HTTP：token、委托正文、报告都可被同网段嗅探。**只应在受信
+- 签名只保证身份/完整性，**不加密**委托正文；未配 TLS 时正文/报告仍是明文。**只应在受信
   LAN/VPN 使用，或走 `ssh -L` / 反向代理 HTTPS。**
 - `insecure: true` 仅用于调试，配置会记录一条告警。
 
 ### 远端被冒用发布
 
-- 控制路由要求 Bearer token；未配置 token 时路由不注册（fail closed）。
+- 控制路由要求 Ed25519 签名（或 static token）；未配置可信身份时路由不注册（fail closed）。
 - 入站 principal 就是对方的 `control.nodeId`；审计/归属按节点，不再有“共享持有者”。
 - 幂等账本防止重复发布产生重复会话；内容不同的同 id 请求直接 409。
 - 权限上限、workspace 白名单、远端 sandbox/approval 策略共同限制影响面。
 - 控制路由不依赖浏览器登录 cookie；如果前面加了反向代理鉴权，需要放行
-  `control.path` 前缀，或让反代直接校验 Bearer。
+  `control.path` 前缀；签名/token 由插件校验，反代不需要理解它。
 
 ## 10. 网络条件与降级
 
@@ -515,14 +626,17 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 - **接收端需要 `ctx.webServer` 或 `control.listen`**：`dsh web` 可复用 web server；桌面版必须配 `control.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。
 - **发起端需要 `sessionController`**：只有发现工具在没有 Session 服务的宿主上可用；
   headless profile 默认不挂载该服务，不能作为发起端（见 E2E 记录）。
-- **DSH 0.2.3 远程鉴权适配未实现**：当前只实现 `StaticTokenAuth`；`DshRemoteAuth`
-  的插槽与契约已独立（`control.auth`）。
+- **DSH 0.2.3 远程鉴权适配未实现**：当前实现 `Ed25519Auth` 与 `StaticTokenAuth`；
+  `DshRemoteAuth` 的插槽与契约已独立（`control.auth`）。
 - **公会服务/价格/评价未实现**：插件只预留 `capabilities/requirements/reward` 的扩展
   位置；中继、撮合、托管、评价属于服务侧。
-- **SSE 使用 Bearer 头**：浏览器原生 `EventSource` 不能带头，本插件的链路是 Node 端
+- **SSE 使用签名/token 头**：浏览器原生 `EventSource` 不能带头，本插件的链路是 Node 端
   发起；未来 Web 客户端可改用服务端签发的短期查询凭据或 WebSocket。
-- **节点 token 是 1+n，不是 per-pair**：一个节点一个身份 token，所有信任它的对端共享；
-  泄露时在所有对端同步轮换。per-pair 独立 token 目前未实现。
+- **节点密钥是 1 私钥 + n 公钥，不是 per-pair**：一个节点一个私钥，所有信任它的对端
+  保存同一个公钥；私钥泄露时生成新 keypair 并更新所有对端。per-pair 密钥未实现。
+- **时钟偏差 > 5 分钟会拒绝签名**：需要 NTP；错误会指出 timestamp。
+- **没有端到端加密**：签名只保证身份/完整性，正文依赖 TLS/VPN；对 nginx 也隐藏正文的
+  payload 加密未实现。
 
 ## 13. 双实例端到端记录（2026-12-12）
 
@@ -637,8 +751,7 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 （含 artifacts）、状态查询与发起端回收在真实双实例上全部跑通。临时 `DSH_HOME`、
 driver 与隔离工作目录在记录完成后删除；本页保留的是结论与可复现步骤，不依赖临时路径。
 
-该双实例记录使用的是 0.1.0 早期的共享 token 鉴权。当前代码已改为 **1+n 节点身份
-token**：出站带 `X-Guild-Node` + 本机 `control.token`，入站按对方 id 找信任 token 校验；
-本机 token 不再被当作入站凭据。身份模型、SSE 按 peer 过滤、快速回报竞态与失败路径由
-89 项 `node --test` 覆盖（其中 16 项是跨机集成用例）；真实桌面端的配对验证由用户在
-目标机执行后补记。
+该双实例记录使用的是 0.1.0 早期的共享 token 鉴权。当前代码已改为 **Ed25519 签名**：
+出站带 `X-Guild-Node` + 签名头，入站按对方 id 找 profile 里的公钥验签；私钥不出本机，
+token 只作为 `auth: static` 回退。签名/验签、篡改、重放、时钟偏差、公钥配对、SSE 按 peer
+过滤与快速回报竞态由 `node --test` 覆盖；真实桌面端的配对验证由用户在目标机执行后补记。

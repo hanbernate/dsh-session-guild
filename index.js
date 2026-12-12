@@ -56,6 +56,7 @@ import { createSessions } from './lib/sessions.js'
 import { createQuestCache } from './lib/cache.js'
 import { createEventBus } from './lib/remote/bus.js'
 import { createPeerInbox } from './lib/remote/inbox.js'
+import { loadOrCreateIdentity } from './lib/remote/keys.js'
 import { RemoteQuestLedger, defaultLedgerFile } from './lib/remote/ledger.js'
 import { createPeers } from './lib/remote/peers.js'
 import { createAuthProvider } from './lib/remote/auth.js'
@@ -134,8 +135,29 @@ function createRuntime(ctx, settings) {
   const models = createModels({ host, ctx })
   const cache = createQuestCache()
   const bus = createEventBus()
-  const peers = createPeers({ settings, workspaces })
   const control = settings.control
+  // Outbound identity: one private key for ed25519, or the local token for the
+  // static fallback. The key is loaded even when the receiver route is off,
+  // because this node may still call peers.
+  let identity
+  if (control?.auth === 'ed25519') {
+    try {
+      const key = loadOrCreateIdentity({ file: control.privateKeyFile, logger: ctx.logger })
+      identity = {
+        mode: 'ed25519',
+        nodeId: control.nodeId,
+        privateKey: key.privateKey,
+        publicKey: key.publicKey,
+        publicKeyBase64: key.publicKeyBase64,
+        fingerprint: key.fingerprint,
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`session-guild: Ed25519 identity is unavailable; remote quests are disabled: ${String(error)}`)
+    }
+  } else if (control !== undefined) {
+    identity = { mode: 'static', nodeId: control.nodeId, token: control.token }
+  }
+  const peers = createPeers({ settings, workspaces, identity })
   // Receiver-side pieces exist only when the control route is enabled; the
   // initiator side (`peers`) works without them.
   const ledger = control?.enabled === true
@@ -145,7 +167,14 @@ function createRuntime(ctx, settings) {
         logger: ctx.logger,
       })
     : undefined
-  const auth = control?.enabled === true ? createAuthProvider(control) : undefined
+  let auth
+  if (control?.enabled === true) {
+    try {
+      auth = createAuthProvider(control)
+    } catch (error) {
+      ctx.logger?.warn?.(`session-guild: control auth is unavailable; the receiver route stays disabled: ${String(error)}`)
+    }
+  }
   const policy = control?.enabled === true
     ? createPermissionPolicy({
         catalog: () => permissions.presetCatalog(),
@@ -165,7 +194,7 @@ function createRuntime(ctx, settings) {
       return peers.cancel(peer, { questId: record.id, sessionId: record.contractorSessionId })
     },
   })
-  const inbox = createPeerInbox({ ctx, settings, peers, cache, questJobs })
+  const inbox = createPeerInbox({ ctx, settings, peers, cache, questJobs, identity })
   /** Observation only; it never changes quest state. */
   const observeContractor = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)
@@ -186,6 +215,7 @@ function createRuntime(ctx, settings) {
     questJobs,
     peers,
     inbox,
+    identity,
     ledger,
     auth,
     policy,

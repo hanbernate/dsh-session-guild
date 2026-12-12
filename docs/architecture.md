@@ -28,7 +28,8 @@ lib/tools/append.js         guild_append
 lib/tools/resume.js         guild_resume
 lib/tools/report.js         guild_report
 lib/remote/contracts.js     鉴权/权限契约（AuthProvider / PermissionPolicy / 决定类型）
-lib/remote/auth.js          StaticTokenAuth（本机 id+token 出站；按信任对端 id+token 入站）；未来 DSH 0.2.3 的 AuthProvider 插槽
+lib/remote/auth.js          Ed25519Auth（私钥签名出站；按信任对端公钥验签入站）与 StaticTokenAuth 回退；未来 DSH 0.2.3 的 AuthProvider 插槽
+lib/remote/keys.js          Ed25519 密钥/签名/验签/nonce（node:crypto，无新依赖）
 lib/remote/policy.js        RemoteCatalogPolicy：远端目录、默认权限、上限、workspace 白名单
 lib/remote/protocol.js      协议版本、错误、常量时间比较、跨平台 workspace 匹配
 lib/remote/client.js        发起端 HTTP + SSE 传输（node:http/https）

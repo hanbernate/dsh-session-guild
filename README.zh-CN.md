@@ -58,41 +58,50 @@
   config:
     control:
       enabled: true
+      auth: ed25519
       nodeId: hub
-      token: !!js process.env.GUILD_TOKEN_HUB       # 本机身份 token
+      nodeName: 开发机
+      privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
       listen: true                                   # Hub 也接收桌面端的第一封委托
-    peers:
+      peers:                                         # 第一封委托只需入站信任
+        - id: winbox
+          name: 渲染机
+          publicKey: <win 的 node-key.pub>
+    peers:                                           # 回程委托需要桌面端 url
       - id: winbox
         name: 渲染机
-        url: http://192.168.1.20:3080
-        token: !!js process.env.GUILD_TOKEN_WINBOX  # 对端身份 token
+        url: http://<桌面IP>:3080
+        publicKey: <win 的 node-key.pub>
 
 # 接收端（桌面端）
 - id: session-guild
   config:
     control:
       enabled: true
-      token: !!js process.env.GUILD_TOKEN_WINBOX    # 本机身份 token
+      auth: ed25519
       nodeId: winbox
       nodeName: 渲染机
+      privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
       listen: true                                    # 桌面版自开 LAN 端口
       allowedPermissions: [read-only, workspace-write]
     peers:                                            # 同一张表：出站目标 + 信任对端
       - id: hub
         name: 开发机
-        url: http://192.168.1.10:3080                 # Hub 监听地址
-        token: !!js process.env.GUILD_TOKEN_HUB       # Hub 身份 token
+        url: http://deepseek-harness.hanbernate.internal
+        publicKey: <hub 的 node-key.pub>
 ```
 
-身份模型是 **1+n 个 token**：`control.token` 是本机身份（出站时发送），`peers[].token`
-/`control.peers[].token` 是各对端身份（入站时校验）。没有共享 token；本机 token 不会
-被当作入站凭据。
+身份模型是 **1 个私钥 + n 个公钥**：私钥只在本机（`node-key.pem`，0600），
+`peers[].publicKey` / `control.peers[].publicKey` 是各对端的公钥。出站用私钥签名，
+入站用公钥验签；没有共享 token，也没有 secret 需要传给对方。签名用 `node:crypto` 的
+Ed25519，不引入新依赖。静态 token 仍可用 `auth: static` 回退（见
+[docs/remote.md](docs/remote.md) 2.1）。
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
 `control.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。
 `listen` 的 `host` 可省略：插件自动选第一个非 loopback IPv4（优先 192.168/10/172.16-31）；
-`port` 省略时用 DSH 默认 3080。`peers[].url` 写对方的 IP:端口；两边都配好后，桌面端先发
-一条委托到 Hub 验证联通，Hub 再发一条回程委托，配对完成。
+`port` 省略时用 DSH 默认 3080。`peers[].url` 写对方的地址；两边 profile 都写好对方公钥后，桌面端先发一条委托到 Hub
+验证联通，Hub 再发一条回程委托，配对完成。
 
 之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`），
 `guild_publish_quest` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承发起端

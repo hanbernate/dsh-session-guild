@@ -16,6 +16,7 @@ import { test } from 'node:test'
 import { apply } from '../index.js'
 import { normalizeConfig } from '../lib/config.js'
 import { connectEvents, requestJson } from '../lib/remote/client.js'
+import { loadOrCreateIdentity } from '../lib/remote/keys.js'
 
 const HUB_ID = 'linux'
 const DESKTOP_ID = 'win'
@@ -845,4 +846,71 @@ test('config: one local identity token plus trusted peer tokens', () => {
   })
   assert.equal(noTrust.control.enabled, false)
   assert.ok(noTrust.controlErrors.some(message => message.includes('trusted peer token')))
+})
+
+test('ed25519 peers authenticate by signed request and public keys', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-ed25519-'))
+  const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  const initiatorKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
+  const receiver = makeFixture({
+    config: {
+      defaultPermissionPreset: 'read-only',
+      control: {
+        enabled: true,
+        auth: 'ed25519',
+        nodeId: 'win',
+        nodeName: '渲染机',
+        privateKeyFile: join(tmp, 'win.pem'),
+        peers: [{ id: 'linux', name: '开发机', publicKey: initiatorKey.publicKeyBase64 }],
+        path: '/guild-remote/v1',
+        ledgerFile: join(tmp, 'ledger.json'),
+      },
+    },
+    workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
+    webServer: true,
+  })
+  const server = await serve(receiver.handler)
+  const initiator = makeFixture({
+    config: {
+      defaultPermissionPreset: null,
+      control: {
+        enabled: false,
+        auth: 'ed25519',
+        nodeId: 'linux',
+        nodeName: '开发机',
+        privateKeyFile: join(tmp, 'linux.pem'),
+      },
+      peers: [{
+        id: 'win',
+        name: '渲染机',
+        url: `http://127.0.0.1:${server.port}`,
+        publicKey: receiverKey.publicKeyBase64,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+        timeoutMs: 2000,
+        connectTimeoutMs: 1000,
+        idleTimeoutMs: 5000,
+      }],
+    },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+  })
+  t.after(async () => {
+    for (const cleanup of [...initiator.cleanups, ...receiver.cleanups]) {
+      try { cleanup() } catch {}
+    }
+    await server.close()
+    await rm(tmp, { recursive: true, force: true })
+  })
+
+  const published = await initiator.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'ed25519', mode: 'unattended',
+  }, initiator.exec())
+  assert.equal(published.peer, 'win')
+  assert.match(published.sessionId, /^R/)
+  const contractor = receiver.sessions.get(published.sessionId)
+  await runReport(receiver, contractor, { summary: 'signed ok' })
+  const outcome = await withTimeout(initiator.services.jobs.settled(published.jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.match(outcome.result, /signed ok/)
 })

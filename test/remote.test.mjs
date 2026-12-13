@@ -2,14 +2,15 @@
  * Remote-guild integration tests.
  *
  * The receiver is a real plugin instance whose control route is served by a
- * real `node:http` server; the initiator is a second plugin instance driving
+ * real `node:http` server; the publisher is a second plugin instance driving
  * the same tools a model would call. Discovery, publish, report push, decline,
  * artifacts, append, auth failure, unreachable peers, and the offline rule are
  * all exercised through the actual wire path.
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -20,9 +21,6 @@ import { loadOrCreateIdentity } from '../lib/remote/keys.js'
 
 const HUB_ID = 'linux'
 const DESKTOP_ID = 'win'
-const HUB_TOKEN = 'test-hub-identity-token-1234567890'
-const DESKTOP_TOKEN = 'test-desktop-identity-token-1234567890'
-const HUB_AUTH = { nodeId: HUB_ID, token: HUB_TOKEN }
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
   'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
@@ -118,6 +116,8 @@ function makeFixture({
   const prompts = []
   const created = []
   const cancels = []
+  const stagedFiles = []
+  let receiptSeq = 0
   const archiveCalls = []
   const archived = []
   const cleanups = []
@@ -191,6 +191,21 @@ function makeFixture({
 
   const services = {
     ...(omitRegistry ? {} : { workspaceRegistry: registry }),
+    // The host's own upload path: stage a stream under the target Session and
+    // return the receipt a file content part cites.
+    fileUploads: {
+      async uploadStream({ data, name }) {
+        const hash = createHash('sha256')
+        let bytes = 0
+        for await (const chunk of data) {
+          bytes += chunk.length
+          hash.update(chunk)
+        }
+        const file = { attachmentId: `sha256:${hash.digest('hex')}`, name, bytes }
+        stagedFiles.push(file)
+        return { receiptId: `receipt-${++receiptSeq}`, file }
+      },
+    },
     sessionController: controller,
     sessions: { get: id => sessions.get(id) },
     agents: { get: id => agents.get(id) },
@@ -235,6 +250,7 @@ function makeFixture({
     prompts,
     created,
     cancels,
+    stagedFiles,
     archiveCalls,
     archived,
     cleanups,
@@ -285,22 +301,27 @@ async function runReport(receiver, session, args) {
 }
 
 
-/** Create a receiver + server + initiator, and clean all three up after the test. */
-async function pair(t, { receiverConfig = {}, initiatorConfig = {}, initiatorOptions = {}, receiverWorkspaces } = {}) {
+/** Create a receiver + server + publisher, and clean all three up after the test. */
+async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOptions = {}, receiverWorkspaces } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-remote-'))
+  const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  const publisherKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
       ...receiverConfig,
       control: {
         enabled: true,
-        token: DESKTOP_TOKEN,
+        auth: 'ed25519',
         nodeId: 'win',
         nodeName: '渲染机',
-        // Trusted initiator identity: its control.token, not a shared secret.
-        peers: [{ id: HUB_ID, name: '开发机', token: HUB_TOKEN }],
+        description: '渲染节点（测试）',
+        privateKeyFile: join(tmp, 'win.pem'),
+        // Trusted publisher identity: its Ed25519 public key.
+        peers: [{ id: HUB_ID, name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
+        blobDir: join(tmp, 'blobs'),
         ...(receiverConfig.control ?? {}),
       },
     },
@@ -311,36 +332,38 @@ async function pair(t, { receiverConfig = {}, initiatorConfig = {}, initiatorOpt
     webServer: true,
   })
   const server = await serve(receiver.handler)
-  const initiator = makeFixture({
+  const publisher = makeFixture({
     config: {
       defaultPermissionPreset: null,
-      ...initiatorConfig,
+      ...publisherConfig,
       control: {
         enabled: false,
-        token: HUB_TOKEN,
+        auth: 'ed25519',
         nodeId: HUB_ID,
         nodeName: '开发机',
-        ...(initiatorConfig.control ?? {}),
+        description: '开发机（测试）',
+        privateKeyFile: join(tmp, 'linux.pem'),
+        ...(publisherConfig.control ?? {}),
       },
       peers: [{
         id: 'win',
         name: '渲染机',
         url: `http://127.0.0.1:${server.port}`,
-        token: DESKTOP_TOKEN,
+        publicKey: receiverKey.publicKeyBase64,
         reconnectMinMs: 50,
         reconnectMaxMs: 100,
         timeoutMs: 2000,
         connectTimeoutMs: 1000,
         idleTimeoutMs: 5000,
-        ...(initiatorConfig.peers?.[0] ?? {}),
+        ...(publisherConfig.peers?.[0] ?? {}),
       }],
     },
     workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
     initialSessions: [['S1', '/ws/local']],
-    ...initiatorOptions,
+    ...publisherOptions,
   })
   t.after(async () => {
-    for (const cleanup of [...initiator.cleanups, ...receiver.cleanups]) {
+    for (const cleanup of [...publisher.cleanups, ...receiver.cleanups]) {
       try {
         cleanup()
       } catch {
@@ -350,7 +373,14 @@ async function pair(t, { receiverConfig = {}, initiatorConfig = {}, initiatorOpt
     await server.close()
     await rm(tmp, { recursive: true, force: true })
   })
-  return { tmp, receiver, initiator, server }
+  return {
+    tmp,
+    receiver,
+    publisher,
+    server,
+    keys: { receiver: receiverKey, publisher: publisherKey },
+    auth: authFor(publisherKey, HUB_ID),
+  }
 }
 
 async function freePort() {
@@ -374,34 +404,53 @@ async function waitForHealth(peer, auth, attempts = 100) {
   throw last
 }
 
-const peerConfig = port => ({
+/** The outbound credential this node signs with. */
+function authFor(identity, nodeId) {
+  return {
+    mode: 'ed25519',
+    nodeId,
+    privateKey: identity.privateKey,
+    fingerprint: identity.fingerprint,
+    publicKey: identity.publicKeyBase64,
+  }
+}
+
+const peerConfig = (port, receiverKey, overrides = {}) => ({
   id: 'win',
   name: '渲染机',
   url: `http://127.0.0.1:${port}`,
   path: '/guild-remote/v1',
-  token: DESKTOP_TOKEN,
+  publicKey: receiverKey.publicKeyBase64,
   timeoutMs: 2000,
+  ...overrides,
 })
 
-test('config: invalid peers are dropped and a short control token disables the route', () => {
+test('config: invalid peers are dropped and a guild-server peer may omit its public key', () => {
   const settings = normalizeConfig({
     peers: [
-      { id: 'bad id', name: 'x', url: 'http://localhost:1', token: 't' },
-      { id: 'ok', name: 'ok', url: 'http://localhost:2/', token: HUB_TOKEN, timeoutMs: 2000 },
+      { id: 'bad id', name: 'x', url: 'http://localhost:1', publicKey: 'x' },
+      { id: 'ok', name: 'ok', url: 'http://localhost:2/', publicKey: 'x', timeoutMs: 2000 },
     ],
-    control: { enabled: true, token: 'short' },
+    control: { enabled: true, token: 'legacy-token-123456' },
   })
   assert.equal(settings.peers.length, 1)
   assert.equal(settings.peers[0].id, 'ok')
   assert.equal(settings.peers[0].url, 'http://localhost:2')
   assert.ok(settings.peersErrors.some(message => message.includes('bad id')))
-  assert.ok(settings.controlErrors.some(message => message.includes('at least 16')))
-  assert.equal(settings.control.enabled, false)
+  assert.ok(settings.controlErrors.some(message => message.includes('control.token is no longer supported')))
+  assert.equal(settings.control.enabled, true, 'a trusted peer public key still enables the route; the token is ignored')
+
+  const tokenOnly = normalizeConfig({
+    peers: [{ id: 'legacy', name: 'legacy', url: 'http://localhost:3', token: 'legacy-token-123456' }],
+  })
+  assert.equal(tokenOnly.peers.length, 1, 'a peer without a public key is a guild-server peer')
+  assert.equal(tokenOnly.peers[0].publicKey, undefined)
+  assert.ok(tokenOnly.peersErrors.some(message => message.includes('static-token auth was removed')))
 })
 
 test('discovery merges local and peer workspaces with a peer ref and node label', async t => {
-  const { initiator } = await pair(t)
-  const listed = await initiator.tools.get('guild_list_workspaces').execute({}, initiator.exec())
+  const { publisher } = await pair(t)
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   assert.equal(listed.workspaces[0].id, 'local')
   assert.equal(listed.workspaces[0].current, true)
   const remote = listed.workspaces.find(workspace => workspace.peer === 'win')
@@ -412,27 +461,193 @@ test('discovery merges local and peer workspaces with a peer ref and node label'
   assert.equal(listed.peers[0].workspaceCount, 2)
 })
 
+test('a guild-server publish carries client, omits guild, never probes /health, and has no mode/selection/initiator', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-server-publish-'))
+  const paths = []
+  let availableBody
+  let publishBody
+  const publishBodies = []
+  let queryBody
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://guild.local')
+    paths.push(`${req.method} ${url.pathname}`)
+    const respond = (status, payload) => {
+      const text = `${JSON.stringify(payload)}\n`
+      res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) })
+      res.end(text)
+    }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/availableNodes') {
+      const chunks = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        availableBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        respond(200, {
+          ok: true,
+          protocol: 1,
+          nodes: [{
+            id: 'winbox',
+            name: '渲染机',
+            workspaces: [{ id: 'w-video', title: 'video' }],
+          }],
+        })
+      })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/quests/publish') {
+      const chunks = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        publishBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        publishBodies.push(publishBody)
+        respond(200, {
+          ok: true,
+          protocol: 1,
+          questId: publishBody.questId,
+          sessionId: 'R1',
+          title: 'x',
+          workspace: { id: 'w-video', title: 'video' },
+          permission: 'read-only',
+          group: publishBody.group ?? 'primary-group',
+          access: publishBody.access,
+          duplicate: false,
+        })
+      })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/quests') {
+      const chunks = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        queryBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        const ids = Array.isArray(queryBody.questIds) ? queryBody.questIds : []
+        respond(200, {
+          ok: true,
+          protocol: 1,
+          quests: ids.map(id => ({
+            questId: id,
+            status: 'in_progress',
+            round: 1,
+            group: publishBody?.group ?? 'primary-group',
+            access: publishBody?.access,
+          })),
+        })
+      })
+      return
+    }
+    respond(404, { ok: false, protocol: 1, code: 'not-found', error: 'not found' })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const publisher = makeFixture({
+    config: {
+      control: {
+        enabled: false,
+        auth: 'ed25519',
+        nodeId: 'linux',
+        nodeName: '开发机',
+        description: '发起端描述（自由文本）',
+        privateKeyFile: join(tmp, 'linux.pem'),
+      },
+      peers: [{
+        id: 'win',
+        name: '渲染机',
+        url: `http://127.0.0.1:${server.address().port}`,
+        timeoutMs: 2000,
+        connectTimeoutMs: 1000,
+        idleTimeoutMs: 5000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+  })
+  t.after(async () => {
+    for (const cleanup of publisher.cleanups) {
+      try { cleanup() } catch {}
+    }
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+    await rm(tmp, { recursive: true, force: true })
+  })
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
+  const remoteRow = listed.workspaces.find(workspace => workspace.peer === 'win')
+  assert.equal(remoteRow.ref, 'win/w-video')
+  assert.equal(remoteRow.nodeId, 'winbox')
+  assert.equal(remoteRow.nodeName, '渲染机')
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x',
+  }, publisher.exec())
+  assert.equal(published.peer, 'win')
+  assert.equal(published.group, 'primary-group', 'the server-resolved effective group is stored')
+  assert.deepEqual(published.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  const collected = await publisher.tools.get('guild_collect').execute({ questId: published.questId }, publisher.exec())
+  assert.equal(collected.quests[0].group, 'primary-group')
+  assert.deepEqual(collected.quests[0].access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.equal(publishBody.client.description, '发起端描述（自由文本）')
+  assert.equal(publishBody.client.nodeId, 'linux')
+  assert.equal(publishBody.client.nodeName, '开发机')
+  assert.equal(publishBody.client.sessionId, 'S1')
+  assert.equal(Object.hasOwn(publishBody, 'group'), false, 'an omitted group is resolved by the server')
+  assert.deepEqual(publishBody.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.equal(Object.hasOwn(publishBody, 'guild'), false, 'the plugin leaves guild to the server')
+  assert.equal(Object.hasOwn(publishBody, 'initiator'), false, 'initiator is gone from the wire')
+  assert.equal(Object.hasOwn(publishBody, 'mode'), false, 'mode is gone from the wire')
+  assert.equal(Object.hasOwn(publishBody, 'selection'), false, 'selection is gone from the wire')
+  assert.equal(availableBody.bom.nodes.id, '')
+  assert.equal(availableBody.bom.nodes.workspaces.id, '')
+  assert.equal(queryBody.bom.quests.questId, '')
+  assert.equal(queryBody.bom.quests.group, '')
+  assert.equal(queryBody.bom.quests.access.owner, '')
+  assert.equal(paths.includes('POST /guild-remote/v1/availableNodes'), true)
+  assert.equal(paths.includes('POST /guild-remote/v1/quests/publish'), true)
+  assert.equal(paths.includes('POST /guild-remote/v1/quests'), true)
+  assert.equal(paths.includes('GET /guild-remote/v1/workspaces'), false, 'server mode does not use /workspaces')
+  assert.equal(paths.includes('POST /guild-remote/v1/quests/status'), false, 'server mode does not use /quests/status')
+  assert.equal(paths.includes('GET /guild-remote/v1/health'), false, 'publish must not probe /health')
+
+  const withAcl = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video',
+    quest: 'acl',
+    title: 'acl',
+    group: 'render-team',
+    access: { owner: 'rwx', group: 'r--', other: '---' },
+  }, publisher.exec())
+  assert.equal(publishBodies.at(-1).group, 'render-team')
+  assert.deepEqual(publishBodies.at(-1).access, { owner: 'rwx', group: 'r--', other: '---' })
+  assert.equal(withAcl.group, 'render-team')
+  assert.deepEqual(withAcl.access, { owner: 'rwx', group: 'r--', other: '---' })
+
+  await assert.rejects(
+    () => publisher.tools.get('guild_publish_quest').execute({
+      workspace: 'win/w-video', quest: 'x', title: 'x', provider: 'opencode-go', model: 'deepseek-v4.1-flash',
+    }, publisher.exec()),
+    /remote quests always use the target deployment default model/,
+  )
+})
+
 test('publish creates a peer session and the pushed report settles the local job', async t => {
-  const { tmp, receiver, initiator } = await pair(t)
+  const { tmp, receiver, publisher } = await pair(t)
   const artifact = join(tmp, 'trailer.mp4')
   await writeFile(artifact, 'video-bytes')
 
-  const published = await initiator.tools.get('guild_publish_quest').execute({
+  const published = await publisher.tools.get('guild_publish_quest').execute({
     workspace: 'win/w-video',
     quest: '渲染预告片',
     title: '渲染预告片',
-    mode: 'unattended',
     permission: 'workspace-write',
-  }, initiator.exec())
+  }, publisher.exec())
   assert.equal(published.peer, 'win')
   assert.equal(published.peerName, '渲染机')
+  assert.equal(published.group, undefined, 'a direct quest has no ACL group')
+  assert.deepEqual(published.access, { owner: 'rwx', group: '---', other: '---' }, 'direct group bits are empty')
   assert.match(published.sessionId, /^R/)
   assert.equal(receiver.created.length, 1)
   assert.equal(receiver.created[0].workspaceId, 'w-video')
   const contractor = receiver.sessions.get(published.sessionId)
-  assert.equal(contractor.preset, 'workspace-write')
+  assert.equal(contractor.preset, 'read-only', 'the peer default is applied, not the requested permission')
   assert.match(receiver.prompts[0].content[0].text, /远端执行规则/)
   assert.match(receiver.prompts[0].content[0].text, /guild-receive/)
+  assert.match(receiver.prompts[0].content[0].text, /发起端请求权限 "workspace-write"/)
   assert.match(contractor.title, /渲染预告片.*来自「另一台机器」|渲染预告片.*from/)
 
   const reported = await runReport(receiver, contractor, {
@@ -440,14 +655,14 @@ test('publish creates a peer session and the pushed report settles the local job
     artifacts: [{ path: artifact, description: '成片' }],
   })
   assert.equal(reported.delivery, 'remote')
-  const outcome = await withTimeout(initiator.services.jobs.settled(published.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /渲染完成/)
   assert.match(outcome.result, /渲染机/)
   assert.match(outcome.result, /trailer\.mp4/)
-  assert.match(outcome.result, /文件没有跨机传输/)
+  assert.match(outcome.result, /以下产物路径均为该机器上的路径/)
 
-  const collected = await initiator.tools.get('guild_collect').execute({ questId: published.questId }, initiator.exec())
+  const collected = await publisher.tools.get('guild_collect').execute({ questId: published.questId }, publisher.exec())
   assert.equal(collected.quests[0].status, 'completed')
   assert.equal(collected.quests[0].summary, '渲染完成')
   assert.equal(collected.quests[0].peerName, '渲染机')
@@ -455,81 +670,288 @@ test('publish creates a peer session and the pushed report settles the local job
   assert.equal(collected.quests[0].artifacts[0].bytes, Buffer.byteLength('video-bytes'))
 })
 
-test('permission is the peer default, never the initiator permission, and the ceiling is enforced', async t => {
-  const { receiver, initiator } = await pair(t, {
+test('remote append carries a file into the existing contractor session', async t => {
+  const { tmp, receiver, publisher } = await pair(t)
+  const patch = join(tmp, 'patch.diff')
+  await writeFile(patch, 'diff-bytes')
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x',
+  }, publisher.exec())
+  const appended = await publisher.tools.get('guild_append').execute({
+    sessionId: published.sessionId, message: 'apply this', files: [patch],
+  }, publisher.exec())
+  assert.equal(appended.files[0].name, 'patch.diff')
+  const last = receiver.prompts.at(-1)
+  assert.equal(last.content.filter(block => block.type === 'file').length, 1)
+  const block = last.content.filter(item => item.type === 'text').map(item => {
+    try { return JSON.parse(item.text) } catch { return undefined }
+  }).find(item => item?.kind === 'guild.quest')
+  assert.equal(block.files[0].name, 'patch.diff')
+})
+
+test('remote publish and report carry real files across the peer link', async t => {
+  const { tmp, receiver, publisher } = await pair(t)
+  const spec = join(tmp, 'spec.txt')
+  await writeFile(spec, 'quest-file-bytes')
+  const artifact = join(tmp, 'clip.bin')
+  await writeFile(artifact, 'report-file-bytes')
+
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video',
+    quest: '带文件',
+    title: '带文件',
+    files: [spec],
+  }, publisher.exec())
+  assert.equal(published.files.length, 1)
+  assert.equal(published.files[0].name, 'spec.txt')
+  assert.equal(published.files[0].bytes, Buffer.byteLength('quest-file-bytes'))
+  assert.equal(receiver.stagedFiles.some(file => file.name === 'spec.txt'), true)
+  const contractor = receiver.sessions.get(published.sessionId)
+  assert.equal(receiver.prompts[0].content.filter(block => block.type === 'file').length, 1)
+  assert.match(receiver.prompts[0].content[0].text, /spec\.txt/)
+
+  const reported = await runReport(receiver, contractor, {
+    summary: '完成',
+    files: [artifact],
+  })
+  assert.equal(reported.files.length, 1)
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.match(outcome.result, /clip\.bin/)
+  assert.equal(publisher.stagedFiles.some(file => file.name === 'clip.bin'), true)
+  const fileMessage = publisher.sessions.get('S1').messages.find(message =>
+    message.role === 'user' && Array.isArray(message.content) && message.content.some(block => block.type === 'file'))
+  assert.ok(fileMessage, 'the publisher receives a message with the file part')
+  assert.match(String(fileMessage.source.rpcId), /:files$/)
+})
+
+test('a forwarded quest displays the client and stores report files under guild.nodeId', async t => {
+  const { tmp, receiver, server, keys } = await pair(t)
+  const artifact = join(tmp, 'hub-report.bin')
+  await writeFile(artifact, 'hub-report-bytes')
+  const body = {
+    protocol: 1,
+    questId: 'q-hub-shape',
+    workspace: 'w-video',
+    title: '转发委托',
+    quest: 'x',
+    client: {
+      nodeId: 'origin-box',
+      nodeName: '原始委托人',
+      description: '发起委托的节点',
+      sessionId: 'C1',
+      title: '原始会话',
+    },
+    guild: {
+      nodeId: HUB_ID,
+      nodeName: '开发机',
+      description: 'Hub',
+      publicKey: keys.publisher.publicKeyBase64,
+      fingerprint: keys.publisher.fingerprint,
+    },
+  }
+  const peer = peerConfig(server.port, keys.receiver)
+  const auth = authFor(keys.publisher, HUB_ID)
+  await assert.rejects(
+    () => requestJson(peer, {
+      method: 'POST',
+      route: '/quests',
+      body: { ...body, questId: 'q-hub-bad', guild: { ...body.guild, nodeId: 'other-node' } },
+      auth,
+    }),
+    /403|must match/,
+    'guild.nodeId is never trusted as an authentication identity',
+  )
+  const created = await requestJson(peer, {
+    method: 'POST',
+    route: '/quests',
+    body,
+    auth,
+  })
+  assert.equal(created.ok, true)
+  const text = String(receiver.prompts.at(-1).content[0].text)
+  assert.match(text, /原始委托人/, 'the target displays the original client node')
+  assert.match(text, /origin-box/)
+  assert.doesNotMatch(text, /initiator/)
+  const publishBlock = receiver.prompts[0].content
+    .filter(block => block.type === 'text')
+    .map(block => {
+      try { return JSON.parse(block.text) } catch { return undefined }
+    })
+    .find(block => block?.kind === 'guild.quest')
+  assert.equal(publishBlock.remote.client.nodeId, 'origin-box')
+  assert.equal(publishBlock.remote.guild.nodeId, HUB_ID)
+  assert.equal(Object.hasOwn(publishBlock, 'mode'), false, 'the quest block carries no mode')
+  assert.equal(Object.hasOwn(publishBlock, 'selection'), false, 'the quest block carries no selection')
+
+  const contractor = receiver.sessions.get(created.sessionId)
+  const reported = await runReport(receiver, contractor, { summary: 'ok', files: [artifact] })
+  assert.equal(reported.files.length, 1)
+  assert.deepEqual(await readdir(join(tmp, 'blobs', HUB_ID)), [reported.files[0].sha256.slice('sha256:'.length)])
+  await assert.rejects(() => readdir(join(tmp, 'blobs', 'origin-box')), /ENOENT/, 'report bytes live in the guild namespace')
+
+  await requestJson(peer, {
+    method: 'POST',
+    route: '/quests/q-hub-shape/append',
+    body: { sessionId: created.sessionId, message: 'next round', round: 2 },
+    auth,
+  })
+  const appendBlock = receiver.prompts.at(-1).content
+    .filter(block => block.type === 'text')
+    .map(block => {
+      try { return JSON.parse(block.text) } catch { return undefined }
+    })
+    .find(block => block?.kind === 'guild.quest')
+  assert.equal(appendBlock.remote.client.nodeId, 'origin-box')
+  assert.equal(appendBlock.remote.client.sessionId, 'C1')
+  assert.equal(appendBlock.remote.client.title, '原始会话')
+  assert.equal(appendBlock.remote.guild.nodeId, HUB_ID)
+  assert.equal(appendBlock.remote.guild.publicKey, keys.publisher.publicKeyBase64)
+  assert.equal(appendBlock.remote.guild.fingerprint, keys.publisher.fingerprint)
+  assert.equal(Object.hasOwn(appendBlock, 'mode'), false, 'append records no mode')
+})
+
+test('a direct publish has no guild and falls back to the authenticated principal for report files', async t => {
+  const { tmp, receiver, server, keys } = await pair(t)
+  const artifact = join(tmp, 'direct-report.bin')
+  await writeFile(artifact, 'direct-report-bytes')
+  const body = {
+    protocol: 1,
+    questId: 'q-direct-ns',
+    workspace: 'w-video',
+    title: '直连命名空间',
+    quest: 'x',
+    client: {
+      nodeId: 'origin-box',
+      nodeName: '原始委托人',
+      description: '只用于展示',
+      sessionId: 'C1',
+      title: '原始会话',
+    },
+  }
+  const peer = peerConfig(server.port, keys.receiver)
+  const created = await requestJson(peer, {
+    method: 'POST',
+    route: '/quests',
+    body,
+    auth: authFor(keys.publisher, HUB_ID),
+  })
+  const block = receiver.prompts[0].content
+    .filter(item => item.type === 'text')
+    .map(item => {
+      try { return JSON.parse(item.text) } catch { return undefined }
+    })
+    .find(item => item?.kind === 'guild.quest')
+  assert.equal(Object.hasOwn(block.remote, 'guild'), false)
+  assert.equal(block.remote.namespace, HUB_ID, 'the authenticated principal is the namespace')
+
+  const contractor = receiver.sessions.get(created.sessionId)
+  const reported = await runReport(receiver, contractor, { summary: 'ok', files: [artifact] })
+  assert.equal(reported.files.length, 1)
+  assert.deepEqual(await readdir(join(tmp, 'blobs', HUB_ID)), [reported.files[0].sha256.slice('sha256:'.length)])
+  await assert.rejects(() => readdir(join(tmp, 'blobs', 'origin-box')), /ENOENT/)
+})
+
+test('a remote quest starts at the peer default; the requested permission is only a requirement', async t => {
+  const { receiver, publisher } = await pair(t, {
     receiverConfig: {
       defaultPermissionPreset: null,
       control: { allowedPermissions: ['read-only', 'workspace-write'] },
     },
-    initiatorConfig: { defaultPermissionPreset: null },
+    publisherConfig: { defaultPermissionPreset: null },
   })
-  initiator.sessions.get('S1').preset = 'danger-full-access'
+  publisher.sessions.get('S1').preset = 'danger-full-access'
 
-  const inherited = await initiator.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended',
-  }, initiator.exec())
+  const inherited = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x',
+  }, publisher.exec())
   assert.equal(inherited.permission, 'read-only', 'the peer has no caller permission to inherit')
   assert.equal(receiver.sessions.get(inherited.sessionId).preset, 'read-only')
 
-  const explicit = await initiator.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended', permission: 'workspace-write',
-  }, initiator.exec())
-  assert.equal(explicit.permission, 'workspace-write')
-  assert.equal(receiver.sessions.get(explicit.sessionId).preset, 'workspace-write')
+  const explicit = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x', permission: 'workspace-write',
+  }, publisher.exec())
+  assert.equal(explicit.permission, 'read-only', 'the peer default is applied, not the request')
+  assert.equal(receiver.sessions.get(explicit.sessionId).preset, 'read-only')
+  const note = String(receiver.prompts.at(-1).content[0].text)
+  assert.match(note, /发起端请求权限 "workspace-write"/, 'the requirement reaches the receiving session as context')
+  assert.match(note, /本机声明的权限上限/, 'the declared ceiling reaches the receiving session as context')
 
-  const before = receiver.created.length
-  await assert.rejects(
-    () => initiator.tools.get('guild_publish_quest').execute({
-      workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended', permission: 'danger-full-access',
-    }, initiator.exec()),
-    /ceiling|forbidden/i,
-  )
-  assert.equal(receiver.created.length, before, 'a denied publish creates no session')
+  const beyond = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x', permission: 'danger-full-access',
+  }, publisher.exec())
+  assert.equal(beyond.permission, 'read-only', 'no request can raise the starting permission')
+  assert.equal(receiver.sessions.get(beyond.sessionId).preset, 'read-only')
+})
+
+test('exposure is configuration; the node × workspace matrix lives in the skill', async t => {
+  const { receiver, publisher } = await pair(t, {
+    receiverConfig: { control: { allowedWorkspaces: ['w-video'] } },
+  })
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
+  const remote = listed.workspaces.filter(workspace => workspace.peer === 'win')
+  assert.deepEqual(remote.map(workspace => workspace.id), ['w-video'], 'only the exposed workspace is discoverable')
+  assert.equal(remote[0].path, undefined, 'a peer exposes names only, never paths')
+
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x',
+  }, publisher.exec())
+  assert.ok(published.sessionId)
+  const text = String(receiver.prompts.at(-1).content[0].text)
+  assert.match(text, /本机暴露给对端的工作区：w-video/, 'the exposure list reaches the receiving session')
+  assert.match(text, new RegExp(`节点「开发机」/ ${HUB_ID}`), 'the node the matrix must be looked up for is named')
+  assert.match(text, /接不接按 guild-receive skill/, 'the judgement is delegated to the skill, not code')
 })
 
 test('the same quest id is idempotent on the peer', async t => {
-  const { receiver, server } = await pair(t)
+  const { receiver, server, keys } = await pair(t)
   const body = {
     protocol: 1,
     questId: 'q-idempotent',
     workspace: 'w-video',
     title: '幂等',
     quest: '只创建一个会话',
-    mode: 'unattended',
     permission: 'read-only',
-    client: { sessionId: 'S1', title: 'client' },
-    initiator: { nodeId: 'linux', nodeName: '开发机' },
+    client: { nodeId: 'linux', nodeName: '开发机', description: '开发机', sessionId: 'S1', title: 'client' },
+    guild: {
+      nodeId: 'linux',
+      nodeName: '开发机',
+      description: '开发机',
+      publicKey: keys.publisher.publicKeyBase64,
+      fingerprint: keys.publisher.fingerprint,
+    },
   }
-  const peer = peerConfig(server.port)
-  const first = await requestJson(peer, { method: 'POST', route: '/quests', body, auth: HUB_AUTH })
-  const second = await requestJson(peer, { method: 'POST', route: '/quests', body, auth: HUB_AUTH })
+  const peer = peerConfig(server.port, keys.receiver)
+  const auth = authFor(keys.publisher, HUB_ID)
+  const first = await requestJson(peer, { method: 'POST', route: '/quests', body, auth })
+  const second = await requestJson(peer, { method: 'POST', route: '/quests', body, auth })
   assert.equal(first.sessionId, second.sessionId)
   assert.equal(second.duplicate, true)
   assert.equal(receiver.created.length, 1)
   await assert.rejects(
-    () => requestJson(peer, { method: 'POST', route: '/quests', body: { ...body, quest: '不同内容' }, auth: HUB_AUTH }),
+    () => requestJson(peer, { method: 'POST', route: '/quests', body: { ...body, quest: '不同内容' }, auth }),
     /409|different content/,
   )
 })
 
-test('a wrong token fails clearly and creates nothing', async t => {
-  const { receiver, server } = await pair(t)
-  const peer = peerConfig(server.port)
+test('a request signed by an untrusted key fails clearly and creates nothing', async t => {
+  const { receiver, server, keys, tmp } = await pair(t)
+  const peer = peerConfig(server.port, keys.receiver)
+  const stranger = loadOrCreateIdentity({ file: join(tmp, 'stranger.pem') })
   await assert.rejects(
-    () => requestJson(peer, { route: '/workspaces', auth: { nodeId: HUB_ID, token: 'wrong-token-1234567890' } }),
-    /401|did not match|token/,
+    () => requestJson(peer, { route: '/workspaces', auth: authFor(stranger, HUB_ID) }),
+    /401|not in the trusted|signature/,
   )
   assert.equal(receiver.created.length, 0)
 })
 
 test('an unreachable peer fails fast instead of hanging', async t => {
-  const { initiator } = await pair(t, {
-    initiatorConfig: {
+  const { publisher } = await pair(t, {
+    publisherConfig: {
       peers: [{
         id: 'down',
         name: '离线机',
         url: 'http://127.0.0.1:1',
-        token: DESKTOP_TOKEN,
         timeoutMs: 500,
         connectTimeoutMs: 500,
         reconnectMinMs: 50,
@@ -538,67 +960,67 @@ test('an unreachable peer fails fast instead of hanging', async t => {
     },
   })
   await assert.rejects(
-    () => initiator.tools.get('guild_publish_quest').execute({
+    () => publisher.tools.get('guild_publish_quest').execute({
       workspace: 'down/w-video', quest: 'x', title: 'x',
-    }, initiator.exec()),
+    }, publisher.exec()),
     /无法连接|unreachable/,
   )
 })
 
 test('offline keeps the quest in_progress and surfaces a note, never an automatic failure', async t => {
-  const { receiver, initiator, server } = await pair(t)
-  const published = await initiator.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended',
-  }, initiator.exec())
+  const { receiver, publisher, server } = await pair(t)
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x',
+  }, publisher.exec())
   assert.ok(published.jobId)
   await server.close()
-  const collected = await initiator.tools.get('guild_collect').execute({ questId: published.questId }, initiator.exec())
+  const collected = await publisher.tools.get('guild_collect').execute({ questId: published.questId }, publisher.exec())
   assert.equal(collected.quests[0].status, 'in_progress')
   assert.match(collected.quests[0].note, /不可达|离线/)
-  assert.equal(initiator.services.jobs.get(published.jobId).status, 'running', 'no automatic failed/unknown settlement')
+  assert.equal(publisher.services.jobs.get(published.jobId).status, 'running', 'no automatic failed/unknown settlement')
   assert.ok(receiver)
 })
 
 test('a declined report settles the job as failed with the reason', async t => {
-  const { receiver, initiator } = await pair(t)
-  const published = await initiator.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: '渲染', title: '渲染', mode: 'unattended',
-  }, initiator.exec())
+  const { receiver, publisher } = await pair(t)
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: '渲染', title: '渲染',
+  }, publisher.exec())
   const contractor = receiver.sessions.get(published.sessionId)
   const declined = await runReport(receiver, contractor, { outcome: 'declined', summary: '本机没有 GPU' })
   assert.equal(declined.outcome, 'declined')
-  const outcome = await withTimeout(initiator.services.jobs.settled(published.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
   assert.equal(outcome.status, 'failed')
   assert.match(outcome.detail, /declined/)
   assert.match(outcome.detail, /没有 GPU/)
-  const collected = await initiator.tools.get('guild_collect').execute({ questId: published.questId }, initiator.exec())
+  const collected = await publisher.tools.get('guild_collect').execute({ questId: published.questId }, publisher.exec())
   assert.equal(collected.quests[0].status, 'declined')
   assert.match(collected.quests[0].note, /没有 GPU/)
 })
 
 test('remote append opens round 2 and the next report settles the second job', async t => {
-  const { receiver, initiator } = await pair(t)
-  const published = await initiator.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: '第一轮', title: '两轮', mode: 'unattended',
-  }, initiator.exec())
+  const { receiver, publisher } = await pair(t)
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: '第一轮', title: '两轮',
+  }, publisher.exec())
   const contractor = receiver.sessions.get(published.sessionId)
   await runReport(receiver, contractor, { summary: '第一轮结论' })
-  await withTimeout(initiator.services.jobs.settled(published.jobId))
+  await withTimeout(publisher.services.jobs.settled(published.jobId))
 
-  const appended = await initiator.tools.get('guild_append').execute({
+  const appended = await publisher.tools.get('guild_append').execute({
     sessionId: published.sessionId,
     message: '再补一轮',
-  }, initiator.exec())
+  }, publisher.exec())
   assert.equal(appended.round, 2)
   assert.ok(appended.jobId)
   assert.notEqual(appended.jobId, published.jobId)
   assert.match(receiver.prompts.at(-1).content[0].text, /round=2/)
 
   await runReport(receiver, contractor, { summary: '第二轮结论' })
-  const outcome = await withTimeout(initiator.services.jobs.settled(appended.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(appended.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /第二轮结论/)
-  const collected = await initiator.tools.get('guild_collect').execute({ questId: published.questId }, initiator.exec())
+  const collected = await publisher.tools.get('guild_collect').execute({ questId: published.questId }, publisher.exec())
   assert.equal(collected.quests[0].round, 2)
   assert.equal(collected.quests[0].summary, '第二轮结论')
 })
@@ -624,7 +1046,6 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
         workspace: 'video',
         workspacePath: '/ws/video',
         permission: 'read-only',
-        mode: 'unattended',
         round: 1,
         delivery: 'job',
         jobId: 'j-old',
@@ -638,29 +1059,66 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
   assert.match(collected.quests[0].note, /不在本机 peers 配置/)
 })
 
-test('a remote-only initiator without a local workspace registry still discovers and publishes', async t => {
-  const { initiator } = await pair(t, { initiatorOptions: { omitRegistry: true } })
-  const listed = await initiator.tools.get('guild_list_workspaces').execute({}, initiator.exec())
+test('a remote-only publisher without a local workspace registry still discovers and publishes', async t => {
+  const { publisher } = await pair(t, { publisherOptions: { omitRegistry: true } })
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   assert.match(listed.localError, /workspaceRegistry is not mounted/)
   assert.ok(listed.workspaces.some(workspace => workspace.peer === 'win'))
-  const published = await initiator.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: 'x', title: 'x', mode: 'unattended',
-  }, initiator.exec())
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'x',
+  }, publisher.exec())
   assert.equal(published.peer, 'win')
   assert.match(published.sessionId, /^R/)
 })
 
-test('per-peer tokens receive only their own report events', async t => {
+test('the sender pre-checks files against its own control limits before uploading', async t => {
+  const { tmp, receiver, publisher } = await pair(t, {
+    publisherConfig: { control: { maxFileBytes: 4 } },
+  })
+  const file = join(tmp, 'too-big.bin')
+  await writeFile(file, 'more-than-four-bytes')
+  await assert.rejects(
+    () => publisher.tools.get('guild_publish_quest').execute({
+      workspace: 'win/w-video', quest: 'x', title: 'x', files: [file],
+    }, publisher.exec()),
+    /per-file limit|control\.maxFileBytes/,
+  )
+  assert.equal(receiver.created.length, 0, 'nothing is created when the local pre-check fails')
+  assert.equal(receiver.stagedFiles.length, 0, 'no bytes are uploaded when the local pre-check fails')
+})
+
+test('the receiver re-checks files against its own control limits', async t => {
+  const { tmp, receiver, publisher } = await pair(t, {
+    receiverConfig: { control: { maxFilesPerSet: 1 } },
+  })
+  const first = join(tmp, 'one.txt')
+  const second = join(tmp, 'two.txt')
+  await writeFile(first, 'one')
+  await writeFile(second, 'two')
+  await assert.rejects(
+    () => publisher.tools.get('guild_publish_quest').execute({
+      workspace: 'win/w-video', quest: 'x', title: 'x', files: [first, second],
+    }, publisher.exec()),
+    /too many files|maxFilesPerSet/,
+  )
+  assert.equal(receiver.created.length, 0, 'the receiver rejects the set before creating a session')
+})
+
+test('per-peer signed identities receive only their own report events', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-peer-isolation-'))
+  const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  const keyA = loadOrCreateIdentity({ file: join(tmp, 'peer-a.pem') })
+  const keyB = loadOrCreateIdentity({ file: join(tmp, 'peer-b.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
       control: {
         enabled: true,
-        token: DESKTOP_TOKEN,
+        auth: 'ed25519',
+        privateKeyFile: join(tmp, 'win.pem'),
         peers: [
-          { id: 'peer-a', name: 'A', token: 'token-peer-a-123456' },
-          { id: 'peer-b', name: 'B', token: 'token-peer-b-123456' },
+          { id: 'peer-a', name: 'A', publicKey: keyA.publicKeyBase64 },
+          { id: 'peer-b', name: 'B', publicKey: keyB.publicKeyBase64 },
         ],
         nodeId: 'win',
         nodeName: '渲染机',
@@ -683,9 +1141,19 @@ test('per-peer tokens receive only their own report events', async t => {
     await server.close()
     await rm(tmp, { recursive: true, force: true })
   })
+  const peer = {
+    id: 'client',
+    name: 'client',
+    url: `http://127.0.0.1:${server.port}`,
+    path: '/guild-remote/v1',
+    publicKey: receiverKey.publicKeyBase64,
+    timeoutMs: 3000,
+    connectTimeoutMs: 2000,
+    idleTimeoutMs: 5000,
+  }
 
   const publish = (auth, questId) => requestJson(
-    { id: 'client', name: 'client', url: `http://127.0.0.1:${server.port}`, path: '/guild-remote/v1', token: DESKTOP_TOKEN, timeoutMs: 3000 },
+    peer,
     {
       method: 'POST',
       route: '/quests',
@@ -696,14 +1164,19 @@ test('per-peer tokens receive only their own report events', async t => {
         workspace: 'w-video',
         title: questId,
         quest: 'x',
-        mode: 'unattended',
-        client: { sessionId: 'S1', title: 'client' },
-        initiator: { nodeId: auth.nodeId, nodeName: auth.nodeId },
+        client: { nodeId: auth.nodeId, nodeName: auth.nodeId, description: auth.nodeId, sessionId: 'S1', title: 'client' },
+        guild: {
+          nodeId: auth.nodeId,
+          nodeName: auth.nodeId,
+          description: auth.nodeId,
+          publicKey: auth.publicKey,
+          fingerprint: auth.fingerprint,
+        },
       },
     },
   )
-  const authA = { nodeId: 'peer-a', token: 'token-peer-a-123456' }
-  const authB = { nodeId: 'peer-b', token: 'token-peer-b-123456' }
+  const authA = authFor(keyA, 'peer-a')
+  const authB = authFor(keyB, 'peer-b')
   const a = await publish(authA, 'q-a')
   const b = await publish(authB, 'q-b')
 
@@ -711,7 +1184,7 @@ test('per-peer tokens receive only their own report events', async t => {
     let ready
     const readyPromise = new Promise(resolve => { ready = resolve })
     void connectEvents(
-      { id: 'client', name: 'client', url: `http://127.0.0.1:${server.port}`, path: '/guild-remote/v1', token: DESKTOP_TOKEN, connectTimeoutMs: 2000, idleTimeoutMs: 5000 },
+      peer,
       {
         signal: controller.signal,
         auth,
@@ -742,29 +1215,35 @@ test('per-peer tokens receive only their own report events', async t => {
 })
 
 test('config: control.listen requires a concrete interface and a valid port', () => {
+  const base = {
+    enabled: true,
+    auth: 'ed25519',
+    nodeId: 'hub',
+    peers: [{ id: 'win', publicKey: 'peer-public-key' }],
+  }
   const valid = normalizeConfig({
-    control: { enabled: true, token: HUB_TOKEN, listen: { host: '192.168.1.20', port: 3099 } },
+    control: { ...base, listen: { host: '192.168.1.20', port: 3099 } },
   })
   assert.deepEqual(valid.control.listen, { host: '192.168.1.20', port: 3099 })
   assert.deepEqual(
-    normalizeConfig({ control: { enabled: true, token: HUB_TOKEN, listen: true } }).control.listen,
+    normalizeConfig({ control: { ...base, listen: true } }).control.listen,
     { port: 3080 },
   )
   assert.deepEqual(
-    normalizeConfig({ control: { enabled: true, token: HUB_TOKEN, listen: { port: 3099 } } }).control.listen,
+    normalizeConfig({ control: { ...base, listen: { port: 3099 } } }).control.listen,
     { port: 3099 },
   )
   assert.deepEqual(
-    normalizeConfig({ control: { enabled: true, token: HUB_TOKEN, listen: { host: '192.168.1.20' } } }).control.listen,
+    normalizeConfig({ control: { ...base, listen: { host: '192.168.1.20' } } }).control.listen,
     { host: '192.168.1.20', port: 3080 },
   )
   const wildcard = normalizeConfig({
-    control: { enabled: true, token: HUB_TOKEN, listen: { host: '0.0.0.0', port: 3099 } },
+    control: { ...base, listen: { host: '0.0.0.0', port: 3099 } },
   })
   assert.equal(wildcard.control.listen, undefined)
   assert.ok(wildcard.controlErrors.some(message => message.includes('wildcard')))
   const hostname = normalizeConfig({
-    control: { enabled: true, token: HUB_TOKEN, listen: { host: 'localhost', port: 3099 } },
+    control: { ...base, listen: { host: 'localhost', port: 3099 } },
   })
   assert.equal(hostname.control.listen, undefined)
   assert.ok(hostname.controlErrors.some(message => message.includes('literal')))
@@ -773,15 +1252,19 @@ test('config: control.listen requires a concrete interface and a valid port', ()
 test('control.listen opens a dedicated listener even when a host web server exists', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-dedicated-'))
   const port = await freePort()
+  const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  const publisherKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
       control: {
         enabled: true,
-        token: DESKTOP_TOKEN,
+        auth: 'ed25519',
         nodeId: 'win',
         nodeName: '渲染机',
-        peers: [{ id: HUB_ID, name: '开发机', token: HUB_TOKEN }],
+        description: '渲染机（专用监听器）',
+        privateKeyFile: join(tmp, 'win.pem'),
+        peers: [{ id: HUB_ID, name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
         listen: { host: '127.0.0.1', port },
@@ -797,61 +1280,102 @@ test('control.listen opens a dedicated listener even when a host web server exis
     await rm(tmp, { recursive: true, force: true })
   })
   assert.equal(receiver.handler(), undefined, 'control.listen must not register on the host web server')
-  const peer = { id: 'win', name: '渲染机', url: `http://127.0.0.1:${port}`, path: '/guild-remote/v1', token: DESKTOP_TOKEN, timeoutMs: 3000 }
-  const health = await waitForHealth(peer, HUB_AUTH)
+  const peer = peerConfig(port, receiverKey, { timeoutMs: 3000 })
+  const auth = authFor(publisherKey, HUB_ID)
+  const health = await waitForHealth(peer, auth)
   assert.equal(health.ok, true)
   assert.equal(health.node.id, 'win')
-  const listed = await requestJson(peer, { route: '/workspaces', auth: HUB_AUTH })
-  assert.deepEqual(listed.workspaces, [{ id: 'w-video', title: 'video', path: '/ws/video' }])
+  assert.deepEqual(Object.keys(health).sort(), ['node', 'ok', 'protocol'], '/health is basic liveness only')
+
+  const identity = await requestJson(peer, { route: '/identity', auth })
+  assert.equal(identity.capabilities, undefined, 'identity no longer advertises capabilities')
+  assert.equal(identity.description, '渲染机（专用监听器）', 'identity carries a free-text description')
+  assert.equal(identity.node.description, undefined, 'description is top-level, matching guild-api NodeRef')
+
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const ready = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('ready event timed out')), 3000)
+    void connectEvents(peer, {
+      signal: controller.signal,
+      auth,
+      onReady: payload => {
+        clearTimeout(timer)
+        resolve(payload)
+      },
+    }).catch(reject)
+  })
+  assert.equal(ready.capabilities, undefined, 'ready no longer advertises capabilities')
+  assert.equal(ready.description, '渲染机（专用监听器）', 'ready carries the node description string')
+
+  const listed = await requestJson(peer, { route: '/workspaces', auth })
+  assert.deepEqual(listed.workspaces, [{ id: 'w-video', title: 'video' }], 'names only, no filesystem paths')
   const created = await requestJson(peer, {
     method: 'POST',
     route: '/quests',
-    auth: HUB_AUTH,
+    auth,
     body: {
       protocol: 1,
       questId: 'q-dedicated',
       workspace: 'w-video',
       title: 'dedicated',
       quest: 'x',
-      mode: 'unattended',
-      client: { sessionId: 'S1', title: 'client' },
-      initiator: { nodeId: 'linux', nodeName: '开发机' },
+      client: { nodeId: 'linux', nodeName: '开发机', description: '开发机', sessionId: 'S1', title: 'client' },
+      guild: {
+        nodeId: 'linux',
+        nodeName: '开发机',
+        description: '开发机',
+        publicKey: auth.publicKey,
+        fingerprint: auth.fingerprint,
+      },
     },
   })
   assert.equal(created.ok, true)
   assert.equal(receiver.created.length, 1)
 })
 
-test('config: one local identity token plus trusted peer tokens', () => {
+test('config: Ed25519 requires trusted peer public keys and rejects token auth', () => {
   const settings = normalizeConfig({
-    control: { enabled: true, nodeId: 'hub', token: HUB_TOKEN },
-    peers: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', token: DESKTOP_TOKEN }],
+    control: { enabled: true, auth: 'ed25519', nodeId: 'hub' },
+    peers: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
   })
   assert.equal(settings.control.enabled, true)
-  assert.equal(settings.control.token, HUB_TOKEN, 'control.token is the local identity')
   assert.deepEqual(settings.control.trustedPeers, [{
-    id: 'winbox', name: '渲染机', token: DESKTOP_TOKEN,
-  }], 'peers[].token is the trusted remote identity')
-  assert.equal(settings.peers[0].token, DESKTOP_TOKEN)
+    id: 'winbox', name: '渲染机', publicKey: 'peer-public-key',
+  }], 'peers[].publicKey is the trusted remote identity')
+  assert.equal(settings.peers[0].publicKey, 'peer-public-key')
+  assert.equal(settings.control.auth, 'ed25519')
+  assert.equal(settings.control.description, 'hub', 'description defaults to nodeName')
 
-  const missingLocal = normalizeConfig({
-    control: { enabled: true, nodeId: 'hub' },
-    peers: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', token: DESKTOP_TOKEN }],
+  const described = normalizeConfig({
+    control: { nodeId: 'hub', nodeName: '开发机', description: '开发机（Linux）' },
   })
-  assert.equal(missingLocal.control.enabled, false)
-  assert.ok(missingLocal.controlErrors.some(message => message.includes('identity token')))
+  assert.equal(described.control.description, '开发机（Linux）')
 
   const noTrust = normalizeConfig({
-    control: { enabled: true, nodeId: 'hub', token: HUB_TOKEN },
+    control: { enabled: true, nodeId: 'hub' },
+    peers: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
   })
-  assert.equal(noTrust.control.enabled, false)
-  assert.ok(noTrust.controlErrors.some(message => message.includes('trusted peer token')))
+  assert.equal(noTrust.control.enabled, true, 'a trusted peer key is enough for inbound-only control')
+
+  const empty = normalizeConfig({
+    control: { enabled: true, nodeId: 'hub' },
+  })
+  assert.equal(empty.control.enabled, false)
+  assert.ok(empty.controlErrors.some(message => message.includes('trusted peer publicKey')))
+
+  const legacy = normalizeConfig({
+    control: { enabled: true, auth: 'static', nodeId: 'hub', token: 'legacy-token-123456' },
+  })
+  assert.equal(legacy.control.enabled, false)
+  assert.ok(legacy.controlErrors.some(message => message.includes('not implemented')))
+  assert.ok(legacy.controlErrors.some(message => message.includes('control.token is no longer supported')))
 })
 
 test('ed25519 peers authenticate by signed request and public keys', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-ed25519-'))
   const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
-  const initiatorKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
+  const publisherKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
@@ -861,7 +1385,7 @@ test('ed25519 peers authenticate by signed request and public keys', async t => 
         nodeId: 'win',
         nodeName: '渲染机',
         privateKeyFile: join(tmp, 'win.pem'),
-        peers: [{ id: 'linux', name: '开发机', publicKey: initiatorKey.publicKeyBase64 }],
+        peers: [{ id: 'linux', name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
       },
@@ -870,7 +1394,7 @@ test('ed25519 peers authenticate by signed request and public keys', async t => 
     webServer: true,
   })
   const server = await serve(receiver.handler)
-  const initiator = makeFixture({
+  const publisher = makeFixture({
     config: {
       defaultPermissionPreset: null,
       control: {
@@ -896,21 +1420,21 @@ test('ed25519 peers authenticate by signed request and public keys', async t => 
     initialSessions: [['S1', '/ws/local']],
   })
   t.after(async () => {
-    for (const cleanup of [...initiator.cleanups, ...receiver.cleanups]) {
+    for (const cleanup of [...publisher.cleanups, ...receiver.cleanups]) {
       try { cleanup() } catch {}
     }
     await server.close()
     await rm(tmp, { recursive: true, force: true })
   })
 
-  const published = await initiator.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: 'x', title: 'ed25519', mode: 'unattended',
-  }, initiator.exec())
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/w-video', quest: 'x', title: 'ed25519',
+  }, publisher.exec())
   assert.equal(published.peer, 'win')
   assert.match(published.sessionId, /^R/)
   const contractor = receiver.sessions.get(published.sessionId)
   await runReport(receiver, contractor, { summary: 'signed ok' })
-  const outcome = await withTimeout(initiator.services.jobs.settled(published.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /signed ok/)
 })

@@ -189,21 +189,24 @@ async function request(url, options = {}, timeoutMs = STEP_TIMEOUT_MS) {
 function explainSignatureFailure(status, body) {
   const text = String(body?.error ?? '')
   if (status === 404) {
-    return '对端该端口上没有 guild 控制路由：端口不对、control.enabled 未开，或反向代理没放行 /guild-remote'
+    return '对端没有该 guild 控制端点。guild server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、control.enabled 或反向代理前缀'
   }
-  if (/presented no Authorization: Bearer token/u.test(text)) {
-    return '对端仍是 auth: static，没有切到 ed25519：在对端 control.auth 改为 ed25519（并配 privateKeyFile）后热重载/重启'
+  if (/missing X-Guild-Auth/u.test(text)) {
+    return '本机出站请求没带 X-Guild-Auth：检查插件版本，Ed25519 签名应写进这一个头'
+  }
+  if (/malformed auth token/u.test(text)) {
+    return '对端解析不了 X-Guild-Auth：期望 v1.<timestamp>.<nonce>.<fingerprint>.<signature>，检查中间层是否改写了请求头'
   }
   if (/is not in the trusted public-key list/u.test(text)) {
-    return '对端已是 ed25519，但没有登记本机公钥：把本机 node-key.pub 写进对端 peers[].publicKey（或 control.peers[].publicKey）'
+    return '对端没有登记本机节点：把本机 node-key.pub 写进对端 peers[].publicKey（或 control.peers[].publicKey），并确认 id 等于本机 control.nodeId'
   }
-  if (/timestamp is outside the allowed clock skew/u.test(text)) {
+  if (/timestamp outside the allowed clock skew/u.test(text)) {
     return '对端时钟与本机偏差超过 300 秒：先对时（NTP），签名才可能通过'
   }
-  if (/X-Guild-Key does not match the trusted public key/u.test(text)) {
+  if (/fingerprint does not match the trusted public key/u.test(text)) {
     return '对端登记的本机公钥 fingerprint 与本机私钥不匹配：对端 profile 里的 publicKey 过期或写错了'
   }
-  if (/Ed25519 signature did not verify/u.test(text)) {
+  if (/Ed25519 signature failed to verify/u.test(text)) {
     return '对端用登记的公钥验签失败：对端保存的不是本机这对密钥的公钥'
   }
   if (/nonce was already used/u.test(text)) {
@@ -229,21 +232,17 @@ async function diagnose({ peer, settings, control }) {
   // ── config ────────────────────────────────────────────────────────────────
   const url = new URL(peer.url)
   const port = Number(url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : url.port)
-  const auth = control.auth ?? 'static'
+  const auth = 'ed25519'
   let peerKey
   try {
     peerKey = configuredPeerKey(peer)
   } catch (error) {
     push('config', false, `对端公钥无法解析：${String(error?.message ?? error)}`)
   }
-  let identity
-  if (auth === 'ed25519') {
-    identity = localIdentity(control)
-  }
+  const identity = localIdentity(control)
   const configProblems = []
-  if (auth !== 'ed25519') configProblems.push(`本机 control.auth=${auth}（对端若是 ed25519 会拒收；切换：control.auth: ed25519）`)
   if (identity?.error !== undefined) configProblems.push(identity.error)
-  if (auth === 'ed25519' && peerKey === undefined) {
+  if (peerKey === undefined) {
     configProblems.push(`peers[] (${peer.id}) 没有 publicKey/publicKeyFile：无法校验对端身份`)
   }
   if (configProblems.length > 0) {
@@ -338,9 +337,7 @@ async function diagnose({ peer, settings, control }) {
   }
 
   // ── keys ──────────────────────────────────────────────────────────────────
-  if (auth !== 'ed25519') {
-    push('keys', false, `本机不是 ed25519（auth=${auth}），无法做签名校验`)
-  } else if (identity?.error !== undefined) {
+  if (identity?.error !== undefined) {
     push('keys', false, identity.error)
   } else if (peerKey === undefined) {
     push('keys', false, `没有对端公钥：peers[] (${peer.id}) 增 publicKey/publicKeyFile`)
@@ -367,7 +364,7 @@ async function diagnose({ peer, settings, control }) {
   }
 
   // ── sign ──────────────────────────────────────────────────────────────────
-  if (auth !== 'ed25519' || identity?.error !== undefined || identity === undefined) {
+  if (identity?.error !== undefined) {
     push('sign', false, '跳过（本机没有可用的 Ed25519 私钥）')
   } else if (!tcpOk) {
     push('sign', false, '跳过（TCP 不通）')

@@ -52,9 +52,11 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 ## `guild_publish_quest`
 
 - 输入：`workspace`（必填）、`quest`（必填）、`title`（必填）、`permission`（可选）、
-  `mode`（可选，回报模式，默认 `review`）、`provider` / `model` / `reasoning_effort`
-  （可选，模型选择）。`quest` 是目标与验收标准，不应包含执行计划，也不要写回报指令
-  （见下一条：插件会追加）。`title` 是这次委托的名字：受托会话在侧边栏里用它、`guild_list_quests`
+  `provider` / `model` / `reasoning_effort`（可选，仅本地委托的模型选择）、`files`
+  （可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）、`group`
+  （可选 ACL 组）、`access`（可选 ACL 位）。`quest` 是
+  目标与验收标准，不应包含执行计划；回报纪律需要时直接写进 `quest`，插件不追加。
+  `title` 是这次委托的名字：受托会话在侧边栏里用它、`guild_list_quests`
   也用它作为条目名，所以写成短标题（几个词，中文约 12 字以内），不要句子、不要复述需求、
   不带句末标点。旧调用只带 `description` 时仍按标签处理，重启重建也能还原。
 - 标题按 UTF-8 字节预算组装（`titleMaxBytes`，默认 80）：放不下时先截断
@@ -69,23 +71,22 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   子会话，用来承接长任务、让主会话只留下目标和结果。子会话共用同一份 checkout，插件
   不做文件级冲突检测。
 - 只拒绝空委托；文本长度不设上限，由模型自行决定。
-- **回报模式 `mode` 默认 `review`（人在环）。** 插件在投递需求的末尾追加一条回报纪律
-  （文案在 `lib/quest-mode.js`），不依赖委托方模型自己在 `quest` 里写：
-  - `review`：完成或到达需要拍板的点后，先把结果与待确认事项发给受托会话里的用户，
-    确认后再 `guild_report`；不要在完成的同一轮里直接回报。
-  - `unattended`：完成后直接回报。只有用户明确要求无人值守、且任务必须发生在另一个
-    工作区（subagent 去不了）时才选它；不需要人介入的任务应该直接用标准 subagent。
-  `quest` 正文里的旧写法与注入的这条冲突时，以注入的 `mode` 行为准。
+- **ACL 与 sandbox 权限是两套概念。** `group` 是接收 ACL 组（可省略；server 解析为
+  owner 主 group，响应/状态返回有效值；owner 无主 group 或歧义时由 server 要求显式
+  指定）。`access` 默认 750（owner rwx / 有效 group r-x / other ---）；直连没有 group，
+  group bits 为空。`permission` 仍是目标会话的 sandbox preset，不受 `access` 影响。
+- **没有回报模式参数。** 投递的需求正文就是 `quest` 原文；需要「先确认再回报」这类
+  纪律时，由调用方写进 `quest`。
 - 本机权限解析顺序：
   1. 显式 `permission` 参数，并按宿主权限目录校验；
   2. `defaultPermissionPreset`（配置值不存在时退回 `read-only` 或目录第一项）；
   3. `null` 表示继承调用方当前权限，包括自定义的沙箱/审批策略。
 - **远端权限解析顺序**（与上面不同，且永不继承）：
-  1. 显式 `permission` 仍由发起端 schema 约束，并由**远端**目录与 `allowedPermissions`
-     上限核定；未知/超限 → 明确错误；
-  2. 省略时用**远端**的 `defaultPermissionPreset`；远端为 `null` 时回落 `read-only`
-     （没有调用方会话可继承）；
-  3. 远端 sandbox/approval 策略照常生效。
+  1. 受托会话一律用**远端**的 `defaultPermissionPreset` 启动；远端为 `null` 时回落
+     `read-only`（没有调用方会话可继承）；
+  2. 显式 `permission` 只是**需求声明**：写进投递文案，由接收会话按 `guild-receive` 判断；
+     它不改变起始权限，也不会因为超出 `allowedPermissions` 而被拒绝；
+  3. 远端 sandbox/approval 策略照常生效，需要更高权限时由那个会话里的人放行。
 - `requireApproval: true` 时，在创建任何东西之前先弹确认卡。委托人会话的审批策略
   为 `never` 时，委托会被拒绝，而不是未经确认就启动。
 - 在投递需求之前登记回报载体：`reportDelivery` 为 `auto`（默认）时，宿主有 `jobs`
@@ -96,6 +97,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   HMR 热重载免疫（结算句柄跨实例存活）；万一 completed 的委托其任务从未结算，
   `guild_collect` 会点名该任务并给出释放名额的 `job_kill` 动作。
 - 模型选择（可选）：
+  - 仅适用于**本地委托**。远端目标会直接拒绝 `provider` / `model` /
+    `reasoning_effort`，固定使用目标节点的部署默认模型，wire 上不带 `selection`。
   - `provider` 与 `model` 必须同时给出或同时省略；`reasoning_effort` 需要两者。
     只给一半会在创建会话之前失败，避免静默退回部署默认模型。
   - 顺序固定：创建会话 → 等 live → 写权限 → **选模型** → 重命名 → 登记回报任务 →
@@ -122,10 +125,10 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   session id 的错误，方便手动清理空会话。
 - 归档委托人会话时，`guild_publish_quest` 导出的 `cascadeArchive` 会级联归档该委托人的受托会话。
 
-投递的提示词包含任务原文（目标/验收标准）、按 `mode` 追加的回报纪律，和一个结构化的
-`guild.quest` 块（委托 id、委托人/受托会话 id、工作区、路径、权限、`mode`、轮次、
-回报载体，带模型时还有 `selection`）；不包含执行计划、方案或步骤。怎么执行由受托会话
-自己决定；什么时候回报由注入的纪律决定，`mode` 也写进记录块，追加轮次和冷重建沿用同一条规则。
+投递的提示词包含任务原文（目标/验收标准）和一个结构化的 `guild.quest` 块（委托 id、
+委托人/受托会话 id、工作区、路径、权限、轮次、回报载体；本地委托带模型时还有
+`selection`）；不包含执行计划、方案或步骤。怎么执行、什么时候回报由委托正文和受托
+会话自己决定，插件不再追加回报纪律。
 
 ## `guild_list_quests`
 
@@ -137,15 +140,15 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   `completed`。
 - `round` 是当前轮次（publish 为 1，每次重开加 1）；`model` 是发布时指定的模型
   （`provider/model (effort)`），未指定时没有该字段。
-- `mode` 是回报模式：`review`（人在环）或 `unattended`（无人值守）。旧记录没有该字段，
-  按 `review` 处理。
+- `group` / `access` 是 ACL 元数据；server-mode 的 `group` 是 server 解析后的有效值。
 - `archived` 和 `running` 只是实时观测。宿主没有 `sessionController.state` 时，
   `running` 恒为 `false`。
 - 投递或权限警告会放在 `note` 里。
 
 ## `guild_append`
 
-- 输入：`sessionId`（必填）、`message`（必填）。
+- 输入：`sessionId`（必填）、`message`（必填）、`files`（可选，绝对路径清单；省略时
+  自动转发触发消息里的附件，`[]` 表示不带）。
 - 只有该委托的委托人会话可以发送。
 - 受托会话已归档时拒绝，错误信息给出可执行路径：
   `call guild_resume with questIds ["<questId>"] to restore it, then append again`
@@ -159,9 +162,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   `guild.quest` 块（含 `round` / `jobId`）。登记不了新任务时在投递前失败，记录保持
   `completed`；投递失败则回滚到上一轮的 `completed` 状态并结算失败的新任务。
 - `cancelled` / `failed`：拒绝，提示新开一条委托。
-- 开新一轮时注入的句子按记录的 `mode` 分叉：`review` 写「处理完先给用户确认，确认后再
-  回报」；`unattended` 才写「完成后请再次调用 guild_report 汇报本轮摘要」。投递的
-  `guild.quest` 块也带 `mode`，冷重建后追加仍沿用原模式。
+- 追加消息就是调用方给的 `message`；插件不再按模式注入回报句，`guild.quest` 块也不带
+  `mode`。
 - 返回 `{ delivered, running, round, jobId? }`。
 
 ## `guild_resume`
@@ -174,8 +176,7 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   「append 要求先 resume、resume 只认未结轮次、未结轮次只能由 append 打开」的循环依赖。
 - 受托会话已归档且宿主支持时，用 `workspaceRegistry.unarchiveSession` 恢复原会话，
   再投递“继续”消息。绝不会新建会话。
-- 未结委托的唤醒语按记录的 `mode` 分叉：`review` 要求完成或到达拍板点后先给用户确认再
-  回报；`unattended` 才写「完成后调用 guild_report 汇报摘要」。
+- 唤醒语只要求接着上一轮继续；是否回报、何时回报由委托正文决定，插件不注入模式文案。
 - 0.1.5 没有 `unarchiveSession`：适配器原地唤醒受托会话，并在结果里注明它仍在
   归档列表中。
 - 已在执行的受托会话会被跳过，避免重复投递。
@@ -185,16 +186,14 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 ## `guild_report`
 
 - 输入：`summary`（必填，不能为空）、`outcome`（可选，`completed`/`declined`，默认
-  `completed`）、`artifacts`（可选，`[{ path, description? }]`）。
+  `completed`）、`artifacts`（可选，`[{ path, description? }]`，路径元数据）、
+  `files`（可选，绝对路径清单，传输文件本体）。
 - 只有收到过委托的受托会话可以回报。
 - **一轮一次**：同一轮重复回报会被拒绝。`guild_append` 开的下一轮可以再报一次。
-- **回报前先给在场用户过目（默认，`mode: review`）。** 完成工作后不要未经用户同意就
-  回报：先把摘要与待确认事项发在受托会话里，问用户是否发送并等回答（有提问工具就用它，
-  它会等回答，得到肯定回答后同一轮里再回报也可以），确认后再调用。
-  唯一的例外是 `mode: unattended` 的委托——投递消息末尾明确写了「完成即回报，不要停」，
-  以那条为准。回报结算本轮且不可重发（委托方要 `guild_append` 才开下一轮）：晚报只多
-  一个往返，早报不可撤销；用户没回应时本轮保持 `in_progress` 是正常状态，不是失败。
-  委托方模型不需要、也不应该自己在 `quest` 正文里写回报指令。
+- **按委托正文的回报要求执行。** 如果 `quest` 要求先给用户确认，就把摘要与待确认事项
+  发在受托会话里，问用户是否发送并等回答，确认后再调用；如果正文没有要求，直接回报。
+  回报结算本轮且不可重发（委托方要 `guild_append` 才开下一轮）：晚报只多一个往返，
+  早报不可撤销；用户没回应时本轮保持 `in_progress` 是正常状态，不是失败。
 - 后台任务投递（`delivery: "job"`）：用摘要结算委托人会话的 `guild-quest` 任务
   （`JobOutcome.result`），并把记录置为 `completed`。`job_output` 会一次性交出该
   结果；正在 `job_output(wait)` 上的等待者会让 Host 跳过完成通知。整个过程不产生
@@ -210,7 +209,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 - 摘要不截断（长度由模型决定），并写进 `guild.report` 记录块（受托会话自己的工具
   结果里，含 `round`、`outcome`、`artifacts`），作为重启后的补读来源。prompt 投递的
   请求身份按轮次区分：第 1 轮是 `report:<questId>`，第 n 轮是 `report:<questId>:r<n>`。
-- `artifacts` 在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；文件不跨机传输。
+- `artifacts` 在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；要回传文件本体，
+  把路径也写进 `files`：本机客户端作为附件投递，远端走 blob 传输。
 - 跨机受托会话（`remote.role === "contractor"`）不向本地委托人投递：它写入本会话的
   `guild.report` 块与内存 cache，并通过进程内事件总线通知接收端的 SSE 订阅者。发起端
   从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
@@ -221,8 +221,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 - 输入：`questId`（可选；省略表示本会话的全部委托）。
 - 不等待、不轮询、不开启 turn：`completed` 的委托返回摘要，`in_progress` 表示
-  本轮回报还没到；`review` 委托在等用户确认时也是 `in_progress`，这是正常状态，
-  不是失败。结果含 `round`，`jobId` 是当前轮的回报任务。
+  本轮回报还没到；受托会话在执行或等确认时也是 `in_progress`，这是正常状态，不是失败。
+  结果含 `round`，`jobId` 是当前轮的回报任务。
 - 冷读历史页时按轮次取最新一条 `guild.report`；只有旧轮回报时不会把新轮置为
   `completed`，而是返回说明性 `note`。
 - 摘要来源按顺序：内存 cache（`guild_report` 写入）→ live 受托会话的派生消息 →
@@ -234,7 +234,7 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 - 远端记录：未完成时向 peer 做**一次**状态对账（不是周期轮询）。成功则写入
   `completed`/`declined`、摘要与 `artifacts`；peer 不可达时返回
   “暂时不可达、仍保持 in_progress、恢复后自动对账”的 `note`，不把委托判失败。
-  输出额外带 `peer`/`peerName`/`outcome`/`artifacts`。
+  输出额外带 `peer`/`peerName`/`outcome`/`artifacts`；有 ACL 时带 `group`/`access`。
 
 ## 注册细节
 

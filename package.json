@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-guild",
-  "version": "0.1.0",
+  "version": "0.0.3",
   "description": "Quest publishing for DeepSeek Harness across local workspaces and remote DSH peers: hand a quest to a fresh ordinary session on another machine, keep it in that machine's sidebar, receive the report and artifact paths back, and track every quest until it completes.",
   "type": "module",
   "license": "MIT",
@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "lib",
+    "skills",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",

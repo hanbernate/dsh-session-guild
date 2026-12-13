@@ -451,7 +451,8 @@ test('G6: an explicit resume of an open quest keeps its original wake message', 
   assert.equal(resumed.resumed[0].delivered, true)
   assert.equal(resumed.resumed[0].note, undefined, 'the open-quest path carries no completion note')
   const wake = f.prompts.at(-1)
-  assert.match(wake.content[0].text, /guild_report/)
+  assert.match(wake.content[0].text, /请接着上一轮的工作做下去/)
+  assert.doesNotMatch(wake.content[0].text, /guild_report/)
   assert.doesNotMatch(wake.content[0].text, /guild_append/)
   assert.equal(
     (await f.tools.get('guild_list_quests').execute({}, f.clientExec())).quests[0].status,

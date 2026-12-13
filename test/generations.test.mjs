@@ -83,7 +83,8 @@ function fixture(generation, overrides = {}, options = {}) {
       return { accepted: true }
     },
   }
-  if (generation === 'modern' || generation === 'legacy') {
+  // `sessionController.state` arrived with 0.2.2; a 0.1.7–0.2.1 host has none.
+  if (generation === 'modern') {
     controller.state = async () => ({ running: false, active: true })
   }
 

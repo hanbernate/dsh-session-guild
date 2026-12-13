@@ -1,25 +1,33 @@
 # dsh-session-guild × DSH rc 兼容性与适配器
 
-测试对象：`dsh-session-guild 0.0.1`（`0.0.x` 分支；下表完整矩阵实测对象）、`0.0.2`（2026-11-19 在 `0.2.2-rc.5` 上复核）与 `0.1.0`（跨机委托；2026-12-12 在 `0.2.2-rc.5` 上完成双实例端到端）
+测试对象：`dsh-session-guild 0.0.1`（`0.0.x` 分支；下表完整矩阵实测对象）、`0.0.2`（2026-11-19 在 `0.2.2-rc.5` 上复核）与 `0.0.3`（跨机委托；2026-12-12 在 `0.2.2-rc.5` 上完成双实例端到端）
 
 > 版本说明：本包由 `dsh-workspace-guild` 改名而来，版本从 `0.0.1` 重新起算；文中「旧包 0.0.2」指改名前的 `dsh-workspace-guild@0.0.2`（与本包 `0.0.2` 不是同一版本号）及其写下的会话数据。
 >
-> **0.0.2 新增能力（公测）：** 发布时选模型（`provider` / `model` / `reasoning_effort`）、
-> `guild_append` 追加轮次、按字节预算的委托标题（`title` / `titleMaxBytes`），以及回报模式
-> `mode`（`review` 默认人在环 / `unattended` 无人值守）。这几项都不改变既有适配器选择与降级路径；模型能力（`agents.get(...).model.select`、
+> **0.0.2 新增能力（公测）：** 本地委托选模型（`provider` / `model` / `reasoning_effort`）、
+> `guild_append` 追加轮次、按字节预算的委托标题（`title` / `titleMaxBytes`）。这些都不改变既有适配器选择与降级路径；远端 publish 固定使用目标部署默认模型，wire 上不带 `selection`；
+> 模型能力（`agents.get(...).model.select`、
 > `sessionController.modelCatalog` / `selectModel`、`llm.resolveCallConfig`）见
 > [`docs/compatibility.md`](docs/compatibility.md) 与 [`docs/limitations.md`](docs/limitations.md)。
 > 下表的宿主兼容结论来自 0.0.1 实测，0.0.2 的委托/回报/归档链路未改变；0.0.2 已于 2026-11-19
-> 在 `0.2.2-rc.5` 上复核。**0.1.0 新增跨机委托**：本机行为不变，新增接收端
+> 在 `0.2.2-rc.5` 上复核。**0.0.3 新增跨机委托**：本机行为不变，新增接收端
 > `ctx.webServer` 控制路由、发起端 SSE 链路、鉴权/权限契约与幂等账本；2026-12-12 在
 > `0.2.2-rc.5` 上用两个隔离 `DSH_HOME`/两个 web 实例跑通“发布 → 远端普通会话 →
-> 模型执行 → `guild_report` 含 artifacts → 发起端回收”。套件 94/94（2026-12-12 本地
-> `node --test`，含 17 个跨机集成用例 + 4 个签名/重放单测）。跨机 E2E 记录见 [docs/remote.md](docs/remote.md)。
-测试日期：2026-11-15（完整矩阵）；复核日期：2026-11-19（`0.2.2-rc.5`，0.0.2）
-测试环境：npm 发布的各 DSH rc 包，每个版本使用独立 `DSH_HOME`、私有 store 与非 3080 端口。生产 checkout 与 3080 服务全程未触碰；一次性产物不属于本仓库。
+> 模型执行 → `guild_report` 含 artifacts → 发起端回收”。套件 117/117（2026-12-13 本地
+> `node --test`，含跨机、文件与签名/重放用例）。跨机 E2E 记录见 [docs/remote.md](docs/remote.md)。
+测试日期：2026-11-15（完整矩阵）；复核日期：2026-11-19（`0.2.2-rc.5`，0.0.2）、2026-12-13（`0.3.0-rc.1`，0.0.3：根解析修复 + `v3` 适配器，见 [0.3.0 阻断与修复](#030rc1)）
+测试环境：npm 发布的各 DSH rc 包，每个版本使用独立 `DSH_HOME`、私有 store 与非 3080 端口。生产 checkout 与 3080 服务全程未触碰；一次性产物不属于本仓库。`0.3.0-rc.1` 起 DSH 要求 Node ≥ 24.22.3，验证使用隔离的 Node 24.24.0。
 
 ## 结论
 
+- **0.3.0-rc.1：修复后兼容（适配器 `v3`）。** Cordis 升级到 4.0.0-rc.12 后根上下文改为 `ctx[Context.root]` 符号，
+  普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；修复前 `lib/quest-jobs.js` 的
+  `receiversOf()` 读该属性，整个插件条目 `did not activate`、7 个工具一个都不注册。现已改为符号优先 + 旧属性回退
+  （兼容 0.2.x 宿主与测试替身），并在真实 rc.1 宿主上验证：条目正常激活、7 个工具全部注册、适配器 `v3`。
+  0.3.0 删除了 `tools.resolve/executable` 与 `{ when }`，因此按需可见不可用（7 个工具常驻），其余 `state`、
+  归档恢复与双归档事件级联均保留。契约面本身无破坏：`sessionController.create/prompt/state/selectModel`、
+  `permissionPresets.catalog`、`workingDirectory.get`、`archiveSession/unarchiveSession`、两个归档事件均保留。
+  详见 [0.3.0 阻断与修复](#030rc1)。
 - **0.2.2-rc.1+（含 0.2.2-rc.5）**：完整兼容。委托 → 回报 → 归档 → 找回 → 级联全部通过，含 `sessionController.state`、`tools.when`、`workspace/session-archived`。`0.2.2-rc.5` 已用 0.0.2 复核：契约面与 rc.3 相同，仍选中 `latest` 适配器。
 - **0.1.7-rc.1 – 0.2.1**：完整委托链路通过。降级项：没有 `sessionController.state`（`running` 恒为 false）、没有 `tools.when`（七个 Session 相关工具常驻）、0.2.1 之前没有 `workingDirectory.get`（用会话头 cwd）。
 - **0.1.5-rc.1 – 0.1.5-rc.3**：委托 / 回报通过；`guild_resume` 会原地唤醒归档受托会话但无法取消归档（宿主没有 `unarchiveSession`）；没有归档事件，因此不级联。
@@ -38,11 +46,41 @@
 | `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是发起端硬依赖**：有 peer 时远端发现/发布照常；本机发布报明确错误 |
 | `permissionPresets` | 接收端解析默认权限与 `allowedPermissions` | 接收端无法核定权限，publish 返回明确错误 |
 | `jobs` | 发起端回报通知载体 | 远端发布降级为 collect-only（对端已接收，不回滚）；本机保持原有降级 |
+| `ctx.skills` 注册表 | 随包注册 `guild-workflow` / `guild-remote` / `guild-receive`，正文来自包内 `skills/` | 只打印一条警告，插件其余功能与工具说明不变 |
 | Node `node:http`/`node:https` | 发起端 unary + SSE、接收端 HTTP handler | 无（Node 内置） |
 
 远端链路不读取发起端 session 的权限，也不把 DSH 的浏览器 owner Cookie 发给 peer；
-`control.auth: static` 的共享/每 peer token 只作用于 guild 控制面。DSH 0.2.3 的远程
-鉴权实现接入时替换 `AuthProvider`，不改工具与协议。
+控制面只接受 Ed25519 请求签名（`X-Guild-Node` + `X-Guild-Auth`），没有共享 token。
+DSH 0.2.3 的远程鉴权实现接入时替换 `AuthProvider`，不改工具与协议。
+远端 wire 的节点信息只带自由文本 `description`，没有 `capabilities` 对象；本页与
+`docs/compatibility.md` 讨论的 `detectCapabilities` / `selectAdapter` 是**本机宿主服务**
+探测，与远端协议无关。
+直连插件↔插件保持对称：两边配置对方 `publicKey`，插件 `/identity` 与双向验签都在；
+guild-server 模式不需要 server 公钥，`peers[].publicKey` 可省略。publish wire 用
+`client` 表示原始委托人，插件不发 `guild`：直连目标回退到认证 principal 作为
+报告/blob 命名空间，经 guild server 时由 server 转发时自己补 `guild`，目标用
+`guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
+`X-Guild-Node` + `X-Guild-Auth`；远端 wire 不带 `mode` / `selection`。
+直连对端使用 `GET /workspaces`、`POST /quests`、`POST /quests/status`；server-mode 使用
+`POST /availableNodes`、`POST /quests/publish`、jsonbom `POST /quests` 查询，不请求
+`/workspaces`、`/quests/status` 或 `/health`。
+ACL 的 `group` 可省略（server 解析 owner 主 group 并返回有效值）；`access` 默认 750
+（owner rwx / 有效 group r-x / other ---），与 sandbox `permission` 是两套概念。
+
+### 文件传输的宿主能力
+
+| 能力 | 作用 | 缺失时 |
+|---|---|---|
+| `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进目标会话 | 本机：降级为只读路径清单 + note；远端接收端：带文件的发布在创建会话前明确拒绝 |
+| `ctx.attachments.readFileStream` / `ctx.fs` | 读取触发消息里的附件或显式路径 | 附件读取失败或路径不可读时，整个调用失败，不产生半成品 |
+| 对端 blob 路由（本插件同版本） | 跨机传输文件字节 | 对端 `/blobs` 或 `/quests` 明确拒绝，不静默丢文件；纯文本委托不受影响 |
+| `control.acceptFiles` / `maxFile*` / `blobTtlMs` | 接收端开关、限额与 blob 保留 | `acceptFiles: false` 视为不支持文件 |
+
+`fileUploads`/`attachments` 从 DSH 0.1.5-rc.1 起可用（与本插件 engines 下限一致）；
+跨机文件要求两端插件都包含 blob 路由；限额只来自各自本机的 `control` 配置——发送端
+预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测对端。插件自己的 `/health`
+只用于直连插件与 `guild-doctor`；guild server 没有协议 `/health`（进程探活走 Spring
+Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路断开。
 
 
 ## 适配器
@@ -79,7 +117,57 @@
 | 0.2.0-rc.2 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 同上，cwd 用会话头 |
 | 0.2.1-rc.5 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 有 `workingDirectory.get`，仍无 `state` |
 | 0.2.2-rc.3 | ✅ | 6/6 | ✅ | ✅ | ✅ | ✅ | 完整：`state` + `when` + 双归档事件 |
-| 0.2.2-rc.5 | ✅ | ✅（7 个工具由单测覆盖；宿主无 HTTP 工具列表接口） | 未重跑 | 未重跑 | 未重跑 | 未重跑 | 0.0.2 复核：rc.3→rc.5 插件调用面仅版本号变化，仍选 `latest`；rc.4/rc.5 只改 web-search 默认与 LiveShare 修复；发布版 94/94 单测（0.1.0） |
+| 0.2.2-rc.5 | ✅ | ✅（7 个工具由单测覆盖；宿主无 HTTP 工具列表接口） | 未重跑 | 未重跑 | 未重跑 | 未重跑 | 0.0.2 复核：rc.3→rc.5 插件调用面仅版本号变化，仍选 `latest`；rc.4/rc.5 只改 web-search 默认与 LiveShare 修复；发布版 94/94 单测（0.0.3） |
+| 0.3.0-rc.1 | ✅（修复后） | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_quests, guild_list_workspaces, guild_publish_quest, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 适配器 `v3`；修复前 `did not activate`（`ctx.root`），修复后无告警。工具常驻（宿主删除 `when`）；`state`、双归档事件保留 |
+
+### <a id="030rc1"></a>0.3.0-rc.1 阻断与修复
+
+**现象**：`dsh web` 启动日志 `warning: 1 entry did not activate`，`session-guild (dsh-session-guild):
+Error: cannot get property "root" without inject`，调用栈指向 `lib/quest-jobs.js` 的 `receiversOf()`。
+整个条目激活失败，7 个工具全部未注册（宿主没有 HTTP tool-list 端点，用诊断副本打印 `ctx.tools.getAll()` 确认）。
+
+**根因**：0.3.0-rc.1 把 vendored Cordis 升到 4.0.0-rc.12，根上下文只经 `ctx[Context.root]`（`Symbol.for('cordis.root')`）暴露，
+普通属性 `ctx.root` 被移除且读取时按“未 inject 的服务访问”抛错。插件全仓只有一处读取：`lib/quest-jobs.js:53`
+`const scope = ctx?.root ?? ctx`。
+
+**最小修复**（不引入新包，兼容新旧宿主）：
+
+```js
+const ROOT = Symbol.for('cordis.root')
+function rootScopeOf(ctx) {
+  try { const scope = ctx?.[ROOT]; if (scope !== undefined) return scope } catch {}
+  try { const scope = ctx?.root; if (scope !== undefined) return scope } catch {}
+  return ctx
+}
+```
+
+**修复后仍需的降级适配**：0.3.0-rc.1 删除了 `tools.resolve/executable`（`register(tool,{when})` 一并移除），
+`latest` 适配器的能力探测因此不成立，插件回落到 `v2`。功能可用但降级：`state` 不再读取（`running` 恒 false）、
+只有 `session-stop` 级联（UI/API 的 `session-archived` 不触发）、7 个工具常驻所有会话。
+恢复完整行为需新增 `v3` 适配器（放在 `latest` 之后、`v2` 之前）：
+
+```js
+export const v3Adapter = Object.freeze({
+  id: 'v3', since: '0.3.0-rc.1', available: true,
+  toolWhen: false, canUnarchive: true,
+  accepts: c => c.sessionController && c.controllerState && c.presetCatalog && c.unarchive,
+  presetOptions: catalogPresetOptions, directory: directoryViaService,
+  state: sessionState, unarchive: unarchiveSession,
+  archive: archiveWithStop,
+  archiveEvents: Object.freeze([ARCHIVED_EVENT, STOP_EVENT]),
+})
+```
+
+按需可见若要一并恢复，需改用 rc.1 的 `AgentToolRegistry` + `agent/created` / `agent-preset/selected`
+（新增宿主包依赖；按[依赖政策](docs/architecture.md#依赖政策)需先证明净删除与边界匹配，否则先记为已知降级）。
+`modelCatalog` 在 rc.1 被删除，但插件已回退到 `llm.resolveCallConfig`（仍在），无行为变化。
+
+**验证状态**：修复已落到本仓库工作区（`lib/quest-jobs.js` 的根解析 + `lib/compat.js` 的 `v3` 适配器），并在
+真实 `0.3.0-rc.1` 隔离宿主上验证：条目正常激活、无 `did not activate`、7 个工具全部注册、适配器 `v3`。
+`node --check` 与 `test/compat.test.mjs`（9/9）、`test/jobs.test.mjs`（21/21）通过；适配器选择单测覆盖
+`0.2.2+ → latest`、`0.3.0（无 toolWhen）→ v3`、`0.2.1（无 state）→ v2` 三档。
+全量 `node --test` 当前仍因另一处进行中的远端改动（`lib/remote/publish.js` 的 `host is not defined`）失败，
+与本修复无关。
 
 ## 能力首次出现版本
 

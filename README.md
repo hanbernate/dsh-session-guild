@@ -8,13 +8,17 @@ once the user in that session has confirmed the result — reports a summary bac
 as a background-job result, so the delegating session keeps only the goal and
 the result. No user message is inserted into the client session.
 
-> **Status: public beta (0.1.0).** The 0.1.0 feature set lives in this
-> checkout; install it from the local path or publish it under the `beta` tag
+> **Status: public beta (0.0.3).** `master` tracks the latest stable release;
+> `<version>.x` branches (currently `0.0.x`) carry the latest development
+> version. The 0.0.3 feature set lives on `0.0.x`; install it from the local
+> path or publish it under the `beta` tag
 > (the npm `beta` tag still points at 0.0.2 until then). The tool contract may
-> still change between beta releases. 0.1.0 adds **remote peers**: publish a quest to a DSH
+> still change between beta releases. 0.0.3 adds **remote peers**: publish a quest to a DSH
 > instance on another machine, keep it as a normal Session in that machine's
 > sidebar, and receive the report and artifact paths over a persistent event
-> stream. See [docs/remote.md](docs/remote.md).
+> stream. It also carries files: files attached to the quest are staged into the
+> contractor, and report files can come back, locally or across machines. See
+> [docs/remote.md](docs/remote.md).
 
 ## Standard subagent vs. a contractor sub-session
 
@@ -26,20 +30,24 @@ to carry all of that context. The Guild inverts that split:
 |---|---|---|
 | Main session | completes the design and plan | fixes only the goal and requirements |
 | Where the design is refined | main session | contractor session |
-| Human involvement | rare once delegation starts | can step in directly in the contractor session |
+| Human involvement | rare once delegation starts | can step in, direct, or do the work themselves in the contractor session |
 | Main-session context | large | relatively small |
 
 Like an adventurers' guild: you publish a quest, the plugin opens a normal
 session; the contractor owns the execution plan and decides how to proceed,
-shows the result to the user in that session, and reports it back to the client
-session once the user confirms.
+then reports back following the reporting instruction in the quest text (which
+may ask for the user's confirmation first).
 
-A quest is human-in-the-loop by default (`mode: "review"`): the plugin appends
-that rule to the delivered requirement, so the contractor does not report in the
-same turn it finishes. For unattended work that needs no human involvement, use
-a standard subagent; use `mode: "unattended"` only when the user explicitly asked
-for an unattended run and the work must happen in another workspace, where a
-subagent cannot go.
+Reporting discipline belongs to the quest text: write it in `quest` when the
+delegation needs one (for example "confirm with the user before reporting").
+The plugin no longer appends or interprets a reporting mode; the delivered
+requirement is exactly what the caller wrote.
+
+These three do not compete: `workflow` sequences the steps, and any single step
+can be a plain tool call, a subagent, or a published quest. A contractor may run
+its own workflow in turn. The one composition constraint is asynchrony: a quest
+reports later (`guild_collect` deliberately does not block), so a workflow may
+start a delegated step but should collect it in a later turn instead of waiting.
 
 ## Two scenarios
 
@@ -56,18 +64,18 @@ rather not follow the design and execution here. The quest opens a sub-session
 beside this one in the same workspace: the plan, the file reads, and the edits
 stay there, and only the goal and the summary stay here.
 
-## Remote peers (0.1.0)
+## Remote peers (0.0.3)
 
 Install this plugin on both machines and they can publish quests to each other.
 The peer still creates a normal Session: it appears in that machine's sidebar,
 the user can open it, steer it, and change its permission. The plugin only moves
 the requirement there and the report back.
 
-The initiator configures a peer; the receiver enables its control route (one
+The publisher configures a peer; the receiver enables its control route (one
 side is enough for one-way publishing):
 
 ```yaml
-# initiator (hub)
+# publisher (hub)
 - id: session-guild
   config:
     control:
@@ -108,9 +116,32 @@ side is enough for one-way publishing):
 Identity is **1 private key + n public keys**: the private key stays on this
 node (`node-key.pem`, 0600); `peers[].publicKey` / `control.peers[].publicKey`
 are the peers' public keys. Requests are signed outbound and verified inbound
-with Ed25519 from `node:crypto`; there is no shared token and no secret to send
-to a peer. Static tokens remain available as `auth: static` (see
-[docs/remote.md](docs/remote.md) 2.1).
+with Ed25519 from `node:crypto`; every signed request carries only
+`X-Guild-Node` and one `X-Guild-Auth` token, and there is no shared token or
+secret to send to a peer. File limits (`control.maxFileBytes`,
+`maxFilesPerSet`, `maxFileSetBytes`) are local policy: the sender pre-checks its
+own values and the receiver re-checks the same request against its own; no
+capability exchange is involved. See [docs/remote.md](docs/remote.md) §2.
+Direct plugin↔plugin mode stays symmetric: both sides configure the other's
+public key, the plugin's own `/identity` remains available, and both directions
+verify signatures. A guild-server peer needs no server public key: the plugin
+connects outbound to the server's HTTP/SSE endpoint and the server never calls
+back. Wire identity payloads (`/identity`, the SSE `ready` frame, and the
+publish `client` block) carry a free-text `description`
+(`control.description`, defaulting to `nodeName`); there is no `capabilities`
+object. The plugin never sends a `guild` block: a direct target falls back to
+the authenticated `X-Guild-Node` for the report/blob namespace, while a guild
+server adds its own `guild` when it forwards the request. The host-capability
+detection in `lib/compat.js` is local adapter selection, unrelated to the
+remote wire.
+Direct peers use `GET /workspaces`, `POST /quests` and `POST /quests/status`.
+A guild-server target uses the newer contract: `POST /availableNodes`,
+`POST /quests/publish`, and jsonbom `POST /quests` queries; it never receives
+`/workspaces`, `/quests/status` or `/health` from this plugin.
+`guild_publish_quest` also accepts an optional ACL `group` and `access` bits.
+The server resolves an omitted group to the publisher's primary group and
+returns the effective values; `access` defaults to 750 (owner `rwx`, effective
+group `r-x`, other `---`). This ACL is separate from the sandbox `permission`.
 
 `listen.host` may be omitted (the plugin picks the first non-loopback IPv4,
 preferring a private range) and `listen.port` defaults to the DSH web port 3080.
@@ -120,36 +151,51 @@ the hub replies with a return quest and the pair is verified. The desktop host's
 is loopback-only, so a desktop receiver must set `control.listen`; a `dsh web`
 receiver needs no `listen`.
 `guild_list_workspaces` then lists local and remote workspaces side by side
-(remote rows carry `peer`/`ref`), and `guild_publish_quest` accepts
+(remote rows carry `peer`/`ref` and only the workspace **name** — a peer never
+sees this machine's filesystem paths, and only the workspaces its
+declared scopes expose), and `guild_publish_quest` accepts
 `workspace: "winbox/<workspaceId>"`. The receiver never inherits the
-initiator's permission: an explicit `permission` is validated against the
-receiver's catalog and ceiling, and an omitted one uses the **receiver's**
-default. Reports arrive on the initiator's outbound SSE link; a disconnected
+publisher's permission: the contractor session always starts at the
+**receiver's** default, and an explicit `permission` is only a statement of what
+the work needs — the person there escalates when it is actually required. The
+receiver's `control.allowedWorkspaces` is only the **exposure** list; which
+trusted node may publish into which workspace is written in that machine's
+`guild-receive` skill (override it under `<project>/.dsh/skills/` or
+`~/.dsh/skills/`), so the correspondence is judged there, not enforced as a
+transport rejection. Reports arrive on the publisher's outbound SSE link; a disconnected
 peer leaves the quest `in_progress` and is reconciled on reconnect — never
 failed automatically. `guild_report` gains `outcome` (`completed`/`declined`)
 and `artifacts`: a receiver declines with the same tool, and artifacts travel
-as remote absolute paths plus existence/size, never as files.
+as remote absolute paths plus existence/size by default; pass those paths in `files` to
+transfer the bytes themselves, subject to both nodes' file limits.
 
-Acceptance rules live in the receiver's `guild-receive` skill. There is no
-receiver-only tool set and no `guild_pair`; pairing is configuration. See
-[docs/remote.md](docs/remote.md) for the protocol, auth/permission contracts,
-security, network conditions, lifecycle, and the two-instance end-to-end record.
+Acceptance rules live in the `guild-receive` skill, which ships inside the
+package: at load time the plugin registers `guild-workflow` (how the tools fit
+together), `guild-remote` (pairing and troubleshooting), and `guild-receive`
+(acceptance policy) on the host skill registry, reading their bodies from the
+packaged `skills/` directory. Installing the plugin installs the guidance and
+disabling it removes the guidance again — nothing is copied into a skills
+directory. There is no receiver-only tool set and no `guild_pair`; pairing is
+configuration. See [docs/remote.md](docs/remote.md) for the protocol,
+auth/permission contracts, security, network conditions, lifecycle, and the
+two-instance end-to-end record.
 
 
 ## Requirements
 
-- Requires **DSH ≥ 0.1.5-rc.1**; this package **0.1.0** adds remote peers on top of per-quest model selection, follow-up rounds, byte-budgeted quest titles, and the `mode` reporting rule (`review` / `unattended`)
-- No npm dependencies; requires the DSH `permission-presets` plugin (`ctx.permissionPresets`)
+- Requires **DSH ≥ 0.1.5-rc.1**; this package **0.0.3** adds remote peers and file transfer on top of local per-quest model selection, follow-up rounds, and byte-budgeted quest titles
+- No runtime npm dependencies today; dependency adoption follows DSH's policy — prefer a maintained package over hand-rolled infrastructure when it genuinely removes owned code and tests (see [docs/architecture.md](docs/architecture.md#依赖政策))
+- Requires the DSH `permission-presets` plugin (`ctx.permissionPresets`)
 - Reports travel through the DSH background-job plugins (`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`);
   without them the plugin falls back to message delivery
 - No new commands or UI to learn; the assistant uses the plugin on your behalf
+- Bundled skills need the host `skills` registry. Without it the plugin logs one
+  warning and behaves exactly as before; tool descriptions still carry each
+  tool's own contract.
 - A remote receiver needs `ctx.webServer` **or** `control.listen`: `dsh web` reuses its web server, while the desktop app opens its own fixed LAN listener; a composition with neither cannot receive quests
-- A remote initiator needs `sessionController`; the shipped headless profile does
+- A remote publisher needs `sessionController`; the shipped headless profile does
   not mount it (discovery still works there)
 - Every registered workspace can host a quest by default
-- Quests are `mode: "review"` (human-in-the-loop) by default: the contractor
-  shows the result and waits for your confirmation before reporting;
-  `mode: "unattended"` reports as soon as the work is done
 
 Two sides of one relationship: the **client** session posts the quest; the
 **contractor** sub-session executes it.
@@ -209,6 +255,9 @@ Since 0.0.2 a quest can name the model the contractor must use:
   `sessionController.selectModel`, whose deployment-default side effect is
   stated in the returned `notes`; a host with neither capability refuses a
   publish that names a model.
+- Model selection is **local-only**. A remote publish rejects
+  `provider`/`model`/`reasoning_effort` and always uses the target node's
+  deployment default; the remote wire carries no `selection`.
 
 `guild_append` is how you ask for more:
 
@@ -294,10 +343,7 @@ Read these before relying on the plugin in production.
   in progress an append only steers. After a report, an append reopens the
   quest for round N+1 with a fresh report job, so the contractor can report
   once more; a repeated report for the same round is refused. A cancelled or
-  failed quest cannot be appended — publish a new quest instead. The default
-  `mode: "review"` makes the contractor show the result in its own session and
-  wait for the user's confirmation before reporting; `unattended` is the only
-  mode that reports as soon as the work is done.
+  failed quest cannot be appended — publish a new quest instead.
 - **Contractors start read-only.** You must grant write access in the
   contractor session, or set `defaultPermissionPreset` to a writable preset.
   The plugin never bypasses the sandbox or approval policy.
@@ -351,6 +397,8 @@ the measured [COMPATIBILITY.md](COMPATIBILITY.md) matrix.
 
 ## Installation
 
+Branch convention: `master` carries the latest stable release; `<version>.x` branches (currently `0.0.x`) carry the latest development version. Deploy stable from `master` or the npm release; develop and test against the version branch.
+
 Install the public beta from npm, or link the `0.0.x` directory for development:
 
 ```bash
@@ -362,10 +410,10 @@ dsh plugin --profile <name> add /path/to/dsh-session-guild/0.0.x
 Enable it for the profile. The workspace registry and session services are
 provided by the Harness; no separate configuration is required.
 
-`0.0.2` is the first public beta and `0.0.1` was never published. Existing
+`0.0.2` is the first public beta and `0.0.1` was never published; `0.0.3` is the current beta and adds remote peers. Existing
 installations keep working without the new arguments; a client that passes
-`provider`/`model`, relies on follow-up rounds, uses the `review` reporting
-mode, or expects the byte-budgeted quest title needs `0.0.2` or newer. See the
+`provider`/`model` for a local quest, relies on follow-up rounds, or expects the byte-budgeted quest title needs
+`0.0.2` or newer, and remote peers need `0.0.3`. See the
 [compatibility notes](COMPATIBILITY.md) for the exact version boundary.
 
 ## Development
@@ -382,7 +430,6 @@ The code is split so each tool can be reviewed on its own:
 - `lib/register.js` — tool set, registration lifecycle, adapter mount, event subscriptions
 - `lib/tools/` — one file per tool
 - `lib/compat.js` — host-generation adapters
-- `lib/quest-mode.js` — `review` / `unattended` reporting mode and the texts injected into publish, append, and resume
 
 ## Releasing
 
@@ -391,7 +438,7 @@ Pushing a `v*` tag publishes the package through GitHub Actions
 
 1. Bump `version` in `package.json` and commit it.
 2. Create and push the matching tag:
-   `git tag -a v0.1.0 -m "dsh-session-guild 0.1.0" && git push origin v0.1.0`.
+   `git tag -a v0.0.3 -m "dsh-session-guild 0.0.3" && git push origin v0.0.3`.
 3. CI checks the tag against `package.json`, runs the tests, then publishes.
 
 The npm dist-tag defaults to `beta`, so a tagged beta cannot replace `latest`.
@@ -415,4 +462,3 @@ default package entry.
 - [docs/compatibility.md](docs/compatibility.md) — adapter matrix and degraded behavior
 - [docs/remote.md](docs/remote.md) — remote quests: config, protocol, security, network conditions, and the two-instance E2E record
 - [docs/limitations.md](docs/limitations.md) — detailed limitations
-

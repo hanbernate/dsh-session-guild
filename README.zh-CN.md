@@ -6,9 +6,10 @@
 把结果给你看，你确认后再把摘要带回原会话——原会话只留目标和结果。委托全程有一条可追踪
 的记录。
 
-> **状态：公测版（0.1.0）。** 0.1.0 代码在本仓库；可以从本地路径安装，或按
-> `beta` 标签发布（在发布 0.1.0 之前，npm 上的 `beta` 仍是 0.0.2）。beta 之间
-> 工具契约仍可能变化。0.1.0 新增**跨机委托**：
+> **状态：公测版（0.0.3）。** `master` 分支对应最新稳定版本，`<version>.x` 版本分支
+> （当前 `0.0.x`）对应最新开发版本；0.0.3 在 `0.0.x` 上开发，可以从本地路径安装，或按
+> `beta` 标签发布（在发布 0.0.3 之前，npm 上的 `beta` 仍是 0.0.2）。beta 之间
+> 工具契约仍可能变化。0.0.3 新增**跨机委托**：
 > 可以把委托发布到另一台机器上的 DSH，远端仍是普通会话、可从侧栏打开，报告与产物路径
 > 通过常驻事件流收回。详见 [docs/remote.md](docs/remote.md)。
 
@@ -25,13 +26,16 @@
 | 主会话上下文 | 很大 | 相对较小 |
 
 像冒险者公会一样：你贴出委托，插件新开一个普通会话；执行计划由受托会话自己决定，
-需要写权限时你放权；完成后它先把结果给你看，**你确认后**才把摘要回报给发起委托的会话。
+需要写权限时你放权；完成后按委托正文里的回报要求把摘要回报给发起委托的会话（正文要求
+先确认时，它会先把结果给你看）。
 
-无人值守、不需要人介入的任务请直接用标准 subagent。委托（受托子会话）默认是**人在环**
-（`review`）：插件会在委托末尾写明「先给用户确认再回报」；只有你明确要求无人值守、
-而任务又必须发生在另一个工作区（subagent 去不了）时，才用 `mode: unattended` 发布。
-委托方的模型不需要自己在 `quest` 里写回报指令；`quest` 正文里的旧写法与插件注入的这条
-冲突时，以注入的 `mode` 行为准。
+回报纪律属于委托正文：需要「先给用户确认再回报」这类要求时，直接写进 `quest`。
+插件不再追加或解析回报模式，投递的需求就是调用方写下的原文。
+
+这三者不互斥：**workflow 编排的是步骤**，每一步的执行者可以是一次工具调用、一个 subagent，
+或者一封委托。一封委托的受托方内部也可以跑自己的 workflow。唯一的组合约束是异步——
+委托的结果稍后回来（`guild_collect` 刻意不阻塞），所以 workflow 可以发起一步委托，
+但不要在同一次编排里死等，结果留到后续轮次回收。
 
 ## 两个场景
 
@@ -45,7 +49,7 @@
 任务就在当前工作区，但会话已经很长，或者你不想在这里跟进方案和执行细节。委托会在同一个
 工作区里并列开一个子会话：方案、读过的文件、改动都留在那边，这边只留目标和摘要。
 
-## 跨机委托（0.1.0）
+## 跨机委托（0.0.3）
 
 目标机器和当前机器都装本插件后，两台 DSH 可以**相互**发布委托。远端新建的仍是普通会话：
 它出现在那台机器的侧栏里，人可以打开、插话、改权限；插件只负责把需求送过去、把报告收回来。
@@ -94,8 +98,23 @@
 身份模型是 **1 个私钥 + n 个公钥**：私钥只在本机（`node-key.pem`，0600），
 `peers[].publicKey` / `control.peers[].publicKey` 是各对端的公钥。出站用私钥签名，
 入站用公钥验签；没有共享 token，也没有 secret 需要传给对方。签名用 `node:crypto` 的
-Ed25519，不引入新依赖。静态 token 仍可用 `auth: static` 回退（见
-[docs/remote.md](docs/remote.md) 2.1）。
+Ed25519，不手写算法（Node 内置能力，无需额外依赖）。每个签名请求只带
+`X-Guild-Node` 与一个 `X-Guild-Auth` token。文件限额（`control.maxFileBytes`、
+`maxFilesPerSet`、`maxFileSetBytes`）是本机策略：发送端用本机配置预检，接收端按
+本机配置再校验，不做能力交换。详见 [docs/remote.md](docs/remote.md) §2。
+直连插件↔插件保持对称：两边都配置对方公钥，插件自己的 `/identity` 保留，双向验签。
+guild-server 模式不需要 server 公钥：插件主动连 server 的 HTTP/SSE，server 不反向
+调用插件。wire 上的节点信息（`/identity`、SSE `ready`、publish 的 `client` 块）带
+自由文本 `description`（`control.description`，省略时等于 `nodeName`），没有
+`capabilities` 对象。插件不发 `guild`：直连目标回退到认证的 `X-Guild-Node` 作为
+报告/blob 命名空间；经 guild server 时由 server 转发时自己补 `guild`。
+`lib/compat.js` 里的宿主能力探测只服务于本地适配器选择，与远端协议无关。
+直连对端用 `GET /workspaces`、`POST /quests`、`POST /quests/status`；guild server 目标
+用新契约：`POST /availableNodes`、`POST /quests/publish` 和 jsonbom `POST /quests`
+查询，插件不会向它请求 `/workspaces`、`/quests/status` 或 `/health`。
+`guild_publish_quest` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
+解析为发布者主 group 并返回有效值，`access` 默认 750（owner `rwx` / 有效 group `r-x` /
+other `---`）。这套 ACL 与 sandbox `permission` 是两套概念。
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
 `control.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。
@@ -103,33 +122,43 @@ Ed25519，不引入新依赖。静态 token 仍可用 `auth: static` 回退（�
 `port` 省略时用 DSH 默认 3080。`peers[].url` 写对方的地址；两边 profile 都写好对方公钥后，桌面端先发一条委托到 Hub
 验证联通，Hub 再发一条回程委托，配对完成。
 
-之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`），
+之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`，
+且只有名称——对端看不到本机路径，也只能看到本机暴露的工作区），
 `guild_publish_quest` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承发起端
-权限：显式 `permission` 由远端目录与上限核定，省略时用**远端**默认权限。报告通过
+权限：受托会话一律用**远端**默认权限启动，显式 `permission` 只是需求声明，真正需要更高
+权限时由那个会话里的人放行。`control.allowedWorkspaces` 只是**暴露**范围；“哪个信任节点
+能往哪个工作区发委托”写在那台机器的 `guild-receive` skill 里（在
+`<项目>/.dsh/skills/` 或 `~/.dsh/skills/` 覆盖它），由接收侧判断，传输层不据此拒绝。
+报告通过
 发起端主动打开的 SSE 长连接推回；断线时任务保持 `in_progress`，恢复后自动对账，**不自动
 判失败**。`guild_report` 新增 `outcome`（`completed`/`declined`）与 `artifacts`：接收方
-用同一个工具拒收，产物只回传远端绝对路径与存在性/大小，文件不跨机传输。
+用同一个工具拒收，产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
+的 `files` 时，文件会跨机传输（发送端按本机 `control.maxFileBytes` 等限额预检，
+接收端再按本机配置校验）。
 
-接收规则以远端 `guild-receive` skill 表达；没有接收侧专用工具，也没有 `guild_pair`。配置、
-协议、安全、网络条件、生命周期与双实例端到端记录见
-[docs/remote.md](docs/remote.md)。
+接收规则以 `guild-receive` skill 表达，它**随插件安装**：插件加载时向宿主的 skill 注册表注册
+`guild-workflow`（工具之间如何配合）、`guild-remote`（配对与排错）、`guild-receive`（接收
+策略）三个 skill，正文来自包内 `skills/`，不需要手工拷贝，禁用插件时一起消失。没有接收侧
+专用工具，也没有 `guild_pair`：配对是配置。协议、安全、网络条件、生命周期与双实例端到端
+记录见 [docs/remote.md](docs/remote.md)。
 
 
 ## 要求与说明
 
-- 要求 **DSH ≥ 0.1.5-rc.1**；本包 **0.1.0** 在发布时选模型、追加轮次、按字节预算的委托标题、`mode` 回报模式（`review` / `unattended`）之外，新增跨机委托
-- 无额外 npm 依赖；需要 DSH 的 `permission-presets` 插件（`ctx.permissionPresets`）
+- 要求 **DSH ≥ 0.1.5-rc.1**；本包 **0.0.3** 在本地按委托选模型、追加轮次、按字节预算的委托标题之外，新增跨机委托与文件传输（本机附件 staging、跨机 blob 传输、报告文件回传）
+- 当前没有运行时 npm 依赖；依赖引入遵循与 DSH 官方一致的政策（维护良好的包能真正删掉自有代码与测试时优先引入，见 [docs/architecture.md](docs/architecture.md#依赖政策)）
+- 需要 DSH 的 `permission-presets` 插件（`ctx.permissionPresets`）
 - 跨机接收端需要 `ctx.webServer` **或** `control.listen`：`dsh web` 复用 web server；桌面版用插件自己的固定 LAN 监听器；两者都没有的 headless/纯 `file://` 不能作为接收端
-- 跨机发起端需要 `sessionController`；headless profile 默认不挂载它，不能作为发起端（发现工具仍可用）
+- 跨机发布端需要 `sessionController`；headless profile 默认不挂载它，不能作为发布端（发现工具仍可用）
 - 回报默认经 DSH 的后台任务插件（`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`）送达；
   缺少它们时自动退回消息投递
+- 随包 skill 依赖宿主的 `skills` 注册表；缺失时只打印一条警告，其余行为不变，各工具契约
+  仍写在工具说明里
 - 不需要学习新命令或新界面，助手会在你需要时使用插件
 - 默认情况下，所有已注册工作区都可以作为委托目标
-- 委托默认 `mode: review`（人在环）：受托会话完成或到达需要拍板的点时，先把结果发给
-  那个会话里的用户，确认后才回报；`mode: unattended` 则完成即回报
 
 关系双方：**委托人**（client）在自己的会话里发起委托；**被委托人**（contractor）
-在自己的子会话里执行。
+在自己的子会话里执行——可以是人、agent，或两者协作；委托人只关心目标、验收与回报。
 
 ## 安装后的工作方式
 
@@ -183,6 +212,8 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - 模型不可用时，发布在投递前失败，错误里带 session id：不会出现"跑错模型"的委托。
 - 宿主没有 Agent 级选择时才会退回 `sessionController.selectModel`，此时结果里的
   `notes` 会明说部署默认模型被一并改写；两种能力都没有时带模型的发布直接失败。
+- 模型选择仅限**本地委托**；远端 publish 会拒绝 `provider` / `model` /
+  `reasoning_effort`，固定使用目标节点的部署默认模型，wire 上不带 `selection`。
 
 补问/复评用 `guild_append`：
 
@@ -217,7 +248,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 | `requireApproval` | `false` | 新建受托会话前是否弹确认卡 |
 | `approveAppend` | `false` | 每条追加指令是否也要确认 |
 | `peers` | `[]` | 远端 DSH 节点列表；`workspace` 用 `peerId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
-| `control` | `{enabled:false}` | 接收端控制路由；配 token 后启用；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
+| `control` | `{enabled:false}` | 接收端控制路由；配 Ed25519 身份与信任公钥后启用；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
 
 委托文本和回报摘要没有插件层的长度上限，需要多长由模型自行决定；宿主自身的
 工具输出策略仍会限制单次工具结果展示给模型的大小。
@@ -242,16 +273,15 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - **一轮只能回报一次；追加可以开下一轮。** `guild_append` 在 in_progress 时只
   steering，在 completed 时开 N+1 轮并登记新的回报任务，所以可以再报一次；同一轮
   重复回报会被拒绝。cancelled/failed 的委托不能追加，需要新开一条委托。
-  默认的 `mode: review`（人在环）要求受托会话先把结果发在自己的会话里、等用户确认
-  再回报；只有 `unattended` 才完成即回报。
-- **跨机委托不传输文件。** 报告只带远端路径与 `exists/bytes`；视频、构建产物由人类在远端
-  自行取用。跨机报告回收依赖发起端的常驻事件流/对账；远端离线时委托保持 `in_progress`，
-  不会自动判失败。
+- **跨机文件默认只回路径，显式 `files` 才传输。** 报告默认只带远端路径与 `exists/bytes`；
+  把路径也写进 `guild_report` 的 `files` 时，文件经 blob 路由跨机传输（受两端限额与
+  `blobTtlMs` 约束）。跨机报告回收依赖发起端的常驻事件流/对账；远端离线时委托保持
+  `in_progress`，不会自动判失败。
 - **对等直连需要网络可达。** 发起端只做出站连接，因此发起端在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
   `ctx.webServer` 或 `control.listen`；发起端需要 `sessionController`。
-- **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `Ed25519Auth`（推荐，私钥不出本机、
-  对端只存公钥）与 `StaticTokenAuth`（回退）；鉴权/权限契约已独立在
+- **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `Ed25519Auth`（私钥不出本机、
+  对端只存公钥）；鉴权/权限契约已独立在
   `lib/remote/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
 - **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <peer>` 按
   config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见
@@ -297,6 +327,8 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 
 ## 安装
 
+分支约定：`master` 对应最新稳定版本，`<version>.x` 版本分支（当前 `0.0.x`）对应最新开发版本。稳定部署用 `master` 或 npm 上的发布版；开发和联调用版本分支。
+
 从 npm 安装公测版，或把 `0.0.x` 目录 link 进 profile 做开发：
 
 ```bash
@@ -307,9 +339,9 @@ dsh plugin --profile <name> add /path/to/dsh-session-guild/0.0.x
 
 在 profile 里启用即可；工作区注册表和会话服务由 Harness 提供，不需要额外配置。
 
-`0.0.2` 是首个公测版，`0.0.1` 从未发布。旧安装在不传新参数时仍然可用；需要
-`provider`/`model`、追加轮次、`review` 回报模式或按字节预算的委托标题的调用方要求
-`0.0.2` 或更新版本。
+`0.0.2` 是首个公测版，`0.0.1` 从未发布；`0.0.3` 是当前公测版，新增跨机委托。旧安装在不传新参数时仍然可用；需要
+本地 `provider`/`model`、追加轮次或按字节预算的委托标题的调用方要求
+`0.0.2` 或更新版本，跨机委托要求 `0.0.3`。
 
 ## 开发
 
@@ -325,8 +357,7 @@ npm run check
 - `lib/register.js` — 工具集合、注册生命周期、适配器挂载、事件订阅
 - `lib/tools/` — 每个工具一个文件
 - `lib/compat.js` — 宿主代际适配器
-- `lib/quest-mode.js` — `review` / `unattended` 回报模式，以及投递/追加/唤醒三处注入文案
-- `lib/models.js` — 发布时的模型选择与预检
+- `lib/models.js` — 本地发布时的模型选择与预检（远端委托不使用）
 
 ## 发布
 
@@ -334,7 +365,7 @@ npm run check
 
 1. 改 `package.json` 的 `version` 并提交。
 2. 创建并推送同名标签：
-   `git tag -a v0.1.0 -m "dsh-session-guild 0.1.0" && git push origin v0.1.0`。
+   `git tag -a v0.0.3 -m "dsh-session-guild 0.0.3" && git push origin v0.0.3`。
 3. CI 校验标签与 `package.json` 一致、跑测试，然后发布。
 
 npm dist-tag 默认 `beta`，所以打标签不会顶掉 `latest`；正式版发布前把仓库变量
@@ -351,4 +382,3 @@ provenance，发布版本会链接回本仓库和提交。
 - [docs/compatibility.md](docs/compatibility.md) — 适配器矩阵与降级行为
 - [docs/limitations.md](docs/limitations.md) — 详细限制
 - [docs/remote.md](docs/remote.md) — 跨机委托：配置、协议、安全、网络条件、链路自检与真实 E2E
-

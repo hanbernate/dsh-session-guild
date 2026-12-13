@@ -1,0 +1,130 @@
+---
+name: guild-remote
+description: Configure and diagnose a remote guild link between two DSH nodes — identity keys, the control route, peers, listen, the first verified quest, and 401/403/timeout/offline troubleshooting. Load before the first remote quest or when a peer is unreachable.
+whenToUse: 首次配对、配置 peers/control、交换公钥、验证链路，或排查 401/403/超时/离线。
+---
+
+# 远端配对：配置、验证与排错
+
+`dsh-session-guild` 的远端能力让一台 DSH 把委托投递到**另一台 DSH** 上新建的普通会话。
+没有公会服务器、没有中继、没有共享数据库：两个节点直连，各自配置信任对方；两端的会话、
+工作区、权限、沙箱都由各自的本机策略决定。工具之间的流转见 `guild-workflow` skill。
+
+远端只是“谁能执行”的一种可达面：委托本身不因为跨机而改变形状。受托方仍是那台机器上的
+会话所代表的智能——人可以自己做，可以指挥 agent，也可以两者协作；发起端只关心目标、验收
+和回报。配对配置回答的只是“两边的委托能不能互相送达”。
+
+## 心智模型
+
+- **一对多信任**：每个节点一个私钥，所有信任它的对端保存同一个**公钥**。私钥不出本机。
+- **出站** `peers[]`：本机要调对端，需要它的 `url` + 公钥。
+- **入站** `control`：本机要被对端调，需要自己的 `nodeId`/`nodeName`、私钥、信任的对端公钥，
+  以及监听方式。
+- **双向**要两边都配齐：既在 `peers[]` 信任对方，也用 `control.peers[]` 让对方能投进来。
+- 配对完成的判据不是一次握手，而是**两边各收到过对方的一封委托**。
+
+## 首次配对清单
+
+两端都需安装并启用 `dsh-session-guild`（远端链路在 DSH 0.2.2-rc.5 上验证通过）。
+
+**接收端**（被投递的一方）：
+
+```yaml
+- id: session-guild
+  config:
+    control:
+      enabled: true
+      auth: ed25519
+      nodeId: winbox                # 对端 peers[].id 必须等于这个值
+      nodeName: 渲染机
+      privateKeyFile: ~/.dsh/session-guild/node-key.pem   # 省略即用默认路径
+      listen: true                  # 桌面版必须显式开：它自带 web server 只监听 loopback
+      allowedPermissions: [read-only, workspace-write]
+      # allowedWorkspaces: [remote-e2e]   # 可选白名单；不写表示不限制
+      peers:
+        - id: hub
+          name: 开发机
+          publicKey: <Hub 的公钥>
+```
+
+`listen: true` 自动选一个非 loopback IPv4、端口默认 3080；也可以
+`listen: { host: 192.168.1.20, port: 3099 }`。省略 `listen` 时复用 `ctx.webServer`——
+`dsh web` 可以，桌面版不行；headless / 纯 `file://` 宿主两者都没有，**不能当接收端**。
+
+**发起端**：
+
+```yaml
+- id: session-guild
+  config:
+    peers:
+      - id: winbox                  # = 对端 control.nodeId
+        name: 渲染机
+        url: http://192.168.1.30:3080
+        publicKey: <渲染机的公钥>
+    # 想双向通，同样加 control 段
+```
+
+**公钥怎么拿**：
+
+1. `$DSH_HOME/session-guild/node-key.pub` 是本机公钥（一行 base64url），首次启动时生成；
+   日志也会打印 `session-guild: Ed25519 identity <fingerprint> ...`。
+2. 或公开端点 `GET <url>/guild-remote/v1/identity`，返回 `publicKey` + `fingerprint`，无需鉴权。
+
+公钥不是秘密，直接贴进对端 profile；**没有 token 需要传给对方**。没有 Ed25519 支持的旧宿主
+不能接入本协议：鉴权只有 Ed25519 签名，旧版静态 token 已移除。
+
+## 验证链路
+
+1. **本机起到**：`curl -s http://127.0.0.1:3080/guild-remote/v1/identity` 返回
+   `{"ok":true,...,"node":{...}}`。
+   签名 `GET /health` 只属于**插件直连对端/`guild-doctor`**；guild server 没有这个
+   协议端点（进程探活走 Spring Actuator），插件连 server 时也不要调用它。文件限额与
+   节点能力不从它读取（限额只读各自本机 `control` 配置）；节点离线只看 SSE 链路断开。
+2. **信任生效**：`guild_list_workspaces` 能列出 `peerId/workspaceId`；列不出来说明连不上或签名被拒。
+3. **发第一封**：`guild_publish_quest`，`workspace: "winbox/<workspaceId>"`，
+   权限 `workspace-write`，委托写一个一分钟能完成的小任务（例如在工作区根目录写 19 字节的
+   `guild-e2e.txt`）。注意：工作区要在**对方给本节点声明的接收范围**内，否则第一封就会被
+   按 `guild-receive` 拒收（`declined`），而不是收到回报。另外远端按它的默认权限启动，
+   需要写文件时先确认那边默认权限够，或在 `quest` 里请那边的人放行。
+4. **收回报**：`guild_collect`，确认 `completed`、summary 与 artifacts。
+5. **反向**：在对端向本机投一封。两边都收到过对方的委托，配对完成。
+
+## 远端专有约束
+
+- `workspace` 用 `peerId/workspaceId`。
+- 对端只暴露工作区**名称**，不暴露路径；暴露哪些是对方的配置项。所以“列表里有”不等于
+  “本节点能发”——对方按它 `guild-receive` skill 里的「节点 × 工作区」对应关系判断，
+  不对应就会 `declined`。没暴露的工作区在工具层解析不到 ref，不要凭空猜 id。
+- **权限由接收端决定，不由发起端指定**：受托会话一律用接收端的 `defaultPermissionPreset`
+  启动（插件默认 `read-only`），**永不继承**发起端会话的权限；投递里的 `permission` 只是
+  需求声明，需要更高权限时由那个会话里的人放行。
+- `control.allowedWorkspaces` / `control.allowedPermissions` 是接收端的**声明**，会写进投递
+  文案，由接收侧判断是否接；不在传输层拒绝，也不会返回 403。
+- 远端没有人能临时放权，任务实际按接收端默认权限执行。需要写文件等更高权限时，要么改
+  接收端的 `defaultPermissionPreset`，要么在 `quest` 里请那边的人在该会话中放行。
+- 报告经发起端持有的 SSE 链路推回；对端离线时 quest 保持 `in_progress` 并附说明，
+  恢复后按需对账，**不会自动判失败**。
+- 产物默认只回传接收端绝对路径与存在性/大小；把路径也写进 `guild_report` 的 `files`
+  时才跨机传文件。文件限额只读本机 `control.maxFile*`：发送端预检、接收端按自己的配置
+  再校验。
+
+## 排错
+
+| 现象 | 多半是 | 处理 |
+|---|---|---|
+| 401 未知节点 / 找不到公钥 | 对端 `peers[].id` ≠ 本机 `control.nodeId`，或公钥没配 | 对齐 id；重新贴公钥 |
+| 401 fingerprint 不匹配 | 对端换了 keypair，旧公钥没更新 | 用新 `.pub` 更新所有对端 |
+| 401 timestamp | 时钟偏差 > 5 分钟 | 两端开 NTP 对时 |
+| 401 nonce | 同一请求被重放（手工 curl 重发） | 让插件生成新请求，别手抄 |
+| 委托被 `declined`，理由是范围/权限 | 接收端声明了接收范围或权限上限，这次请求超出 | 和对方确认范围，或改接收端声明；这不是 403 |
+| 404 quest / session | 接收端台账过期（默认 7 天），或 questId 不属于该对端 | 重新发布 |
+| `ECONNREFUSED` / 超时 | 接收端没开监听（桌面版常见）、端口不对、防火墙、NAT | 设 `control.listen`，核对 url 与端口；跨 NAT 需隧道或中继（未实现） |
+| `guild_list_workspaces` 看不到 peer | 连接或鉴权失败，或 `peers[]` 条目被配置校验丢弃 | 看启动日志中 `session-guild:` 开头的警告 |
+| 远端会话加载不到 `guild-receive` | 对端插件是旧版，未随包带 skill | 升级对端插件；投递文案已带最小规则兜底 |
+
+## 限制
+
+- 文件不跨机；无端到端加密（签名只保证身份与完整性，正文靠 TLS/VPN）。
+- 一次发布一个目标：没有广播、竞价、撮合或评价。
+- 发起端需要 `sessionController`；接收端需要 `ctx.webServer` 或 `control.listen`。
+- 节点密钥是 1 私钥 + n 公钥，不是 per-pair；私钥泄露就换 keypair 并更新所有对端。

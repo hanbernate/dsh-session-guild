@@ -8,21 +8,27 @@
  * - `createRuntime` wires the shared helpers once per plugin instance.
  * - `lib/register.js` owns the tool set and its registration lifecycle.
  * - `lib/tools/*.js` holds one tool per file.
+ * - `lib/skills.js` owns the bundled skills (`guild-workflow`, `guild-remote`,
+ *   `guild-receive`): they ship inside this package and are registered on
+ *   `ctx.skills` at apply time, so installing the plugin installs the guidance
+ *   and disabling it removes the guidance again.
  * - `lib/models.js` owns per-quest model selection (Agent-level first, the
  *   deployment-default-rewriting `selectModel` only as a reported fallback).
- * - `lib/remote/*` owns cross-machine quests: the initiator's peer registry,
+ * - `lib/remote/*` owns cross-machine quests: the publisher's peer registry,
  *   HTTP/SSE transport and push inbox, and the receiver's authenticated control
  *   route. Auth and permission decisions are separate contracts in
  *   `lib/remote/contracts.js`.
  * - `lib/register.js` owns the tool set and the mount/event subscriptions.
  *
  * State model (see docs/architecture.md):
- * - The plugin persists no quest state, with one exception: a receiver keeps a
+ * - The plugin persists no quest state, with two exceptions: a receiver keeps a
  *   tiny `questId -> sessionId` idempotency ledger so a retried remote publish
- *   cannot create a second Session. The Session's derived messages remain the
+ *   cannot create a second Session, and a bounded, content-addressed blob cache
+ *   (`$DSH_HOME/session-guild/blobs`) carries file bytes between the two
+ *   requests a peer transfer needs. The Session's derived messages remain the
  *   source of truth: the `guild_publish_quest` / `guild_append` results
  *   carry structured `guild.quest` blocks (with `round`, `jobId`, `delivery`,
- *   `mode`, and `selection` when a model was named), `guild_report` carries a
+ *   and `selection` when a local quest named a model), `guild_report` carries a
  *   `guild.report` block with the round and summary, and only a legacy
  *   `prompt`-delivered report is also a `report:<questId>` (or `:r<n>`) user
  *   message. Rebuild folds these blocks in message order.
@@ -53,10 +59,12 @@ import { createModels } from './lib/models.js'
 import { createPermissions } from './lib/permissions.js'
 import { createRegistration, mountQuestTools } from './lib/register.js'
 import { createSessions } from './lib/sessions.js'
+import { mountGuildSkills } from './lib/skills.js'
 import { createQuestCache } from './lib/cache.js'
 import { createEventBus } from './lib/remote/bus.js'
 import { createPeerInbox } from './lib/remote/inbox.js'
 import { loadOrCreateIdentity } from './lib/remote/keys.js'
+import { defaultBlobDir, createBlobStore } from './lib/remote/blobs.js'
 import { RemoteQuestLedger, defaultLedgerFile } from './lib/remote/ledger.js'
 import { createPeers } from './lib/remote/peers.js'
 import { createAuthProvider } from './lib/remote/auth.js'
@@ -119,6 +127,9 @@ function createHost(ctx) {
     agents: () => ctx.get('agents'),
     jobs: () => ctx.get('jobs'),
     llm: () => ctx.get('llm'),
+    attachments: () => ctx.get('attachments'),
+    fileUploads: () => ctx.get('fileUploads'),
+    fs: () => ctx.get('fs'),
   }
 }
 
@@ -136,11 +147,11 @@ function createRuntime(ctx, settings) {
   const cache = createQuestCache()
   const bus = createEventBus()
   const control = settings.control
-  // Outbound identity: one private key for ed25519, or the local token for the
-  // static fallback. The key is loaded even when the receiver route is off,
-  // because this node may still call peers.
+  // Outbound identity: one Ed25519 private key. The key is loaded even when the
+  // receiver route is off, because this node may still call peers.
   let identity
-  if (control?.auth === 'ed25519') {
+  // No key is created on a profile that uses neither side of the remote link.
+  if (control?.enabled === true || (settings.peers?.length ?? 0) > 0) {
     try {
       const key = loadOrCreateIdentity({ file: control.privateKeyFile, logger: ctx.logger })
       identity = {
@@ -154,12 +165,29 @@ function createRuntime(ctx, settings) {
     } catch (error) {
       ctx.logger?.warn?.(`session-guild: Ed25519 identity is unavailable; remote quests are disabled: ${String(error)}`)
     }
-  } else if (control !== undefined) {
-    identity = { mode: 'static', nodeId: control.nodeId, token: control.token }
   }
-  const peers = createPeers({ settings, workspaces, identity })
+  const peers = createPeers({ settings, workspaces, identity, host })
+  // Receiver-side file storage. The publisher downloads report files to a
+  // temporary path and never needs a store of its own.
+  const blobs = control?.enabled === true
+    ? createBlobStore({
+        root: control.blobDir ?? defaultBlobDir(),
+        ttlMs: control.blobTtlMs,
+        maxFileBytes: control.maxFileBytes,
+        maxBytesPerPeer: control.maxBlobBytesPerPeer,
+        logger: ctx.logger,
+      })
+    : undefined
+  if (blobs !== undefined) {
+    void blobs.prune()
+    ctx.effect(() => {
+      const timer = setInterval(() => { void blobs.prune() }, 60 * 60 * 1000)
+      timer.unref?.()
+      return () => clearInterval(timer)
+    })
+  }
   // Receiver-side pieces exist only when the control route is enabled; the
-  // initiator side (`peers`) works without them.
+  // publisher side (`peers`) works without them.
   const ledger = control?.enabled === true
     ? new RemoteQuestLedger({
         file: control.ledgerFile ?? defaultLedgerFile(),
@@ -179,7 +207,6 @@ function createRuntime(ctx, settings) {
     ? createPermissionPolicy({
         catalog: () => permissions.presetCatalog(),
         defaultPermissionPreset: settings.defaultPermissionPreset,
-        control,
       })
     : undefined
   const questJobs = createQuestJobs({
@@ -194,7 +221,7 @@ function createRuntime(ctx, settings) {
       return peers.cancel(peer, { questId: record.id, sessionId: record.contractorSessionId })
     },
   })
-  const inbox = createPeerInbox({ ctx, settings, peers, cache, questJobs, identity })
+  const inbox = createPeerInbox({ ctx, settings, peers, cache, questJobs, identity, host })
   /** Observation only; it never changes quest state. */
   const observeContractor = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)
@@ -215,6 +242,7 @@ function createRuntime(ctx, settings) {
     questJobs,
     peers,
     inbox,
+    blobs,
     identity,
     ledger,
     auth,
@@ -234,6 +262,10 @@ export function apply(ctx, config = {}) {
   for (const message of settings.peersErrors ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
   for (const message of settings.controlErrors ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
   const runtime = createRuntime(ctx, settings)
+  // Bundled guidance follows the plugin's own lifecycle: registering the
+  // provider is enough, nothing is copied into a skills directory. A profile
+  // without the skill registry keeps working (the mount only warns).
+  mountGuildSkills(ctx)
   // `tools` is the plugin's only hard dependency; per-step visibility is a
   // property of the tools service alone (0.2.2-rc.1+), so it can be decided
   // before the optional Session services mount.
@@ -273,7 +305,7 @@ export function apply(ctx, config = {}) {
   // than selecting an adapter during apply) keeps a slow service from pinning
   // the plugin to the read-only fallback, and leaves < 0.1.2 with discovery.
   // Only the Session controller is required to mount the quest tools: a
-  // headless/remote-only initiator may compose no local workspace registry, and
+  // headless/remote-only publisher may compose no local workspace registry, and
   // remote publishing must still work. A local publish then fails inside its
   // own `workspaceRegistry is not mounted` message, which is the truthful
   // degradation.

@@ -5,8 +5,8 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 委托状态
 
-- 只有受托会话调用 `guild_report`，委托才会变为 `completed`。空闲、等用户确认
-  （`mode: review` 的正常状态）、等权限、turn 被暂停、turn 被中断、受托会话被归档，
+- 只有受托会话调用 `guild_report`，委托才会变为 `completed`。空闲、等用户确认、
+  等权限、turn 被暂停、turn 被中断、受托会话被归档，
   都不算完成。
 - 受托会话做完了但没有回报，委托会一直是 `in_progress`。
 - 投递失败会把 cache 记录置为 `failed`；重启后失败记录不会重建。受托会话执行过程
@@ -46,6 +46,8 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 - `guild_publish_quest` 的 `provider` / `model` / `reasoning_effort` 只作用于受托会话：
   优先 `agents.get(sessionId).model.select`，不改部署默认模型。
+- 模型参数只适用于**本地委托**；远端 publish 会拒绝它们，固定使用目标节点的部署默认
+  模型，wire 上不带 `selection`。
 - 宿主没有 Agent 级选择时才退回 `sessionController.selectModel`；该调用会把新模型
   同时保存为部署默认模型，`notes` 里会写明。部署若不允许改默认模型，请不要在只支持
   这条路径的宿主上使用模型参数。
@@ -98,8 +100,12 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 跨机委托
 
-- **文件不跨机传输。** 远端报告只回传 `artifacts` 的绝对路径、`exists/bytes`；视频、
-  构建产物等由人类在远端自行取用。插件不会打包、上传或同步文件。
+- **文件默认只回路径，显式 `files` 才传输。** 远端报告默认只回传 `artifacts` 的绝对
+  路径、`exists/bytes`；把路径也写进 `files` 时，文件会通过对端 blob 路由传输。限额只
+  来自各自本机的 `control.maxFileBytes` / `maxFilesPerSet` / `maxFileSetBytes` 与
+  `fileTimeoutMs`：发送端预检、接收端再校验，blob 在 `blobTtlMs` 后清理。对端不接受
+  文件时请求会明确报错，不会静默丢文件；本地客户端没有 `fileUploads` 时降级为只读路径
+  清单。
 - **一次发布一个目标。** `peers` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
   或竞价语义；这属于未来的公会服务。
 - **直连需要网络可达。** 发起端只做出站 HTTP/SSE，因此发起端在 NAT 后没问题；远端在
@@ -118,17 +124,17 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   完成取消。
 - **节点密钥是 1 私钥 + n 公钥，不是 per-pair。** 每个节点一个 Ed25519 私钥，所有信任
   它的对端保存同一个公钥；私钥泄露时生成新 keypair 并在所有对端更新。per-pair 密钥
-  未实现。`auth: static` 仍保留为 token 回退。
+  未实现。
 - **签名不加密正文。** Ed25519 只保证身份/完整性；委托正文、报告仍依赖 TLS/VPN。端到端
   payload 加密未实现。
 - **时钟偏差 > 5 分钟会拒绝签名。** 需要 NTP；错误会指出 timestamp。
-- **DSH 0.2.3 远程鉴权尚未接入。** 当前实现 `Ed25519Auth` 与 `StaticTokenAuth`；
-  `control.auth` 配其他值会明确报未实现并禁用路由。鉴权/权限契约已在
+- **DSH 0.2.3 远程鉴权尚未接入。** 当前实现 `Ed25519Auth`；`control.auth` 配其他值会
+  明确报未实现并禁用路由。鉴权/权限契约已在
   `lib/remote/contracts.js` 独立，接入官方实现不需要改工具或协议。
-- **SSE 使用签名/token 头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
+- **SSE 使用签名头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
   端发起；未来 Web 客户端需要服务端短期凭据或 WebSocket 载体。
-- **公会服务、价格、能力评价未实现。** 插件只预留 `capabilities/requirements/reward`
-  的扩展位置；中继、撮合、托管、评价属于服务侧，不在本包范围内。
+- **公会服务、价格、能力评价未实现。** 插件只预留 `requirements/reward` 的扩展位置；
+  中继、撮合、托管、评价属于服务侧，不在本包范围内。
 
 ## 宿主与部署
 
@@ -146,9 +152,10 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - 委托文本与回报摘要没有插件层长度上限，长度由模型自行决定；宿主自身的工具输出
   策略仍会限制单次工具结果展示给模型的大小。
 - 需求留在受托会话日志里；摘要在 job 投递下留在受托会话的 `guild_report` 工具结果
-  里（prompt 投递下留在委托人会话的日志里）；委托元数据、`round`、`jobId` 与
-  `selection` 来自 `guild_publish_quest` / `guild_append` 结果里的结构化
-  `guild.quest` 块（经派生消息读取）。插件没有私有持久化文件。
+  里（prompt 投递下留在委托人会话的日志里）；委托元数据、`round`、`jobId` 与本地
+  委托的 `selection` 来自 `guild_publish_quest` / `guild_append` 结果里的结构化
+  `guild.quest` 块（经派生消息读取）。磁盘上只有两个受控缓存：接收端的幂等账本与
+  文件 blob 存储（内容寻址、按 peer 隔离、带 TTL），都不承载委托状态。
 - 插件不追加自定义 Session 事件。未标记的事件类型会让会话在重启后拒绝加载。
 - 插件没有网络请求，只用 Node 内置模块。
 - 禁用插件不会删除受托会话或委托记录。受托会话是普通会话，会保留自己的状态；但

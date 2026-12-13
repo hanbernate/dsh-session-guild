@@ -3,17 +3,28 @@
 插件支持有可用 `sessionController` 的 DSH rc 线。适配器按**运行时能力探测**
 选择，从不读取版本字符串，因此只挂载了部分服务的 profile 也会得到真实降级。
 
+> 本页的 `capabilities` 是 `lib/compat.js` 对本机 DSH 宿主服务的探测结果（例如
+> `sessionController`、`permissionPresets`、`tools.when`），**不是远端 wire 字段**。
+> 远端协议只带 `description` 字符串，没有 `capabilities` 对象。
+
 ## 适配器
 
 | 适配器 | DSH 范围 | 关键能力 | 行为 |
 |---|---|---|---|
 | `latest` | 0.2.2-rc.1+（rc.5 已复核） | `sessionController.state`、`tools.when`、`workspace/session-archived`、`unarchiveSession` | 完整：按需可见、受托会话运行态、归档恢复、双归档事件级联 |
+| `v3` | 0.3.0-rc.1+ | `state`、双归档事件、`unarchiveSession`；**无 `tools.when`**（宿主已删除 `resolve`/`executable`） | 七个 Session 相关工具常驻，其余同 `latest` |
 | `v2` | 0.1.7-rc.1 – 0.2.1 | 无 `state`、无 `tools.when`；0.2.1 起有 `workingDirectory.get`；有 `unarchiveSession`；只有 `workspace/session-stop` | 七个 Session 相关工具常驻，`running` 恒为 false，完整生命周期，从 stop 级联 |
 | `v1` | 0.1.2-rc.1 – 0.1.5 | 无 `permissionPresets.catalog`、无 `workingDirectory.get`、无 `unarchiveSession`、无归档事件 | 权限目录由 `names`/`optionOf` 合成；cwd 用会话头；继续操作原地唤醒；不级联 |
 | `v0` | < 0.1.2 | 没有 `sessionController` | 只注册 `guild_list_workspaces` 并告警；不假装能委托 |
 
-`ADAPTERS` 的顺序是 latest → v2 → v1 → v0。第一个
+`ADAPTERS` 的顺序是 latest → v3 → v2 → v1 → v0。第一个
 `accepts(capabilities)` 返回 true 的适配器生效；只读回退永远匹配。
+
+> **0.3.0-rc.1 起**：Cordis 4.0.0-rc.12 只暴露 `ctx[Context.root]`，读取普通属性 `ctx.root`
+> 会抛 `cannot get property "root" without inject`。`lib/quest-jobs.js` 的根解析已改为符号优先 +
+> 旧属性回退，因此条目可正常激活（见 [`COMPATIBILITY.md`](../COMPATIBILITY.md#030rc1)）。
+> 该版本删除了 `tools.resolve/executable` 与 `{ when }`，`latest` 不再成立，由 `v3` 接管：
+> 工具常驻，`state`、归档恢复与双归档事件级联保留。
 
 ## 选择与挂载
 
@@ -45,9 +56,10 @@
   registry。本机目标仍需要它。
 - **`jobs`** 只是发起端的通知载体：远端发布时缺失会降级为 collect-only，不回滚已经
   被对端接收的委托。
-- **鉴权/权限**：控制路由使用 `control.auth`（当前 `static`）与
-  `RemoteCatalogPolicy`；与 DSH 浏览器 owner Cookie 无关。DSH 0.2.3 的远程鉴权实现
-  接入时新增一个 `AuthProvider` 即可，见 [docs/remote.md](remote.md)。
+- **鉴权/权限**：控制路由只接受 Ed25519 请求签名（`X-Guild-Node` + `X-Guild-Auth`），
+  由 `Ed25519Auth` 与 `RemoteCatalogPolicy` 处理，与 DSH 浏览器 owner Cookie 无关。
+  DSH 0.2.3 的远程鉴权实现接入时新增一个 `AuthProvider` 即可，见
+  [docs/remote.md](remote.md)。
 
 ## 能力首次出现版本
 
@@ -63,6 +75,8 @@
 | `sessionController.state()` | 0.2.2-rc.1 |
 | `tools.register(definition, { when })` | 0.2.2-rc.1 |
 | `workspace/session-archived` | 0.2.2-rc.1 |
+| `ctx.attachments.readFileStream()` / `ctx.fileUploads.uploadStream()` | 0.1.5-rc.1 |
+| 跨机 blob 路由（本插件） | 0.0.3 |
 
 `SessionCreateRequest.workspaceId` 从 0.1.2-rc.1 起就存在且生效。
 

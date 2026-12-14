@@ -14,10 +14,11 @@
  *   and disabling it removes the guidance again.
  * - `lib/models.js` owns per-quest model selection (Agent-level first, the
  *   deployment-default-rewriting `selectModel` only as a reported fallback).
- * - `lib/remote/*` owns cross-machine quests: the publisher's peer registry,
- *   HTTP/SSE transport and push inbox, and the receiver's authenticated control
- *   route. Auth and permission decisions are separate contracts in
- *   `lib/remote/contracts.js`.
+ * - `lib/remote/*` owns cross-machine quests: the publisher's target registry
+ *   (`remote` + `guildServer`, with `direct.js` / `guild-server.js` as the two
+ *   route dialects), HTTP/SSE transport and push inbox, and the receiver's
+ *   authenticated inbound route. Auth and permission decisions are separate
+ *   contracts in `lib/remote/contracts.js`.
  * - `lib/register.js` owns the tool set and the mount/event subscriptions.
  *
  * State model (see docs/architecture.md):
@@ -146,35 +147,43 @@ function createRuntime(ctx, settings) {
   const models = createModels({ host, ctx })
   const cache = createQuestCache()
   const bus = createEventBus()
-  const control = settings.control
-  // Outbound identity: one Ed25519 private key. The key is loaded even when the
-  // receiver route is off, because this node may still call peers.
+  const receiver = settings.receiver
+  // Outbound identity: one private key (Ed25519 or RSA per the top-level
+  // `auth`). The key is loaded even when the receiver route is off, because
+  // this node may still call targets.
   let identity
-  // No key is created on a profile that uses neither side of the remote link.
-  if (control?.enabled === true || (settings.peers?.length ?? 0) > 0) {
+  // No key is created on a profile that uses neither side of the remote link,
+  // nor on one whose `auth` failed validation (settings.auth === null): an
+  // unusable algorithm must disable remote features, not fall back quietly.
+  const hasTargets = (settings.remote?.length ?? 0) + (settings.guildServer?.length ?? 0) > 0
+  if ((receiver?.enabled === true || hasTargets) && settings.auth !== null) {
     try {
-      const key = loadOrCreateIdentity({ file: control.privateKeyFile, logger: ctx.logger })
+      const key = loadOrCreateIdentity({
+        file: receiver.privateKeyFile,
+        algorithm: settings.auth,
+        logger: ctx.logger,
+      })
       identity = {
-        mode: 'ed25519',
-        nodeId: control.nodeId,
+        algorithm: key.algorithm,
+        nodeId: receiver.nodeId,
         privateKey: key.privateKey,
         publicKey: key.publicKey,
         publicKeyBase64: key.publicKeyBase64,
         fingerprint: key.fingerprint,
       }
     } catch (error) {
-      ctx.logger?.warn?.(`session-guild: Ed25519 identity is unavailable; remote quests are disabled: ${String(error)}`)
+      ctx.logger?.warn?.(`session-guild: signing identity is unavailable; remote quests are disabled: ${String(error)}`)
     }
   }
   const peers = createPeers({ settings, workspaces, identity, host })
   // Receiver-side file storage. The publisher downloads report files to a
   // temporary path and never needs a store of its own.
-  const blobs = control?.enabled === true
+  const blobs = receiver?.enabled === true
     ? createBlobStore({
-        root: control.blobDir ?? defaultBlobDir(),
-        ttlMs: control.blobTtlMs,
-        maxFileBytes: control.maxFileBytes,
-        maxBytesPerPeer: control.maxBlobBytesPerPeer,
+        root: receiver.blobDir ?? defaultBlobDir(),
+        ttlMs: receiver.blobTtlMs,
+        maxFileBytes: receiver.maxFileBytes,
+        maxBytesPerPeer: receiver.maxBlobBytesPerPeer,
         logger: ctx.logger,
       })
     : undefined
@@ -186,24 +195,24 @@ function createRuntime(ctx, settings) {
       return () => clearInterval(timer)
     })
   }
-  // Receiver-side pieces exist only when the control route is enabled; the
-  // publisher side (`peers`) works without them.
-  const ledger = control?.enabled === true
+  // Receiver-side pieces exist only when the receiver route is enabled; the
+  // publisher side (`remote`/`guildServer`) works without them.
+  const ledger = receiver?.enabled === true
     ? new RemoteQuestLedger({
-        file: control.ledgerFile ?? defaultLedgerFile(),
-        ttlMs: control.ledgerTtlMs,
+        file: receiver.ledgerFile ?? defaultLedgerFile(),
+        ttlMs: receiver.ledgerTtlMs,
         logger: ctx.logger,
       })
     : undefined
   let auth
-  if (control?.enabled === true) {
+  if (receiver?.enabled === true) {
     try {
-      auth = createAuthProvider(control)
+      auth = createAuthProvider(settings)
     } catch (error) {
-      ctx.logger?.warn?.(`session-guild: control auth is unavailable; the receiver route stays disabled: ${String(error)}`)
+      ctx.logger?.warn?.(`session-guild: request auth is unavailable; the receiver route stays disabled: ${String(error)}`)
     }
   }
-  const policy = control?.enabled === true
+  const policy = receiver?.enabled === true
     ? createPermissionPolicy({
         catalog: () => permissions.presetCatalog(),
         defaultPermissionPreset: settings.defaultPermissionPreset,
@@ -259,8 +268,9 @@ function createRuntime(ctx, settings) {
  */
 export function apply(ctx, config = {}) {
   const settings = normalizeConfig(config)
-  for (const message of settings.peersErrors ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
-  for (const message of settings.controlErrors ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
+  for (const section of ['configErrors', 'remoteErrors', 'guildServerErrors', 'receiverErrors']) {
+    for (const message of settings[section] ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
+  }
   const runtime = createRuntime(ctx, settings)
   // Bundled guidance follows the plugin's own lifecycle: registering the
   // provider is enough, nothing is copied into a skills directory. A profile
@@ -279,12 +289,12 @@ export function apply(ctx, config = {}) {
     return () => runtime.inbox.close()
   })
 
-  // Receiver side. A configured `control.listen` always opens its own port
+  // Receiver side. A configured `receiver.listen` always opens its own port
   // (desktop hosts expose only a loopback web server); otherwise the route is
   // registered on the host web server. `webServer` stays optional, so the
   // plugin never hard-depends on it.
-  if (runtime.settings.control?.enabled === true) {
-    if (runtime.settings.control.listen !== undefined) {
+  if (runtime.settings.receiver?.enabled === true) {
+    if (runtime.settings.receiver.listen !== undefined) {
       mountRemoteControl({ ctx, scope: ctx, runtime })
     } else if (typeof ctx.inject === 'function') {
       ctx.inject(['webServer'], scope => mountRemoteControl({ ctx, scope, runtime }))

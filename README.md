@@ -71,73 +71,94 @@ The peer still creates a normal Session: it appears in that machine's sidebar,
 the user can open it, steer it, and change its permission. The plugin only moves
 the requirement there and the report back.
 
-The publisher configures a peer; the receiver enables its control route (one
-side is enough for one-way publishing):
+Config splits into four sections: top-level `auth` (this node's signature
+algorithm), `remote[]` (direct plugin↔plugin targets and inbound trust),
+`guildServer[]` (guild-server targets), and `receiver` (the receiver-side
+inbound route). The publisher fills `remote[]`; the receiver enables its
+`receiver` section (one side is enough for one-way publishing):
 
 ```yaml
 # publisher (hub)
 - id: session-guild
   config:
-    control:
+    auth: ed25519                                  # this node's signature algorithm: ed25519 (default) or rsa
+    receiver:
       enabled: true
-      auth: ed25519
       nodeId: hub
       nodeName: dev
       privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
-      listen: true                                   # the hub receives the desktop's first quest
-      peers:                                         # first quest only needs inbound trust
-        - id: winbox
-          name: renderbox
-          publicKey: <win node-key.pub>
-    peers:                                           # return quest needs the desktop url
+      listen: true                                 # the hub also receives the desktop's first quest
+    remote:                                        # direct target: url to call it, publicKey to trust it inbound
       - id: winbox
         name: renderbox
-        url: http://<desktop-ip>:3080
+        url: http://<desktop-ip>:3080              # the return quest needs the desktop's address
         publicKey: <win node-key.pub>
 
 # receiver (desktop)
 - id: session-guild
   config:
-    control:
-      enabled: true
-      auth: ed25519
+    auth: ed25519
+    receiver:
+      enabled: true                                 # needs at least one remote[] entry with a publicKey
       nodeId: winbox
       nodeName: renderbox
       privateKeyFile: C:/Users/<you>/.dsh/session-guild/node-key.pem
-      listen: true                                    # the desktop opens a LAN port
-      allowedPermissions: [read-only, workspace-write]
-    peers:                                            # one table: outbound target + trusted peer
+      listen: true                                  # the desktop opens a LAN port
+    remote:                                         # one table: outbound target + trusted peer
       - id: hub
         name: hub
         url: http://deepseek-harness.hanbernate.internal
         publicKey: <hub node-key.pub>
+
+# guild-server target (optional): lives in guildServer[], url required, no public key
+- id: session-guild
+  config:
+    guildServer:
+      - id: guild
+        name: guild
+        url: https://guild.example.com
 ```
 
-Identity is **1 private key + n public keys**: the private key stays on this
-node (`node-key.pem`, 0600); `peers[].publicKey` / `control.peers[].publicKey`
-are the peers' public keys. Requests are signed outbound and verified inbound
-with Ed25519 from `node:crypto`; every signed request carries only
-`X-Guild-Node` and one `X-Guild-Auth` token, and there is no shared token or
-secret to send to a peer. File limits (`control.maxFileBytes`,
-`maxFilesPerSet`, `maxFileSetBytes`) are local policy: the sender pre-checks its
-own values and the receiver re-checks the same request against its own; no
-capability exchange is involved. See [docs/remote.md](docs/remote.md) §2.
+Identity is **1 private key + n peer public keys**: the private key stays on
+this node (`node-key.pem`, 0600) and its algorithm comes from the top-level
+`auth` (`ed25519` or `rsa`); `remote[].publicKey` / `publicKeyFile` are the
+peers' public keys. Requests are signed outbound and verified inbound; there is
+no shared token and no secret to send to a peer. Signing uses Ed25519 or RSA
+(RSA-PSS/SHA-256, 2048 bits) from `node:crypto` — only the two algorithms Node
+still recommends are accepted, and no algorithm is hand-written (Node built-in,
+no extra dependency); verification dispatches on the peer public key's own
+type, so the two sides may pick different `auth` values and the wire carries no
+algorithm field. Any other `auth` value is a configuration error that disables
+the remote features outright (no silent downgrade). Every signed request
+carries only `X-Guild-Node` and one `X-Guild-Auth` token
+(`v1.<ts>.<nonce>.<fingerprint>.<sig>`, five segments, unchanged). File limits
+(`receiver.maxFileBytes`, `receiver.maxFilesPerSet`, `receiver.maxFileSetBytes`)
+are local policy: the sender pre-checks its own values and the receiver
+re-checks the same request against its own; no capability exchange is
+involved. See [docs/remote.md](docs/remote.md) §2.
 Direct plugin↔plugin mode stays symmetric: both sides configure the other's
 public key, the plugin's own `/identity` remains available, and both directions
-verify signatures. A guild-server peer needs no server public key: the plugin
+verify signatures. A guild-server target lives in `guildServer[]`: `url` is
+required and public keys are rejected (the old `server: true` / "missing
+public key" inference has been replaced by which table the entry lives in — a
+`server` marker inside `remote[]` is an error and drops the entry); the plugin
 connects outbound to the server's HTTP/SSE endpoint and the server never calls
 back. Wire identity payloads (`/identity`, the SSE `ready` frame, and the
 publish `client` block) carry a free-text `description`
-(`control.description`, defaulting to `nodeName`); there is no `capabilities`
+(`receiver.description`, defaulting to `nodeName`); there is no `capabilities`
 object. The plugin never sends a `guild` block: a direct target falls back to
 the authenticated `X-Guild-Node` for the report/blob namespace, while a guild
 server adds its own `guild` when it forwards the request. The host-capability
 detection in `lib/compat.js` is local adapter selection, unrelated to the
 remote wire.
-Direct peers use `GET /workspaces`, `POST /quests` and `POST /quests/status`.
-A guild-server target uses the newer contract: `POST /availableNodes`,
-`POST /quests/publish`, and jsonbom `POST /quests` queries; it never receives
-`/workspaces`, `/quests/status` or `/health` from this plugin.
+Direct targets use `GET /workspaces`, `POST /quests`, `GET /quests/{id}` and
+`POST /quests/status`. A guild-server target uses the server contract:
+`POST /availableNodes`, `POST /quests/publish`, and jsonbom `POST /quests`
+queries; it never receives `/workspaces`, `/quests/status` or `/health` from
+this plugin. The implementation is split by target type:
+`lib/remote/direct.js` (the four direct routes), `lib/remote/guild-server.js`
+(the server contract), with `lib/remote/peers.js` dispatching on the entry's
+`kind` (`direct` / `server`).
 `guild_publish_quest` also accepts an optional ACL `group` and `access` bits.
 The server resolves an omitted group to the publisher's primary group and
 returns the effective values; `access` defaults to 750 (owner `rwx`, effective
@@ -145,10 +166,12 @@ group `r-x`, other `---`). This ACL is separate from the sandbox `permission`.
 
 `listen.host` may be omitted (the plugin picks the first non-loopback IPv4,
 preferring a private range) and `listen.port` defaults to the DSH web port 3080.
-`peers[].url` names the other machine's address. Once both profiles trust the
-other side's public key, have the desktop publish the first quest to the hub;
-the hub replies with a return quest and the pair is verified. The desktop host's own web server
-is loopback-only, so a desktop receiver must set `control.listen`; a `dsh web`
+When set, `listen.host` must be one concrete unicast address — a wildcard such
+as `0.0.0.0` or `::` is a configuration error. `remote[].url` names the other
+machine's address. Once both profiles trust the other side's public key, have
+the desktop publish the first quest to the hub; the hub replies with a return
+quest and the pair is verified. The desktop host's own web server
+is loopback-only, so a desktop receiver must set `receiver.listen`; a `dsh web`
 receiver needs no `listen`.
 `guild_list_workspaces` then lists local and remote workspaces side by side
 (remote rows carry `peer`/`ref` and only the workspace **name** — a peer never
@@ -158,7 +181,7 @@ declared scopes expose), and `guild_publish_quest` accepts
 publisher's permission: the contractor session always starts at the
 **receiver's** default, and an explicit `permission` is only a statement of what
 the work needs — the person there escalates when it is actually required. The
-receiver's `control.allowedWorkspaces` is only the **exposure** list; which
+`receiver.allowedWorkspaces` is only the **exposure** list; which
 trusted node may publish into which workspace is written in that machine's
 `guild-receive` skill (override it under `<project>/.dsh/skills/` or
 `~/.dsh/skills/`), so the correspondence is judged there, not enforced as a
@@ -192,7 +215,7 @@ two-instance end-to-end record.
 - Bundled skills need the host `skills` registry. Without it the plugin logs one
   warning and behaves exactly as before; tool descriptions still carry each
   tool's own contract.
-- A remote receiver needs `ctx.webServer` **or** `control.listen`: `dsh web` reuses its web server, while the desktop app opens its own fixed LAN listener; a composition with neither cannot receive quests
+- A remote receiver needs `ctx.webServer` **or** `receiver.listen`: `dsh web` reuses its web server, while the desktop app opens its own fixed LAN listener; a composition with neither cannot receive quests
 - A remote publisher needs `sessionController`; the shipped headless profile does
   not mount it (discovery still works there)
 - Every registered workspace can host a quest by default
@@ -309,6 +332,22 @@ Config lives in the profile patch for the plugin row:
 | `titleMaxBytes` | `80` | UTF-8 byte budget for the contractor session title. The `(from …)` attribution gives way first; the title itself is cut only after it is gone. Keep it equal to or below the deployment's `session-title` `maxTitleBytes`. |
 | `requireApproval` | `false` | Whether to show a confirmation card before opening the contractor session. |
 | `approveAppend` | `false` | Whether to confirm every follow-up message sent to a contractor. |
+| `auth` | `ed25519` | This node's signature algorithm; only `ed25519` and `rsa` (RSA-PSS/SHA-256, 2048 bits) are accepted. Any other value is a configuration error that disables the remote features outright — no silent downgrade. |
+| `remote` | `[]` | Direct plugin↔plugin targets and inbound trust. Entry fields: `id` (required, letters, digits, `.`, `_`, `-`), `name`, `url` (optional — without it the entry can only be trusted inbound), `publicKey` / `publicKeyFile` (optional — without it the entry can only be called outbound), plus `path`, `timeoutMs`, `connectTimeoutMs`, `idleTimeoutMs`, `reconnectMinMs`, `reconnectMaxMs`, `autoConnect`, `insecure`, `caFile`. At least one of `url` and `publicKey` is required. `workspace` selects a target as `peerId/workspaceId`; see [docs/remote.md](docs/remote.md). |
+| `guildServer` | `[]` | Guild-server targets. Same network fields as `remote`, but `url` is required and `publicKey` / `publicKeyFile` are rejected (a guild server never calls this node back). The `server: true` marker was replaced by which table the entry lives in. See [docs/remote.md](docs/remote.md). |
+| `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path`, `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces`, `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `blobTtlMs`, `maxBlobBytesPerPeer`, `blobDir`, `ledgerTtlMs`, `ledgerFile`, `maxConcurrent`. `enabled: true` requires at least one `remote[]` entry that carries a public key; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
+
+Configuration problems are logged one by one under four lists: `configErrors`
+(top level, including duplicate ids across the two tables), `remoteErrors`,
+`guildServerErrors`, and `receiverErrors`. The legacy `peers` and `control` keys
+were replaced by the split `remote[]` / `guildServer[]` / `receiver` sections and
+are not migrated silently — writing an old key only produces a configuration
+error that names its replacement ("peers was split…" / "control was renamed to
+receiver…"). `control.auth` became the top-level `auth`, `control.peers` became
+the `remote[]` entries that carry a public key (`receiver.trustedPeers` is
+derived from them), and `control.allowedPermissions` was removed: this node no
+longer declares a permission ceiling, and the receiving session judges each
+quest against the `guild-receive` skill.
 
 Quest text and report summaries have no plugin-side length limit: the model
 decides how long they need to be. The host's own tool-output policy still bounds

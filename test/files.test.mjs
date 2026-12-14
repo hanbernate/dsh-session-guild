@@ -193,18 +193,18 @@ function blocksOf(request) {
 
 test('config: file limits have defaults and inconsistent bounds are refused', () => {
   const defaults = normalizeConfig({})
-  assert.equal(defaults.control.maxFilesPerSet, 20)
-  assert.equal(defaults.control.acceptFiles, true)
-  assert.ok(defaults.control.maxFileSetBytes >= defaults.control.maxFileBytes)
+  assert.equal(defaults.receiver.maxFilesPerSet, 20)
+  assert.equal(defaults.receiver.acceptFiles, true)
+  assert.ok(defaults.receiver.maxFileSetBytes >= defaults.receiver.maxFileBytes)
   const broken = normalizeConfig({
-    control: {
+    receiver: {
       maxFileBytes: 100,
       maxFileSetBytes: 50,
     },
   })
-  assert.ok(broken.controlErrors.some(message => message.includes('maxFileSetBytes')))
-  const disabled = normalizeConfig({ control: { acceptFiles: false } })
-  assert.equal(disabled.control.acceptFiles, false)
+  assert.ok(broken.receiverErrors.some(message => message.includes('maxFileSetBytes')))
+  const disabled = normalizeConfig({ receiver: { acceptFiles: false } })
+  assert.equal(disabled.receiver.acceptFiles, false)
 })
 
 test('local publish stages explicit files and records their metadata', async () => {

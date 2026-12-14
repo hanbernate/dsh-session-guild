@@ -41,22 +41,26 @@
 
 | 能力 | 作用 | 缺失时 |
 |---|---|---|
-| `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）**或** `control.listen` | 接收端注册 `/guild-remote/v1` 控制路由（复用 web server 或插件自开固定端口） | `control.enabled` 记录“不可用”，接收端禁用；桌面版必须配 `control.listen` |
+| `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）**或** `receiver.listen` | 接收端注册 `/guild-remote/v1` 入站路由（复用 web server 或插件自开固定端口） | `receiver.enabled` 记录“不可用”，接收端禁用；桌面版必须配 `receiver.listen` |
 | `sessionController.create/prompt` | 发起端 Mount 六个 Session 工具；接收端创建受托会话 | 只注册 `guild_list_workspaces`，不假装能委托 |
-| `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是发起端硬依赖**：有 peer 时远端发现/发布照常；本机发布报明确错误 |
-| `permissionPresets` | 接收端解析默认权限与 `allowedPermissions` | 接收端无法核定权限，publish 返回明确错误 |
+| `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是发起端硬依赖**：配置了 `remote[]` / `guildServer[]` 时远端发现/发布照常；本机发布报明确错误 |
+| `permissionPresets` | 接收端解析默认权限 preset（`defaultPermissionPreset`） | 接收端无法核定默认权限，publish 返回明确错误 |
 | `jobs` | 发起端回报通知载体 | 远端发布降级为 collect-only（对端已接收，不回滚）；本机保持原有降级 |
 | `ctx.skills` 注册表 | 随包注册 `guild-workflow` / `guild-remote` / `guild-receive`，正文来自包内 `skills/` | 只打印一条警告，插件其余功能与工具说明不变 |
 | Node `node:http`/`node:https` | 发起端 unary + SSE、接收端 HTTP handler | 无（Node 内置） |
 
 远端链路不读取发起端 session 的权限，也不把 DSH 的浏览器 owner Cookie 发给 peer；
-控制面只接受 Ed25519 请求签名（`X-Guild-Node` + `X-Guild-Auth`），没有共享 token。
+控制面只接受请求签名（Ed25519 或 RSA，按对端公钥自己的类型分派；`X-Guild-Node` +
+`X-Guild-Auth`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
+验签不需要 wire 上带算法字段。
 DSH 0.2.3 的远程鉴权实现接入时替换 `AuthProvider`，不改工具与协议。
 远端 wire 的节点信息只带自由文本 `description`，没有 `capabilities` 对象；本页与
 `docs/compatibility.md` 讨论的 `detectCapabilities` / `selectAdapter` 是**本机宿主服务**
 探测，与远端协议无关。
-直连插件↔插件保持对称：两边配置对方 `publicKey`，插件 `/identity` 与双向验签都在；
-guild-server 模式不需要 server 公钥，`peers[].publicKey` 可省略。publish wire 用
+直连插件↔插件保持对称：两边在 `remote[]` 里配置对方 `publicKey`，插件 `/identity` 与
+双向验签都在；guild server 目标写在 `guildServer[]`（`url` 必填、不接受公钥，原
+`server: true` 的推断已改为由所在表决定），直连条目的 `publicKey` / `publicKeyFile`
+可省略（省略时该条目只能出站调用）。publish wire 用
 `client` 表示原始委托人，插件不发 `guild`：直连目标回退到认证 principal 作为
 报告/blob 命名空间，经 guild server 时由 server 转发时自己补 `guild`，目标用
 `guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
@@ -74,10 +78,10 @@ ACL 的 `group` 可省略（server 解析 owner 主 group 并返回有效值）�
 | `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进目标会话 | 本机：降级为只读路径清单 + note；远端接收端：带文件的发布在创建会话前明确拒绝 |
 | `ctx.attachments.readFileStream` / `ctx.fs` | 读取触发消息里的附件或显式路径 | 附件读取失败或路径不可读时，整个调用失败，不产生半成品 |
 | 对端 blob 路由（本插件同版本） | 跨机传输文件字节 | 对端 `/blobs` 或 `/quests` 明确拒绝，不静默丢文件；纯文本委托不受影响 |
-| `control.acceptFiles` / `maxFile*` / `blobTtlMs` | 接收端开关、限额与 blob 保留 | `acceptFiles: false` 视为不支持文件 |
+| `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.blobTtlMs` | 接收端开关、限额与 blob 保留 | `receiver.acceptFiles: false` 视为不支持文件 |
 
 `fileUploads`/`attachments` 从 DSH 0.1.5-rc.1 起可用（与本插件 engines 下限一致）；
-跨机文件要求两端插件都包含 blob 路由；限额只来自各自本机的 `control` 配置——发送端
+跨机文件要求两端插件都包含 blob 路由；限额只来自各自本机的 `receiver` 配置——发送端
 预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测对端。插件自己的 `/health`
 只用于直连插件与 `guild-doctor`；guild server 没有协议 `/health`（进程探活走 Spring
 Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路断开。

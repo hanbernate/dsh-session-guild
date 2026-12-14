@@ -36,7 +36,7 @@ GuildEndpoint {
 }
 ```
 
-- 本期实现 `DirectEndpoint`：打在对端 `ctx.webServer` 上的一条控制路由；桌面版对端则用插件自己的 `control.listen` 监听器（见 2.4）。
+- 本期实现 `DirectEndpoint`：打在对端 `ctx.webServer` 上的一条 receiver 路由；桌面版对端则用插件自己的 `receiver.listen` 监听器（见 2.4）。
 - 未来实现 `ServiceEndpoint`：节点主动外连服务并注册；服务负责中继、发现、离线暂存。
   工具层不感知两者差异。
 - 鉴权与权限判定已经从传输里剥离（见第 4 节），因此接入 DSH 0.2.3 的远程鉴权时只需
@@ -44,20 +44,35 @@ GuildEndpoint {
 
 ## 2. 配置
 
-### 2.0 认证方式：Ed25519 请求签名
+配置写在 profile 插件行 `- id: session-guild / config:` 下，分四节：
 
-`control.auth: ed25519` 是唯一的鉴权方式：**Ed25519 请求签名**，没有共享 token，
-也没有把 secret 放进委托：
+1. 顶层 **`auth`**：本节点签名算法，`ed25519`（默认）或 `rsa`。
+2. **`remote[]`**：直连插件↔插件目标（原顶层 `peers[]`）——`url` 是出站地址，
+   `publicKey`/`publicKeyFile` 是入站信任，两者至少给一个。
+3. **`guildServer[]`**：guild server 目标——`url` 必填，不允许 `publicKey`/`publicKeyFile`
+   （server 不反向调用本节点）。
+4. **`receiver`**：本机接收端的身份、监听与限额（原 `control`）。
 
-- 每个节点一对 Ed25519 密钥。私钥只在本地：`$DSH_HOME/session-guild/node-key.pem`（0600）；
+旧键 `peers`、`control` 不再接受，只产生指明替换物的配置错误，不静默迁移。
+
+### 2.0 认证方式：请求签名（Ed25519 / RSA）
+
+顶层 `auth` 决定**本节点的签名算法**：`ed25519`（默认）或 `rsa`——只支持 node:crypto
+仍然推荐的这两个签名算法。鉴权是**请求签名**，没有共享 token，也没有把 secret 放进委托：
+
+- `ed25519` 是一对 Ed25519 密钥；`rsa` 是 RSA-PSS/SHA-256、2048 位。写别的值得到
+  配置错误并整体禁用远端功能（`auth` 归一为 `null`，不静默降级）。
+- 私钥只在本地：`$DSH_HOME/session-guild/node-key.pem`（0600）；
   公钥写在同目录的 `node-key.pub`，可以随便公开。
-- 对端信任表里写**对方的公钥**：`peers[].publicKey`（或 `publicKeyFile`）、
-  `control.peers[].publicKey`。
+- 对端信任表就是 `remote[]` 里带 `publicKey`（或 `publicKeyFile`）的条目，这些条目
+  派生为 `receiver.trustedPeers`。
+- **验证按对端公钥自己的类型分派**：两端可以选不同的 `auth`，wire 上没有算法字段；
+  不支持的密钥类型（如 `ec`）在解析时直接拒绝。
 - 出站请求只带两个头：
 
   ```http
   X-Guild-Node: hub
-  X-Guild-Auth: v1.1760000000.<16 字节随机 nonce 的 base64url>.<公钥指纹>.<Ed25519 签名>
+  X-Guild-Auth: v1.1760000000.<16 字节随机 nonce 的 base64url>.<公钥指纹>.<签名>
   ```
 
   `X-Guild-Auth` 是点分隔的五段：
@@ -68,15 +83,15 @@ GuildEndpoint {
   | `timestamp` | Unix 秒 |
   | `nonce` | 16 字节随机数的 base64url，单次有效 |
   | `fingerprint` | 本机 SPKI DER 公钥的 base64url SHA-256 |
-  | `signature` | 对 canonical text 的 base64url Ed25519 签名 |
+  | `signature` | 对 canonical text 的 base64url 签名（Ed25519 或 RSA-PSS/SHA-256） |
 
   签名内容（`\n` 分隔，末尾无额外换行）：`v1`、METHOD 大写、path+query、
   timestamp、nonce、`base64url(sha256(raw body bytes))`。
 - 入站按 `X-Guild-Node` 找到 profile 里的公钥，校验 fingerprint、±5 分钟时间戳、nonce
   未使用，再验签；通过后 principal 就是该节点。
 - 公钥只用于验签，不是秘密；私钥不出本机。**没有 token 需要传给对方**。
-- 签名算法用 `node:crypto` 的 Ed25519（`generateKeyPairSync` / `sign` / `verify`），
-  和 DSH 自己使用的 `node:crypto` 同源（Node 内置能力），不手写算法。
+- 签名/验签用 `node:crypto`（Ed25519 或 RSA-PSS/SHA-256，`generateKeyPairSync` /
+  `sign` / `verify`），和 DSH 自己使用的 `node:crypto` 同源（Node 内置能力），不手写算法。
 - `/blobs` 的上传与下载仍按**空 body** 签名：字节流不进 canonical text，签名只绑定
   method、path、timestamp、nonce；文件内容由上传后的 SHA-256 单独校验。
 
@@ -85,24 +100,23 @@ Hub 配置：
 ```yaml
 - id: session-guild
   config:
-    control:
+    auth: ed25519              # 本节点签名算法：ed25519（默认）或 rsa
+    receiver:                  # 本机接收端身份与监听（原 control）
       enabled: true
-      auth: ed25519
       nodeId: hub
       nodeName: 开发机
       privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
       listen: true
-      allowedPermissions: [read-only, workspace-write]
-      # 第一封委托只需要入站信任；回程委托再在顶层 peers 加 url
-      peers:
-        - id: winbox
-          name: 渲染机
-          publicKey: <win 的 node-key.pub>
-    peers:
+      # 暴露给对端的工作区（只有名称，不含路径）。这是暴露范围，不是接收规则：
+      # 哪个节点能往哪个工作区发委托，写在本机覆盖的 guild-receive skill 里。
+      # allowedWorkspaces: [default-workspace]
+    remote:                    # 同一张表：url 出站、publicKey 入站信任
       - id: winbox
         name: 渲染机
         url: http://<桌面IP>:3080
         publicKey: <win 的 node-key.pub>
+      # 只需要入站信任时省略 url：该条目只作入站信任
+      # - { id: winbox, publicKey: <win 的 node-key.pub> }
 ```
 
 桌面端配置：
@@ -110,34 +124,39 @@ Hub 配置：
 ```yaml
 - id: session-guild
   config:
-    control:
+    auth: ed25519
+    receiver:
       enabled: true
-      auth: ed25519
       nodeId: winbox
       nodeName: 渲染机
       privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
       listen: true
-      allowedPermissions: [read-only, workspace-write]
       # 暴露给对端的工作区（只有名称，不含路径）。这是暴露范围，不是接收规则：
       # 哪个节点能往哪个工作区发委托，写在本机覆盖的 guild-receive skill 里。
       # allowedWorkspaces: [default-workspace]
-    peers:
+    remote:
       - id: hub
         name: 开发机
         url: http://deepseek-harness.hanbernate.internal
         publicKey: <Hub 的 node-key.pub>
 ```
 
+`receiver.enabled: true` 要求 `remote[]` 至少有一条带 `publicKey`/`publicKeyFile` 的
+条目（信任表为空就不开接收端），否则得到配置错误。`remote[]` 条目 `url` 与 `publicKey`
+至少给其一；`guildServer[]` 条目必须有 `url` 且不允许公钥。
+
 公钥获取：
 
-- 插件首次启动会在日志打印 `session-guild: Ed25519 identity <fingerprint> ...`；
+- 插件首次启动会在日志打印 `session-guild: <auth> identity <fingerprint> ...`
+  （`auth: ed25519` 时为 `ed25519 identity`，`rsa` 时为 `rsa identity`）；
 - 公钥文件就是 `$DSH_HOME/session-guild/node-key.pub`（一行 base64url）；
 - 也可以 `GET /guild-remote/v1/identity`（公开；**仅插件直连对端**）拿 `publicKey` +
   `fingerprint`。guild server 不提供协议 identity，server-mode 也不需要它。
 
 公钥直接写进 profile，**没有动态信任库**；第一封委托的签名验证通过就证明联通，
-回程委托再证明反向。静态 token 回退已移除，`control.token` 只会得到一条配置错误，
-不会静默降级。
+回程委托再证明反向。静态 token 回退已移除，旧键 `peers` / `control`（含 `control.token`）
+只会得到一条指明替换物的配置错误（`peers` → `remote`、`control` → `receiver`），
+不会静默迁移，也不会静默降级。
 
 **直连 vs guild server：**
 
@@ -146,11 +165,13 @@ Hub 配置：
   签名调用对方，入站按 `X-Guild-Node` 查公钥验签。这里的 identity/双向验签属于插件，
   不要搬进 guild-api，也不要删除。
 - guild server 模式是**单向**的：插件主动连 server 的 HTTP/SSE，server 不反向调用
-  插件，所以 `peers[].publicKey` 可以省略（插件不需要 server 公钥）。鉴权仍是同一个
+  插件；server 目标写在 **`guildServer[]`**，`url` 必填且**不允许**
+  `publicKey`/`publicKeyFile`（由所在表决定，不再靠“缺公钥”推断，也不再有
+  `server: true`，该旧键已改为 `guildServer[]` 表）。鉴权仍是同一个
   `X-Guild-Node` + `X-Guild-Auth`；server 的 `/identity` 可以拿来看展示信息，但不是
   插件入站验签的信任来源，也不参与发布。
 
-`control.description` 是节点的自由文本描述（省略时等于 `control.nodeName`）。它只作为
+`receiver.description` 是节点的自由文本描述（省略时等于 `receiver.nodeName`）。它只作为
 展示信息出现在 `GET /identity`、guild server `/availableNodes` 的 `nodes[]`、`/events` 的 `ready` 帧，
 以及 publish 请求的 `client` 块里（经 guild server 时 server 会把它补进 `guild`）；
 wire 上没有 `capabilities` 对象，也不通过它判断对端能力。
@@ -159,25 +180,25 @@ wire 上没有 `capabilities` 对象，也不通过它判断对端能力。
 > `detectCapabilities` / `selectAdapter` 探测的是本机 DSH 宿主服务（sessionController、
 > tools.when 等），属于本地适配器选择，与远端协议无关，也不随本协议改名或删除。
 
-### 2.1 文件限额：只读本机 `control` 配置
+### 2.1 文件限额：只读本机 `receiver` 配置
 
 文件限额是**本机策略**，不通过 `/health`、`/identity` 或 SSE `ready` 交换：
 
 | 配置键 | 默认值 | 作用 |
 |---|---|---|
-| `control.maxFileBytes` | `67108864`（64 MiB） | 单个文件上限 |
-| `control.maxFilesPerSet` | `20` | 单次委托/追加/报告的文件数上限（最大可配 100） |
-| `control.maxFileSetBytes` | `268435456`（256 MiB） | 单次文件总量上限 |
-| `control.fileTimeoutMs` | `300000`（5 分钟） | 单个 blob 上传/下载超时 |
-| `control.acceptFiles` | `true` | 接收端是否接受文件 |
-| `control.blobTtlMs` | `604800000`（7 天） | blob 缓存保留时间 |
-| `control.maxBlobBytesPerPeer` | `2147483648`（2 GiB） | 每个 peer 命名空间的 blob 字节预算 |
+| `receiver.maxFileBytes` | `67108864`（64 MiB） | 单个文件上限 |
+| `receiver.maxFilesPerSet` | `20` | 单次委托/追加/报告的文件数上限（最大可配 100） |
+| `receiver.maxFileSetBytes` | `268435456`（256 MiB） | 单次文件总量上限 |
+| `receiver.fileTimeoutMs` | `300000`（5 分钟） | 单个 blob 上传/下载超时 |
+| `receiver.acceptFiles` | `true` | 接收端是否接受文件 |
+| `receiver.blobTtlMs` | `604800000`（7 天） | blob 缓存保留时间 |
+| `receiver.maxBlobBytesPerPeer` | `2147483648`（2 GiB） | 每个 peer 命名空间的 blob 字节预算 |
 
 语义：
 
 - **发送端预检**：`guild_publish_quest` / `guild_append` / `guild_report` 在读取文件后、
-  上传字节前，用本机 `control.maxFile*` 拒绝超限的集合。
-- **接收端再校验**：接收端对同一个请求按它自己的 `control.maxFile*` 再查一次；两端
+  上传字节前，用本机 `receiver.maxFile*` 拒绝超限的集合。
+- **接收端再校验**：接收端对同一个请求按它自己的 `receiver.maxFile*` 再查一次；两端
   配置不同时，以更严格的那一端为准，超限返回 `400`/`413`，不会创建会话。
 - 没有“对端能力探测”：对端不接受文件时，`/blobs` 或 `/quests` 会用
   `403 files-disabled` 明确拒绝，不会静默丢文件。
@@ -186,13 +207,13 @@ wire 上没有 `capabilities` 对象，也不通过它判断对端能力。
 
 | 配置 | 含义 | 示例 |
 |---|---|---|
-| `control.listen.host` / `port` | **本机监听地址**：别人连你时用的 IP/端口 | `192.168.1.20:3080` |
-| `peers[].url` | **你要连的远端地址**：对方的监听地址 | `http://192.168.1.10:3080` |
+| `receiver.listen.host` / `port` | **本机监听地址**：别人连你时用的 IP/端口 | `192.168.1.20:3080` |
+| `remote[].url` | **你要连的远端地址**：对方的监听地址 | `http://192.168.1.10:3080` |
 
-`control.listen` 省略时复用 `ctx.webServer`；配了就是插件自己开的监听器：
+`receiver.listen` 省略时复用 `ctx.webServer`；配了就是插件自己开的监听器：
 
 ```yaml
-control:
+receiver:
   listen: true                 # 自动选非 loopback IPv4，端口默认 3080
   # listen: { port: 3099 }     # 自动 host，指定端口
   # listen: { host: 192.168.1.20, port: 3080 }
@@ -201,27 +222,31 @@ control:
 
 - `host` 省略：自动选第一个非 loopback IPv4（优先 192.168/10/172.16–31），启动日志打印最终地址；
   多网卡/多 VPN 时显式指定。
-- `port` 省略：用 DSH 默认 **3080**；如果被占用，换一个，对端 `peers[].url` 跟着改。
-- `listen` 是**本机哪块网卡**；`peers[].url` 是**对方哪台机器**，两个别混。
+- `port` 省略：用 DSH 默认 **3080**；如果被占用，换一个，对端 `remote[].url` 跟着改。
+- `listen` 是**本机哪块网卡**；`remote[].url` 是**对方哪台机器**，两个别混。
 
 ### 2.3 只配一边（单向调用）
 
 A→B，A 主动调用 B：
 
-- A：`control.privateKeyFile` 是本机私钥；`peers: [{ id: B, url: B 的监听地址, publicKey: B 的公钥 }]`。
+- A：出站身份来自 `receiver` 段——`receiver.nodeId` 是发出去的 id，本机私钥
+  （`receiver.privateKeyFile`，省略用默认路径、首次启动自动生成）用来签名（只配出站时
+  `receiver.enabled` 可以不写）；目标写 `remote: [{ id: B, url: B 的监听地址, publicKey: B 的公钥 }]`。
   A 出站时发送 **A 自己的 id + 用 A 私钥签的 `X-Guild-Auth`**，不是 B 的凭据。
-- B：`control.enabled`；`control.peers: [{ id: A, publicKey: A 的公钥 }]`
-  或 `peers` 里带 A 的公钥。B 按 A 的 id 查公钥验 A 的签名；B 不需要 A 的地址
+- B：`receiver.enabled: true`；`remote: [{ id: A, publicKey: A 的公钥 }]`——带公钥的条目
+  只作入站信任，可以省略 `url`。B 按 A 的 id 查公钥验 A 的签名；B 不需要 A 的地址
   （报告沿 A 打开的 SSE 回来）。
-- B 不需要配置 A 的 `url`，A 也不需要 B 的私钥；A 的 `peers` 里带 B 的公钥，是因为
-  它同时是信任表的一部分（若 B 反向调用 A 时使用）。**公钥是身份，不是出站凭据。**
-- 如果 B 是 **guild server**（只被 A 调用、不反向调用 A），A 的 `peers[].publicKey`
-  可以省略；server 不需要 A 配置它的公钥，A 也不要求 server 的 identity。
-  `peers[].server: true` 可显式标记 server；省略时“没有 publicKey”即按 server 处理。
+- B 不需要配置 A 的 `url`，A 也不需要 B 的私钥；A 的 `remote` 条目里带 B 的公钥，是因为
+  它同时是信任表的一部分（若 B 反向调用 A 时使用，此时 A 还要 `receiver.enabled: true`）。
+  **公钥是身份，不是出站凭据。**
+- 如果 B 是 **guild server**（只被 A 调用、不反向调用 A），A 把它写进 `guildServer[]`：
+  `url` 必填、**不允许** `publicKey`/`publicKeyFile`；server 不需要 A 配置它的公钥，
+  A 也不要求 server 的 identity。旧的 `peers[].server: true` 与“缺公钥即 server”的
+  推断已改为 `guildServer[]` 表（所在表决定类型）。
 
-反向 B→A 需要 B 配置 A 的 `url`，A 的 `control.peers` 里有 B 的公钥即可。
+反向 B→A 需要 B 配置 A 的 `url`，A 的 `remote[]` 条目里有 B 的公钥即可。
 
-### 2.4 桌面版：`control.listen`
+### 2.4 桌面版：`receiver.listen`
 
 桌面版宿主**有** `ctx.webServer`，但它被 Electron 绑在 `127.0.0.1:0`（随机端口），只服务自己的窗口，
 外部不可达。桌面版要作为接收端时，配置一个插件自己的监听器：
@@ -229,14 +254,14 @@ A→B，A 主动调用 B：
 ```yaml
 - id: session-guild
   config:
-    control:
+    auth: ed25519
+    receiver:
       enabled: true
-      auth: ed25519
       nodeId: winbox
       nodeName: 渲染机
       privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
       listen: true           # 或 { host: 192.168.1.20, port: 3080 }
-    peers:
+    remote:
       - id: hub
         name: 开发机
         url: http://deepseek-harness.hanbernate.internal
@@ -245,28 +270,28 @@ A→B，A 主动调用 B：
 
 选择规则（代码里显式判断）：
 
-- 配了 `control.listen`（`true`、`{}` 或对象）→ **新开**一个插件专属 HTTP(S) 监听器，
+- 配了 `receiver.listen`（`true`、`{}` 或对象）→ **新开**一个插件专属 HTTP(S) 监听器，
   不注册到宿主的 `webServer`；
-- 没配 `control.listen` → 复用 `ctx.webServer`（`dsh web` 的常规情况）；
-- 两者都没有 → 记录“control 不可用”并禁用接收端。
+- 没配 `receiver.listen` → 复用 `ctx.webServer`（`dsh web` 的常规情况）；
+- 两者都没有 → 记录“receiver 不可用”并禁用接收端。
 
 监听器的生命周期与桌面 app 一致：app 启动时开始监听，app 退出/插件卸载时关闭。桌面 app
-仍然照常提供它自己的 GUI；这个监听器只暴露 guild 控制路由，不暴露 GUI API。
+仍然照常提供它自己的 GUI；这个监听器只暴露 guild 的 receiver 路由，不暴露 GUI API。
 
 ### 2.5 配对：桌面端先发一条委托
 
 以下是**直连插件↔插件**的配对；guild-server 模式由插件主动连 server，不需要 server
 公钥，见 2.3。
 
-两边都配好监听和 peer 后，用桌面端先发一条委托来验证/建立配对：
+两边都配好监听和 `remote[]` 后，用桌面端先发一条委托来验证/建立配对：
 
 ```
 桌面端（winbox）                                      Hub（我们）
-control.auth: ed25519                                control.auth: ed25519
-control.nodeId: winbox                               control.nodeId: hub
-control.privateKeyFile: <win 私钥>                   control.privateKeyFile: <hub 私钥>
-control.listen: true                                 control.listen: true
-peers: [{ id: hub, url: http://<我们>,              peers: [{ id: winbox,
+auth: ed25519                                        auth: ed25519
+receiver.nodeId: winbox                              receiver.nodeId: hub
+receiver.privateKeyFile: <win 私钥>                  receiver.privateKeyFile: <hub 私钥>
+receiver.listen: true                                receiver.listen: true
+remote: [{ id: hub, url: http://<我们>,              remote: [{ id: winbox,
            publicKey: <hub 公钥> }]                              publicKey: <win 公钥> }]
 
 桌面端 agent 调 guild_publish_quest
@@ -314,9 +339,9 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 | 发起端显式 `permission` | 只是**需求声明**，不是授权：写进投递文案，由接收侧判断 |
 | 受托会话实际权限 | 一律用**接收端**的 `defaultPermissionPreset`（`null` 时回落 `read-only`）；需要更高权限时由该会话里的人放行 |
 | 发起端会话权限 | **永不继承**；远端没有调用方会话可读，也不会读发起端的权限 |
-| `allowedWorkspaces` | 本机**暴露**给对端的工作区（只有名称，不含路径），是配置项；它不是接收规则，publish 本身不被拒 |
+| `receiver.allowedWorkspaces` | 本机**暴露**给对端的工作区（只有名称，不含路径），是配置项；它不是接收规则，publish 本身不被拒 |
 | 节点 × 工作区对应关系 | 写在本机的 `guild-receive` skill 里（随包默认为“任意信任节点可发到暴露范围内的任意工作区”；按节点限制时覆盖该 skill 的表） |
-| `allowedPermissions` | 本机声明的权限上限：只写进投递文案供接收侧判断，代码不据此拒绝 |
+| 权限上限（旧 `allowedPermissions`，**已删除**） | 本机不再声明权限上限；接收会话按 `guild-receive` skill 判断，代码不据此拒绝 |
 | 远端 sandbox / approval | 仍然生效；发起端权限不能绕过接收端本机策略 |
 
 ### 接收规则用 skill 表达
@@ -325,12 +350,12 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 `apply()` 时向宿主的 `ctx.skills` 注册一个 provider，正文来自包内 `skills/guild-receive/SKILL.md`，
 不需要手工拷进任何 skills 目录；禁用插件时随之消失。
 
-**分工**：`control.allowedWorkspaces` 是**暴露**范围（配置，决定对端能看到哪些工作区名称）；
+**分工**：`receiver.allowedWorkspaces` 是**暴露**范围（配置，决定对端能看到哪些工作区名称）；
 「哪个信任节点能往哪个工作区发委托」写在本机的 `guild-receive` skill 里——随包默认是
 “任意信任节点可发到暴露范围内的任意工作区”，要按节点限制就在
 `<项目>/.dsh/skills/guild-receive/SKILL.md` 或 `~/.dsh/skills/guild-receive/SKILL.md`
-覆盖该 skill 的对应关系表。`control.allowedPermissions` 是声明的权限上限，同样交给
-接收会话判断。代码不据此拒绝 publish 请求。注意：覆盖后这台机器不再跟随插件默认规则的
+覆盖该 skill 的对应关系表。本机不再声明权限上限（旧 `allowedPermissions` 已删除），
+权限判断同样交给接收会话。代码不据此拒绝 publish 请求。注意：覆盖后这台机器不再跟随插件默认规则的
 更新，所以覆盖时只换对应关系表、保留判断规则，并在升级插件后复核一次。
 
 代码里**没有**接收判断规则：没有“任务太贵/太慢/不像本机能做”之类的启发式，也不会自动
@@ -343,7 +368,7 @@ skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错�
 | skill | 内容 | 触发时机 |
 |---|---|---|
 | `guild-workflow` | 工具之间怎么配合：发布 → 等报告 → `guild_collect` → `guild_append` / `guild_resume`，以及发起端/受托端分工、`artifacts` 与 `files` 的区别 | 需要串多个工具或状态不清时 |
-| `guild-remote` | 配对配置、公钥交换、`control.listen`、验证链路、401/403/超时排错 | 首次配对或对端连不上时 |
+| `guild-remote` | 配对配置、公钥交换、`receiver.listen`、验证链路、401/403/超时排错 | 首次配对或对端连不上时 |
 | `guild-receive` | 接收判断顺序、拒收、回报纪律（含 `files` 回传） | 远端委托到达本机时 |
 
 每个工具自己的参数、输出与幂等语义仍写在工具说明里，skill 只补跨工具的上下文。
@@ -356,12 +381,12 @@ skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错�
 
 ```
 lib/remote/contracts.js   GuildPrincipal / PermissionRequest / PermissionDecision / AuthProvider / PermissionPolicy
-lib/remote/keys.js        Ed25519 密钥、签名、验签、nonce 缓存（node:crypto）
-lib/remote/auth.js        Ed25519Auth（唯一的鉴权 provider）
+lib/remote/keys.js        ed25519/rsa 密钥、签名、验签、nonce 缓存（node:crypto）
+lib/remote/auth.js        SignedRequestAuth（唯一的鉴权 provider，Ed25519/RSA-PSS 签名请求）
 lib/remote/policy.js      RemoteCatalogPolicy（远端目录 + 默认权限）
 ```
 
-控制路由只做三段：`authn → policy → operation`。
+receiver 路由只做三段：`authn → policy → operation`。
 
 ### AuthProvider
 
@@ -374,22 +399,24 @@ lib/remote/policy.js      RemoteCatalogPolicy（远端目录 + 默认权限）
 }
 ```
 
-`Ed25519Auth` 校验签名，凭据只有两个头：
+`SignedRequestAuth` 校验签名（按对端公钥类型分派 Ed25519 或 RSA-PSS），凭据只有两个头：
 
 ```
-X-Guild-Node: <调用方 control.nodeId>
-X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<公钥 fingerprint>.<Ed25519(canonical)>
+X-Guild-Node: <调用方 receiver.nodeId>
+X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<公钥 fingerprint>.<签名(canonical)>
 ```
 
-- 接收端在 `control.peers[]` + 顶层 `peers[]`（只取带 `publicKey`/`publicKeyFile` 的项）
-  里按 `X-Guild-Node` 找同 id 的公钥；
+- 接收端在 `remote[]`（只取带 `publicKey`/`publicKeyFile` 的条目，派生为
+  `receiver.trustedPeers`）里按 `X-Guild-Node` 找同 id 的公钥；
 - 解析 token 的五段，校验格式、fingerprint、时间戳 ±5 分钟、nonce 未使用，再用公钥
   对 canonical text 验签；
 - 通过后 principal 的 id/name 就是该对端；`questId` 账本的 `peerId` 用它做归属；
 - 私钥只在调用方本机；公钥不是秘密，入站/出站都不需要共享 secret。
 
-`control.auth` 只接受 `ed25519`；其他值（包括旧的 `static`）会明确报“未实现”并禁用
-控制路由。重复 id 但公钥不一致会在配置加载时报错。
+顶层 `auth` 只接受 `ed25519` 与 `rsa`；其他值（包括旧的 `static`）会得到配置错误并
+整体禁用远端功能（`auth` 归一为 `null`，不静默降级），入站 receiver 路由不注册。
+验签按对端公钥自己的类型分派，不支持的密钥类型在解析时拒绝。重复 id 但公钥不一致会
+在配置加载时报错。
 
 ### PermissionPolicy
 
@@ -402,9 +429,9 @@ X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<公钥 fingerprint>.<Ed
 ```
 
 `RemoteCatalogPolicy` 只负责：确认本机有可选权限目录、解析受托会话的起始权限（本机默认）。
-它对 `allowedPermissions` / `allowedWorkspaces` 不做拒绝判断——前者作为声明随投递文案进入
-接收会话，后者是暴露范围（只影响对端能看到什么）。节点 × 工作区的对应关系在本机的
-`guild-receive` skill 里。它与 HTTP、鉴权完全解耦，可单独测试。
+它对 `allowedWorkspaces` 不做拒绝判断——它是暴露范围（只影响对端能看到什么）；本机不再
+声明权限上限（旧 `allowedPermissions` 已删除），权限判断随投递文案交给接收会话。
+节点 × 工作区的对应关系在本机的 `guild-receive` skill 里。它与 HTTP、鉴权完全解耦，可单独测试。
 
 ### 接入 DSH 0.2.3 的远程鉴权
 
@@ -413,10 +440,10 @@ X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<公钥 fingerprint>.<Ed
 1. 新增 `DshRemoteAuth`（或服务签发的 `ServiceAuth`）实现 `AuthProvider`；
 2. 它产出的 `GuildPrincipal` 继续交给同一个 `RemoteCatalogPolicy`（或服务的
    `ServicePermissionPolicy`）；
-3. 配置切 `control.auth: dsh-remote` 即可，工具与协议不变。
+3. 配置切顶层 `auth: dsh-remote` 即可，工具与协议不变。
 
-在资料缺失期间，`control.auth` 只接受 `ed25519`；配其他值会明确报“尚未实现”并禁用
-控制路由，不会静默降级。
+在资料缺失期间，顶层 `auth` 只接受 `ed25519` 与 `rsa`；配其他值会得到配置错误并整体
+禁用远端功能，不会静默降级。
 
 ## 5. HTTP 协议（版本 1）
 
@@ -424,8 +451,8 @@ X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<公钥 fingerprint>.<Ed
 鉴权头：
 
 ```
-X-Guild-Node: <本机 control.nodeId>
-X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<本机公钥 fingerprint>.<Ed25519(canonical)>
+X-Guild-Node: <本机 receiver.nodeId>
+X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<本机公钥 fingerprint>.<签名(canonical)>
 ```
 
 插件直连模式保留公开的 `GET /identity`，返回节点 id、`description`、`publicKey`、
@@ -455,6 +482,12 @@ server-mode 也不需要 server 公钥。`description` 是自由文本，不含 
 | POST | `/quests/{questId}/append` | 追加/开下一轮 | 追加/开下一轮 |
 | POST | `/quests/{questId}/resume` | 唤醒/恢复 | 唤醒/恢复 |
 | POST | `/quests/{questId}/cancel` | 取消当前 turn | 取消当前 turn |
+
+实现按目标表拆分：`lib/remote/direct.js` 是直连四路由（`GET /workspaces`、
+`POST /quests`、`GET /quests/{id}?sessionId=`、`POST /quests/status`）；
+`lib/remote/guild-server.js` 是 server 契约（`POST /availableNodes`、
+`POST /quests/publish`、jsonbom `POST /quests` 单查与批量对账）；
+`lib/remote/peers.js` 按条目 `kind`（`'direct'` | `'server'`）分派。
 
 **server-mode 的 jsonbom 请求**：插件只发送下面的结构，不引入 Java 库，也不请求
 `/workspaces` 或 `/quests/status`。
@@ -626,10 +659,10 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
   再结算 job。文件消息使用固定的
   `report:<questId>:r<n>:files` 请求身份，重试不会重复投递。
 - **没有能力探测**：`/identity`、`/health`（仅直连插件）、`ready` 都不带文件限额或 `capabilities`；
-  发送端用本机 `control.maxFile*` 预检，接收端用本机 `control.maxFile*` 再校验。
-- 限额：`control.maxFileBytes`（默认 64 MiB）、`maxFilesPerSet`（默认 20）、
+  发送端用本机 `receiver.maxFile*` 预检，接收端用本机 `receiver.maxFile*` 再校验。
+- 限额：`receiver.maxFileBytes`（默认 64 MiB）、`maxFilesPerSet`（默认 20）、
   `maxFileSetBytes`（默认 256 MiB），以及 `fileTimeoutMs`、`maxBlobBytesPerPeer`、
-  `blobTtlMs`、`acceptFiles`。默认值与语义见 [2.1](#21-文件限额只读本机-control-配置)。
+  `blobTtlMs`、`acceptFiles`。默认值与语义见 [2.1](#21-文件限额只读本机-receiver-配置)。
 - 安全：上传鉴权在读 body 之前；文件按 peer 命名空间隔离（一个 peer 读不到另一个
   peer 的文件）；digest 不匹配即拒绝；blob 目录 0700/0600；过期由 `prune` 清理。
 
@@ -652,8 +685,8 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 ### 凭据存放
 
-- `auth: ed25519`：私钥在 `$DSH_HOME/session-guild/node-key.pem`（0600）；公钥
-  `node-key.pub` 可公开。`peers[].publicKey` / `control.peers[].publicKey` 是**对端**公钥。
+- 顶层 `auth`（`ed25519` 或 `rsa`）：私钥在 `$DSH_HOME/session-guild/node-key.pem`（0600）；
+  公钥 `node-key.pub` 可公开。`remote[].publicKey` 是**对端**公钥。
 - 私钥只在本机，不进 profile、不进委托、不进日志；公钥可以随便写/传。
 - 轮换：生成新 keypair，把新公钥更新到所有对端的 profile；旧私钥删除。`X-Guild-Auth`
   里的 fingerprint 让对端发现密钥不匹配。
@@ -669,21 +702,23 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 ### 传输加密
 
 - 复用 `ctx.webServer` 时，给 web server 配 `tls`（`certFile`/`keyFile`）即 HTTPS；
-  用 `control.listen` 时，把证书放在 `control.listen.tls`（同样 `certFile`/`keyFile`）。
-  发起端 `url` 写 `https://`，自签证书用 `peer.caFile`。
+  用 `receiver.listen` 时，把证书放在 `receiver.listen.tls`（同样 `certFile`/`keyFile`）。
+  发起端 `url` 写 `https://`，自签证书用条目的 `remote[].caFile`。
 - 签名只保证身份/完整性，**不加密**委托正文；未配 TLS 时正文/报告仍是明文。**只应在受信
   LAN/VPN 使用，或走 `ssh -L` / 反向代理 HTTPS。**
 - `insecure: true` 仅用于调试，配置会记录一条告警。
 
 ### 远端被冒用发布
 
-- 控制路由只接受 Ed25519 签名；没有可信身份时路由不注册（fail closed）。
-- 入站 principal 就是对方的 `control.nodeId`；审计/归属按节点，不再有“共享持有者”。
+- receiver 路由只接受配置的签名算法（Ed25519 或 RSA-PSS/SHA-256）；没有可信身份时
+  路由不注册（fail closed）。
+- 入站 principal 就是对方的 `receiver.nodeId`；审计/归属按节点，不再有“共享持有者”。
 - 幂等账本防止重复发布产生重复会话；内容不同的同 id 请求直接 409。
-- 起始权限固定为本机默认，发起端只能声明需求；本机声明的接收范围/权限上限随文案交给
-  接收会话判断；远端 sandbox/approval 策略仍然生效。
-- 控制路由不依赖浏览器登录 cookie；如果前面加了反向代理鉴权，需要放行
-  `control.path` 前缀；签名由插件校验，反代不需要理解它。
+- 起始权限固定为本机默认，发起端只能声明需求；本机的暴露范围
+  （`receiver.allowedWorkspaces`）随文案交给接收会话判断，本机不再声明权限上限；
+  远端 sandbox/approval 策略仍然生效。
+- receiver 路由不依赖浏览器登录 cookie；如果前面加了反向代理鉴权，需要放行
+  `receiver.path` 前缀；签名由插件校验，反代不需要理解它。
 
 ## 10. 网络条件与降级
 
@@ -704,14 +739,14 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 ## 11. 生命周期、端口与自启动
 
-- `dsh web` 形态：控制路由挂在它已有的 `ctx.webServer` 上，随进程启动/退出，**端口就是
+- `dsh web` 形态：receiver 路由挂在它已有的 `ctx.webServer` 上，随进程启动/退出，**端口就是
   Web GUI 端口**。
-- 桌面版形态：配 `control.listen` 后插件自己开固定端口；监听器随桌面 app 启动/退出。
+- 桌面版形态：配 `receiver.listen` 后插件自己开固定端口；监听器随桌面 app 启动/退出。
   桌面 app 保持运行即可，不需要额外进程。
-- 两者都没有（headless/纯 `file://`）：插件记录“control 不可用”并禁用接收端，不会假装可用。
+- 两者都没有（headless/纯 `file://`）：插件记录“receiver 不可用”并禁用接收端，不会假装可用。
 - Windows 自启动（任选）：
   - `dsh web`：任务计划程序登录时运行 `dsh web --no-open --host <LAN IP> --port 3080`；
-  - 桌面版：把桌面 app 加入启动项（或任务计划程序启动桌面 app），`control.listen` 随 app 启动；
+  - 桌面版：把桌面 app 加入启动项（或任务计划程序启动桌面 app），`receiver.listen` 随 app 启动；
   - NSSM 注册为服务只适用于 `dsh web`（桌面 app 是 GUI，不适合做服务）。
 - Linux：systemd user unit，`ExecStart=/usr/local/bin/dsh web --no-open --port 3080`，
   `Restart=on-failure`。
@@ -727,11 +762,11 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
   限额、blob TTL 与 `acceptFiles` 约束。
 - **一次发布一个目标**：peer 可以很多，但广播/竞价/首个接受者属于未来的公会服务。
 - **对等直连需要可达性**：双向 NAT 需要隧道或服务中继。
-- **接收端需要 `ctx.webServer` 或 `control.listen`**：`dsh web` 可复用 web server；桌面版必须配 `control.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。
+- **接收端需要 `ctx.webServer` 或 `receiver.listen`**：`dsh web` 可复用 web server；桌面版必须配 `receiver.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。
 - **发起端需要 `sessionController`**：只有发现工具在没有 Session 服务的宿主上可用；
   headless profile 默认不挂载该服务，不能作为发起端（见 E2E 记录）。
-- **DSH 0.2.3 远程鉴权适配未实现**：当前实现 `Ed25519Auth`；`DshRemoteAuth` 的插槽与
-  契约已独立（`control.auth`）。
+- **DSH 0.2.3 远程鉴权适配未实现**：当前实现 `SignedRequestAuth`（Ed25519/RSA-PSS 签名请求）；`DshRemoteAuth` 的插槽与
+  契约已独立（顶层 `auth`）。
 - **公会服务/价格/评价未实现**：插件只预留 `requirements/reward` 的扩展位置；
   中继、撮合、托管、评价属于服务侧。
 - **SSE 使用签名头**：浏览器原生 `EventSource` 不能带自定义头，本插件的链路是 Node 端
@@ -748,8 +783,8 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 - DSH `0.2.2-rc.5`（`/home/liumenghan/deepseek-harness-test` 的独立 checkout）。
 - 两个完全隔离的 `DSH_HOME`：
-  - 远端 `win`：`web` profile，端口 **3181**，`control.enabled=true`，节点 `win/渲染机`；
-  - 发起端：`web` profile，端口 **3182**，`peers: [win]`。
+  - 远端 `win`：`web` profile，端口 **3181**，`receiver.enabled=true`，节点 `win/渲染机`；
+  - 发起端：`web` profile，端口 **3182**，`remote: [win]`。
 - 两端都使用临时工作目录，插件以 `link` 指向本仓库的版本分支 `0.0.x`（最新开发版本；0.0.3 的跨机能力不在 `master` 上）。
 - 远端插件自带 `guild-receive` skill（无需手工安装）：
   “只接 `remote-e2e` 工作区、只用本机现有工具、完成后用 `guild_report` 带 artifacts”。
@@ -760,7 +795,7 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 ### 步骤与结果
 
-1. 远端启动后探测控制路由：
+1. 远端启动后探测 receiver 路由：
 
    ```bash
    curl http://127.0.0.1:3181/guild-remote/v1/identity
@@ -849,15 +884,16 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
    }
    ```
 
-本记录使用的是 `dsh web` 复用 `ctx.webServer` 的形态；桌面版 `control.listen` 的
+本记录使用的是 `dsh web` 复用 `ctx.webServer` 的形态；桌面版 `receiver.listen` 的
 “新开监听器、不注册到宿主 webServer”路径由 15 项跨机集成用例覆盖（`node --test`），
 尚未在真实 Electron 桌面 app 上重跑。
 
-结论：控制路由、鉴权、远端普通会话创建、标题、权限写入、模型执行、`guild_report`
+结论：receiver 路由、鉴权、远端普通会话创建、标题、权限写入、模型执行、`guild_report`
 （含 artifacts）、状态查询与发起端回收在真实双实例上全部跑通。临时 `DSH_HOME`、
 driver 与隔离工作目录在记录完成后删除；本页保留的是结论与可复现步骤，不依赖临时路径。
 
-该双实例记录拍摄于协议收敛之前。当前代码已收敛为 **Ed25519 单 token 签名**：出站只带
+该双实例记录拍摄于协议收敛之前。当前代码已收敛为**单 token 请求签名**（顶层 `auth`
+默认 `ed25519`，可选 `rsa`）：出站只带
 `X-Guild-Node` + `X-Guild-Auth`，入站按对方 id 找 profile 里的公钥，校验 token 的
 fingerprint、时间窗、nonce 与签名；私钥不出本机，没有共享 token。签名/验签、篡改、
 重放、时钟偏差、公钥配对、SSE 按 peer 过滤与快速回报竞态由 `node --test` 覆盖；
@@ -868,8 +904,8 @@ fingerprint、时间窗、nonce 与签名；私钥不出本机，没有共享 to
 一条命令按段判断「本机 → 对端」断在哪里：
 
 ```bash
-node scripts/guild-doctor.mjs                  # 第一个配置的 peer
-node scripts/guild-doctor.mjs winbox           # 指定 peer id 或显示名
+node scripts/guild-doctor.mjs                  # 第一个配置的目标（remote[]/guildServer[] 合并列表）
+node scripts/guild-doctor.mjs winbox           # 指定目标 id 或显示名
 node scripts/guild-doctor.mjs winbox --json    # 机器可读（监控/CI）
 node scripts/guild-doctor.mjs winbox --url http://192.168.0.16:3080   # 临时试别的地址/端口
 ```
@@ -886,13 +922,13 @@ worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链�
 
 | 段 | 通过的含义 | 失败时通常是什么 |
 |---|---|---|
-| `config` | auth/peer/公钥齐全，本机私钥 0600 | `control.auth` 不是 ed25519；`peers[]` 缺对端公钥；私钥缺失 |
+| `config` | auth/目标/公钥齐全，本机私钥 0600 | `auth` 不是 ed25519/rsa；`remote[]` 条目既无 `url` 也无 `publicKey`；私钥缺失 |
 | `dns` | 主机名解析（IP 字面量跳过） | 主机名拼错、内网 DNS 不解析 |
 | `tcp` | `host:port` 可连 | 对端 DSH 没起、端口不对、防火墙 |
 | `http` | `GET /identity` 返回 200 | 端口通但没挂 guild 路由（反代没放行前缀，或连的是 GUI 端口） |
 | `clock` | 与对端 `Date` 偏差 ≤ 300s | 时钟未同步；超过 5 分钟签名必被拒 |
 | `keys` | 配置的对端公钥 = 对端自报公钥 | 对端换过密钥，本机 profile 没更新 |
-| `sign` | 本机 Ed25519 签名被直连对端接受（guild server 无此端点） | 对端没登记本机公钥、fingerprint 不匹配、时钟偏差 |
+| `sign` | 本机签名（Ed25519/RSA-PSS）被直连对端接受（guild server 无此端点） | 对端没登记本机公钥、fingerprint 不匹配、时钟偏差 |
 | `pair` | 本机 trust 表登记了对端公钥 | 收不到对端推送的报告（入站验签缺公钥） |
 
 对端 401 的 `error` 文本 → 断点对照：
@@ -901,9 +937,9 @@ worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链�
 |---|---|
 | `missing X-Guild-Auth header` | 本机请求没带签名头（插件版本过旧，或中间层删了头） |
 | `malformed auth token` | `X-Guild-Auth` 不是 `v1.<ts>.<nonce>.<fingerprint>.<signature>` 五段 |
-| `node "<id>" is not registered or disabled` / `is not in the trusted public-key list` | 对端没登记本机节点，或 id 与 `control.nodeId` 不一致 |
+| `node "<id>" is not registered or disabled` / `is not in the trusted public-key list` | 对端没登记本机节点，或 id 与 `receiver.nodeId` 不一致 |
 | `key fingerprint does not match the registered public key` | 对端存的本机公钥不是本机当前密钥 |
-| `Ed25519 signature failed to verify` | 对端存的公钥与本机私钥不配对 |
+| `<keyType> signature failed to verify`（如 `ed25519 …` / `rsa …`） | 对端存的公钥与本机私钥不配对 |
 | `timestamp outside the allowed clock skew` | 时钟偏差 > 5 分钟 |
 | `nonce was already used` | 中间层重放了请求 |
 
@@ -913,8 +949,8 @@ worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链�
 |---|---|---|
 | 机器 | `liumenghan@192.168.0.52`（Linux） | `LIUMENGHAN-ASRO` / `LiuMenghan-ASROCK-X670E`（Windows 10.19045） |
 | 形态 | `dsh web`，profile `web` | DSH 0.2.2-rc.5 桌面版，profile `desktop` |
-| 监听 | 插件自开 `192.168.0.52:3080`（GUI 只在 `127.0.0.1:3080`） | `control.listen` 自开 `192.168.0.16:3080` |
-| `control.auth` | `ed25519` | `ed25519` |
+| 监听 | 插件自开 `192.168.0.52:3080`（GUI 只在 `127.0.0.1:3080`） | `receiver.listen` 自开 `192.168.0.16:3080` |
+| `auth` | `ed25519` | `ed25519` |
 | 对方公钥 | winbox `MCow…w3V5_5lmD2SW…` | Hub `MCow…UtY3pgN2oU9x…` |
 
 验证结果：
@@ -931,9 +967,9 @@ worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链�
 profile 在 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`，`session-guild` 行：
 
 1. 备份：`Copy-Item cordis.patch.yml "cordis.patch.yml.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"`；
-2. 在 `control` 里加 `auth: ed25519`（`privateKeyFile` 可省略，默认 `%USERPROFILE%\.dsh\session-guild\node-key.pem`，
-   首次启动自动生成，0600/仅当前用户）；
-3. `peers[]` / `control.peers[]` 里给 Hub 加 `publicKey: <Hub 的 node-key.pub>`；
+2. 在插件行 `config:` 下加顶层 `auth: ed25519`（默认即 `ed25519`，也可 `rsa`；`receiver.privateKeyFile`
+   可省略，默认 `%USERPROFILE%\.dsh\session-guild\node-key.pem`，首次启动自动生成，0600/仅当前用户）；
+3. `remote[]` 里给 Hub 加 `publicKey: <Hub 的 node-key.pub>`（可与 `url` 同条）；
 4. 保存（`patchReload: live` 热重载，无需重启桌面 app）；
 5. 自检：`curl http://<本机IP>:3080/guild-remote/v1/identity` 应返回
    `{"ok":true,...,"auth":"ed25519","publicKey":"...","fingerprint":"..."}`；

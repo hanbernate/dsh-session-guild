@@ -54,86 +54,100 @@
 目标机器和当前机器都装本插件后，两台 DSH 可以**相互**发布委托。远端新建的仍是普通会话：
 它出现在那台机器的侧栏里，人可以打开、插话、改权限；插件只负责把需求送过去、把报告收回来。
 
-发起端配置 peer，接收端配置控制路由（只配一边也能单向发布）：
+配置分四节：顶层 `auth`（本节点签名算法）、`remote[]`（直连插件↔插件目标与入站信任）、
+`guildServer[]`（guild server 目标）与 `receiver`（接收端入站路由）。发起端填 `remote[]`，
+接收端开 `receiver`（只配一边也能单向发布）：
 
 ```yaml
 # 发起端（Hub）
 - id: session-guild
   config:
-    control:
+    auth: ed25519                                  # 本节点签名算法：ed25519（默认）或 rsa
+    receiver:
       enabled: true
-      auth: ed25519
       nodeId: hub
       nodeName: 开发机
       privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
-      listen: true                                   # Hub 也接收桌面端的第一封委托
-      peers:                                         # 第一封委托只需入站信任
-        - id: winbox
-          name: 渲染机
-          publicKey: <win 的 node-key.pub>
-    peers:                                           # 回程委托需要桌面端 url
+      listen: true                                 # Hub 也接收桌面端的第一封委托
+    remote:                                        # 直连目标：url 出站调用，publicKey 作为入站信任
       - id: winbox
         name: 渲染机
-        url: http://<桌面IP>:3080
+        url: http://<桌面IP>:3080                  # 回程委托需要桌面端地址
         publicKey: <win 的 node-key.pub>
 
 # 接收端（桌面端）
 - id: session-guild
   config:
-    control:
-      enabled: true
-      auth: ed25519
+    auth: ed25519
+    receiver:
+      enabled: true                                 # 要求 remote[] 里至少一个条目带 publicKey
       nodeId: winbox
       nodeName: 渲染机
       privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
-      listen: true                                    # 桌面版自开 LAN 端口
-      allowedPermissions: [read-only, workspace-write]
-    peers:                                            # 同一张表：出站目标 + 信任对端
+      listen: true                                  # 桌面版自开 LAN 端口
+    remote:                                         # 同一张表：出站目标 + 信任对端
       - id: hub
         name: 开发机
         url: http://deepseek-harness.hanbernate.internal
         publicKey: <hub 的 node-key.pub>
+
+# guild server 目标（可选）：写在 guildServer[]，url 必填、不接受公钥
+- id: session-guild
+  config:
+    guildServer:
+      - id: guild
+        name: 公会服务
+        url: https://guild.example.com
 ```
 
-身份模型是 **1 个私钥 + n 个公钥**：私钥只在本机（`node-key.pem`，0600），
-`peers[].publicKey` / `control.peers[].publicKey` 是各对端的公钥。出站用私钥签名，
-入站用公钥验签；没有共享 token，也没有 secret 需要传给对方。签名用 `node:crypto` 的
-Ed25519，不手写算法（Node 内置能力，无需额外依赖）。每个签名请求只带
-`X-Guild-Node` 与一个 `X-Guild-Auth` token。文件限额（`control.maxFileBytes`、
-`maxFilesPerSet`、`maxFileSetBytes`）是本机策略：发送端用本机配置预检，接收端按
-本机配置再校验，不做能力交换。详见 [docs/remote.md](docs/remote.md) §2。
+身份模型是 **1 个私钥 + n 个对端公钥**：私钥只在本机（`node-key.pem`，0600），算法由
+顶层 `auth` 决定（`ed25519` 或 `rsa`）；`remote[].publicKey` / `publicKeyFile` 是各对端
+的公钥。出站用私钥签名，入站用公钥验签；没有共享 token，也没有 secret 需要传给对方。
+签名用 `node:crypto` 的 Ed25519 或 RSA（RSA-PSS/SHA-256、2048 位）——只接受 Node 仍然
+推荐的这两个算法，不手写算法（Node 内置能力，无需额外依赖）；验签按对端公钥自己的类型
+分派，所以两端可以选不同的 `auth`，wire 上没有算法字段。`auth` 写成别的值会得到一条
+配置错误并整体禁用远端功能（不静默降级）。每个签名请求只带 `X-Guild-Node` 与一个
+`X-Guild-Auth` token（`v1.<ts>.<nonce>.<fingerprint>.<sig>` 五段，格式不变）。文件限额
+（`receiver.maxFileBytes`、`receiver.maxFilesPerSet`、`receiver.maxFileSetBytes`）是本机
+策略：发送端用本机配置预检，接收端按本机配置再校验，不做能力交换。详见
+[docs/remote.md](docs/remote.md) §2。
 直连插件↔插件保持对称：两边都配置对方公钥，插件自己的 `/identity` 保留，双向验签。
-guild-server 模式不需要 server 公钥：插件主动连 server 的 HTTP/SSE，server 不反向
-调用插件。wire 上的节点信息（`/identity`、SSE `ready`、publish 的 `client` 块）带
-自由文本 `description`（`control.description`，省略时等于 `nodeName`），没有
+guild server 目标写在 `guildServer[]`：`url` 必填、不接受公钥（原 `server: true` 或
+“缺公钥”的推断已改为由所在表决定，写进 `remote[]` 的 `server` 标记会报错并丢弃该条目），
+插件主动连 server 的 HTTP/SSE，server 不反向调用插件。wire 上的节点信息（`/identity`、
+SSE `ready`、publish 的 `client` 块）带
+自由文本 `description`（`receiver.description`，省略时等于 `nodeName`），没有
 `capabilities` 对象。插件不发 `guild`：直连目标回退到认证的 `X-Guild-Node` 作为
 报告/blob 命名空间；经 guild server 时由 server 转发时自己补 `guild`。
 `lib/compat.js` 里的宿主能力探测只服务于本地适配器选择，与远端协议无关。
-直连对端用 `GET /workspaces`、`POST /quests`、`POST /quests/status`；guild server 目标
-用新契约：`POST /availableNodes`、`POST /quests/publish` 和 jsonbom `POST /quests`
-查询，插件不会向它请求 `/workspaces`、`/quests/status` 或 `/health`。
+直连目标用 `GET /workspaces`、`POST /quests`、`GET /quests/{id}`、`POST /quests/status`；
+guild server 目标用 server 契约：`POST /availableNodes`、`POST /quests/publish` 和 jsonbom
+`POST /quests` 查询，插件不会向它请求 `/workspaces`、`/quests/status` 或 `/health`。
+实现按目标类型拆开：`lib/remote/direct.js`（直连四路由）、`lib/remote/guild-server.js`
+（server 契约），`lib/remote/peers.js` 按条目 `kind`（`direct` / `server`）分派。
 `guild_publish_quest` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
 解析为发布者主 group 并返回有效值，`access` 默认 750（owner `rwx` / 有效 group `r-x` /
 other `---`）。这套 ACL 与 sandbox `permission` 是两套概念。
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
-`control.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。
-`listen` 的 `host` 可省略：插件自动选第一个非 loopback IPv4（优先 192.168/10/172.16-31）；
-`port` 省略时用 DSH 默认 3080。`peers[].url` 写对方的地址；两边 profile 都写好对方公钥后，桌面端先发一条委托到 Hub
+`receiver.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。
+`listen` 的 `host` 可省略：插件自动选第一个非 loopback IPv4（优先 192.168/10/172.16-31），
+写了就必须是具体单播地址，`0.0.0.0` / `::` 这类通配地址会报配置错误；`port` 省略时用
+DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好对方公钥后，桌面端先发一条委托到 Hub
 验证联通，Hub 再发一条回程委托，配对完成。
 
 之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`，
 且只有名称——对端看不到本机路径，也只能看到本机暴露的工作区），
 `guild_publish_quest` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承发起端
 权限：受托会话一律用**远端**默认权限启动，显式 `permission` 只是需求声明，真正需要更高
-权限时由那个会话里的人放行。`control.allowedWorkspaces` 只是**暴露**范围；“哪个信任节点
+权限时由那个会话里的人放行。`receiver.allowedWorkspaces` 只是**暴露**范围；“哪个信任节点
 能往哪个工作区发委托”写在那台机器的 `guild-receive` skill 里（在
 `<项目>/.dsh/skills/` 或 `~/.dsh/skills/` 覆盖它），由接收侧判断，传输层不据此拒绝。
 报告通过
 发起端主动打开的 SSE 长连接推回；断线时任务保持 `in_progress`，恢复后自动对账，**不自动
 判失败**。`guild_report` 新增 `outcome`（`completed`/`declined`）与 `artifacts`：接收方
 用同一个工具拒收，产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
-的 `files` 时，文件会跨机传输（发送端按本机 `control.maxFileBytes` 等限额预检，
+的 `files` 时，文件会跨机传输（发送端按本机 `receiver.maxFileBytes` 等限额预检，
 接收端再按本机配置校验）。
 
 接收规则以 `guild-receive` skill 表达，它**随插件安装**：插件加载时向宿主的 skill 注册表注册
@@ -148,7 +162,7 @@ other `---`）。这套 ACL 与 sandbox `permission` 是两套概念。
 - 要求 **DSH ≥ 0.1.5-rc.1**；本包 **0.0.3** 在本地按委托选模型、追加轮次、按字节预算的委托标题之外，新增跨机委托与文件传输（本机附件 staging、跨机 blob 传输、报告文件回传）
 - 当前没有运行时 npm 依赖；依赖引入遵循与 DSH 官方一致的政策（维护良好的包能真正删掉自有代码与测试时优先引入，见 [docs/architecture.md](docs/architecture.md#依赖政策)）
 - 需要 DSH 的 `permission-presets` 插件（`ctx.permissionPresets`）
-- 跨机接收端需要 `ctx.webServer` **或** `control.listen`：`dsh web` 复用 web server；桌面版用插件自己的固定 LAN 监听器；两者都没有的 headless/纯 `file://` 不能作为接收端
+- 跨机接收端需要 `ctx.webServer` **或** `receiver.listen`：`dsh web` 复用 web server；桌面版用插件自己的固定 LAN 监听器；两者都没有的 headless/纯 `file://` 不能作为接收端
 - 跨机发布端需要 `sessionController`；headless profile 默认不挂载它，不能作为发布端（发现工具仍可用）
 - 回报默认经 DSH 的后台任务插件（`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`）送达；
   缺少它们时自动退回消息投递
@@ -247,8 +261,18 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 | `titleMaxBytes` | `80` | 受托会话标题的 UTF-8 字节预算；放不下时先截 `(from 工作区)`，标题本身最后才截。应与部署里 `session-title` 的 `maxTitleBytes` 保持一致或更小 |
 | `requireApproval` | `false` | 新建受托会话前是否弹确认卡 |
 | `approveAppend` | `false` | 每条追加指令是否也要确认 |
-| `peers` | `[]` | 远端 DSH 节点列表；`workspace` 用 `peerId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
-| `control` | `{enabled:false}` | 接收端控制路由；配 Ed25519 身份与信任公钥后启用；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
+| `auth` | `ed25519` | 本节点签名算法，只接受 `ed25519` 与 `rsa`（RSA-PSS/SHA-256、2048 位）；写别的值会得到配置错误并整体禁用远端功能，不静默降级 |
+| `remote` | `[]` | 直连插件↔插件目标与入站信任；条目字段 `id`（必填，字母数字 `.` `_` `-`）、`name`、`url`（可省略，省略时只能入站）、`publicKey` / `publicKeyFile`（可省略，省略时只能出站）、`path`、`timeoutMs`、`connectTimeoutMs`、`idleTimeoutMs`、`reconnectMinMs`、`reconnectMaxMs`、`autoConnect`、`insecure`、`caFile`；`url` 与 `publicKey` 至少有一个。`workspace` 用 `peerId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
+| `guildServer` | `[]` | guild server 目标；网络字段同 `remote`，但 `url` 必填、不允许 `publicKey` / `publicKeyFile`（server 不反向调用本节点）。原 `server: true` 标记已改为由所在表决定。详见 [docs/remote.md](docs/remote.md) |
+| `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`blobTtlMs`、`maxBlobBytesPerPeer`、`blobDir`、`ledgerTtlMs`、`ledgerFile`、`maxConcurrent`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
+
+配置错误分四类逐条打印：`configErrors`（顶层，含跨表重复 id）、`remoteErrors`、
+`guildServerErrors`、`receiverErrors`。旧键 `peers` 与 `control` 已改为拆分后的
+`remote[]` / `guildServer[]` / `receiver`，不再被静默迁移——写旧键只会得到一条指明替换物的
+配置错误（“peers was split…” / “control was renamed to receiver…”）；`control.auth` 已改为
+顶层 `auth`，`control.peers` 已改为带公钥的 `remote[]` 条目（`receiver.trustedPeers` 由它
+派生），`control.allowedPermissions` 已删除：本机不再声明权限上限，接收会话按
+`guild-receive` skill 自行判断。
 
 委托文本和回报摘要没有插件层的长度上限，需要多长由模型自行决定；宿主自身的
 工具输出策略仍会限制单次工具结果展示给模型的大小。
@@ -279,11 +303,12 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   `in_progress`，不会自动判失败。
 - **对等直连需要网络可达。** 发起端只做出站连接，因此发起端在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
-  `ctx.webServer` 或 `control.listen`；发起端需要 `sessionController`。
-- **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `Ed25519Auth`（私钥不出本机、
-  对端只存公钥）；鉴权/权限契约已独立在
+  `ctx.webServer` 或 `receiver.listen`；发起端需要 `sessionController`。
+- **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
+  签名请求，私钥不出本机、对端只存公钥）；鉴权/权限契约已独立在
   `lib/remote/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
-- **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <peer>` 按
+- **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <peer>` 的 `<peer>` 取
+  `remote[]` / `guildServer[]` 合并列表里的 id 或显示名（省略时取第一个），按
   config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见
   [docs/remote.md](docs/remote.md) §14。
 - **受托会话默认只读。** 你要在受托会话里放权，或把 `defaultPermissionPreset`

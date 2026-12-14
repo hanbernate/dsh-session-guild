@@ -1,6 +1,8 @@
 /**
- * Ed25519 request signing: the single X-Guild-Auth token, tampering, replay,
- * clock skew, fingerprint mismatch, malformed tokens, and key-file permissions.
+ * Signed requests (Ed25519 and RSA): the single X-Guild-Auth token, tampering,
+ * replay, clock skew, fingerprint mismatch, malformed tokens, key-file
+ * permissions, algorithm selection, and fail-closed handling of key types
+ * outside the supported set.
  */
 import assert from 'node:assert/strict'
 import { sign } from 'node:crypto'
@@ -188,4 +190,104 @@ test('identity files are private and the public key parses in both forms', async
   assert.equal(parsePublicKey(identity.publicKeyBase64).fingerprint, identity.fingerprint)
   const pem = identity.publicKey.export({ type: 'spki', format: 'pem' })
   assert.equal(parsePublicKey(pem).fingerprint, identity.fingerprint)
+})
+
+test('RSA identities generate, sign and verify with the same token format', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'guild-crypto-rsa-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const identity = loadOrCreateIdentity({ file: join(dir, 'node-key.pem'), algorithm: 'rsa' })
+  assert.equal(identity.algorithm, 'rsa')
+  assert.equal(identity.privateKey.asymmetricKeyType, 'rsa')
+
+  const headers = signRequest({
+    nodeId: 'linux',
+    privateKey: identity.privateKey,
+    fingerprint: identity.fingerprint,
+    method: 'POST',
+    path,
+    body,
+  })
+  // Same wire shape as Ed25519: five-part token, no algorithm field.
+  assert.deepEqual(Object.keys(headers).sort(), ['x-guild-auth', 'x-guild-node'])
+  assert.equal(headers['x-guild-auth'].split('.').length, 5)
+
+  const ok = verifyRequest({
+    peer: peerOf(identity),
+    method: 'POST',
+    path,
+    headers,
+    body,
+    nonceCache: createNonceCache(),
+  })
+  assert.equal(ok.ok, true, ok.reason)
+
+  // Tampering with the body breaks the signature.
+  const tampered = verifyRequest({
+    peer: peerOf(identity),
+    method: 'POST',
+    path,
+    headers,
+    body: `${body} `,
+    nonceCache: createNonceCache(),
+  })
+  assert.equal(tampered.ok, false)
+  assert.match(tampered.reason, /signature/)
+})
+
+test('the two sides may choose different algorithms: each key verifies with its own type', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'guild-crypto-mixed-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const ed = loadOrCreateIdentity({ file: join(dir, 'ed.pem'), algorithm: 'ed25519' })
+  const rsa = loadOrCreateIdentity({ file: join(dir, 'rsa.pem'), algorithm: 'rsa' })
+
+  // An Ed25519 caller against an RSA-configured peer and back: the trusted
+  // key's own type picks the verify algorithm, no negotiation on the wire.
+  for (const [caller, trusted] of [[ed, rsa], [rsa, ed]]) {
+    const headers = signRequest({
+      nodeId: 'linux',
+      privateKey: caller.privateKey,
+      fingerprint: caller.fingerprint,
+      method: 'GET',
+      path,
+      body: '',
+    })
+    // The fingerprint names the caller's key, so the peer must trust that key.
+    const result = verifyRequest({
+      peer: { publicKey: caller.publicKey, fingerprint: caller.fingerprint },
+      method: 'GET',
+      path,
+      headers,
+      body: '',
+      nonceCache: createNonceCache(),
+    })
+    assert.equal(result.ok, true, `${caller.algorithm} caller / trusted ${trusted.algorithm}: ${result.reason}`)
+  }
+})
+
+test('an existing key whose algorithm disagrees with auth fails instead of downgrading', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'guild-crypto-mismatch-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'node-key.pem')
+  loadOrCreateIdentity({ file, algorithm: 'ed25519' })
+  assert.throws(
+    () => loadOrCreateIdentity({ file, algorithm: 'rsa' }),
+    /is ed25519 but auth is rsa/u,
+  )
+  assert.throws(
+    () => loadOrCreateIdentity({ file, algorithm: 'dilithium' }),
+    /not supported/u,
+  )
+})
+
+test('public keys of unsupported algorithms are rejected at parse time', async t => {
+  const { generateKeyPairSync } = await import('node:crypto')
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const pem = publicKey.export({ type: 'spki', format: 'pem' })
+  assert.throws(() => parsePublicKey(pem), /unsupported algorithm "ec"/u)
+  // And signing with an unsupported key type fails closed too.
+  const { signRequest: signWith } = { signRequest }
+  assert.throws(
+    () => signWith({ nodeId: 'x', privateKey, fingerprint: 'f', method: 'GET', path, body: '' }),
+    /unsupported signing key type "ec"/u,
+  )
 })

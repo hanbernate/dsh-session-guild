@@ -1,7 +1,7 @@
 /**
  * Remote-guild integration tests.
  *
- * The receiver is a real plugin instance whose control route is served by a
+ * The receiver is a real plugin instance whose receiver route is served by a
  * real `node:http` server; the publisher is a second plugin instance driving
  * the same tools a model would call. Discovery, publish, report push, decline,
  * artifacts, append, auth failure, unreachable peers, and the offline rule are
@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -310,20 +310,23 @@ async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOpt
     config: {
       defaultPermissionPreset: 'read-only',
       ...receiverConfig,
-      control: {
+      receiver: {
         enabled: true,
-        auth: 'ed25519',
         nodeId: 'win',
         nodeName: '渲染机',
         description: '渲染节点（测试）',
         privateKeyFile: join(tmp, 'win.pem'),
-        // Trusted publisher identity: its Ed25519 public key.
-        peers: [{ id: HUB_ID, name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
         blobDir: join(tmp, 'blobs'),
-        ...(receiverConfig.control ?? {}),
+        ...(receiverConfig.receiver ?? {}),
       },
+      // Trusted publisher identity lives in remote[]: the receiver accepts its
+      // signed requests but never calls it back, so no url is required.
+      remote: [
+        { id: HUB_ID, name: '开发机', publicKey: publisherKey.publicKeyBase64 },
+        ...((receiverConfig.remote ?? []).map(entry => ({ ...entry }))),
+      ],
     },
     workspaces: receiverWorkspaces ?? [
       { id: 'w-video', title: 'video', path: '/ws/video' },
@@ -336,27 +339,30 @@ async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOpt
     config: {
       defaultPermissionPreset: null,
       ...publisherConfig,
-      control: {
+      receiver: {
         enabled: false,
-        auth: 'ed25519',
         nodeId: HUB_ID,
         nodeName: '开发机',
         description: '开发机（测试）',
         privateKeyFile: join(tmp, 'linux.pem'),
-        ...(publisherConfig.control ?? {}),
+        ...(publisherConfig.receiver ?? {}),
       },
-      peers: [{
-        id: 'win',
-        name: '渲染机',
-        url: `http://127.0.0.1:${server.port}`,
-        publicKey: receiverKey.publicKeyBase64,
-        reconnectMinMs: 50,
-        reconnectMaxMs: 100,
-        timeoutMs: 2000,
-        connectTimeoutMs: 1000,
-        idleTimeoutMs: 5000,
-        ...(publisherConfig.peers?.[0] ?? {}),
-      }],
+      remote: [
+        {
+          id: 'win',
+          name: '渲染机',
+          url: `http://127.0.0.1:${server.port}`,
+          publicKey: receiverKey.publicKeyBase64,
+          reconnectMinMs: 50,
+          reconnectMaxMs: 100,
+          timeoutMs: 2000,
+          connectTimeoutMs: 1000,
+          idleTimeoutMs: 5000,
+          // A caller may override this entry (same id) or append extra targets.
+          ...((publisherConfig.remote ?? []).find(entry => entry.id === 'win') ?? {}),
+        },
+        ...(publisherConfig.remote ?? []).filter(entry => entry.id !== 'win'),
+      ],
     },
     workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
     initialSessions: [['S1', '/ws/local']],
@@ -425,27 +431,33 @@ const peerConfig = (port, receiverKey, overrides = {}) => ({
   ...overrides,
 })
 
-test('config: invalid peers are dropped and a guild-server peer may omit its public key', () => {
+test('config: invalid remote entries are dropped; token and server flags are refused', () => {
   const settings = normalizeConfig({
-    peers: [
+    remote: [
       { id: 'bad id', name: 'x', url: 'http://localhost:1', publicKey: 'x' },
       { id: 'ok', name: 'ok', url: 'http://localhost:2/', publicKey: 'x', timeoutMs: 2000 },
+      { id: 'legacy', name: 'legacy', url: 'http://localhost:3', token: 'legacy-token-123456' },
+      { id: 'srv', name: 'srv', url: 'http://localhost:4', server: true },
     ],
-    control: { enabled: true, token: 'legacy-token-123456' },
   })
-  assert.equal(settings.peers.length, 1)
-  assert.equal(settings.peers[0].id, 'ok')
-  assert.equal(settings.peers[0].url, 'http://localhost:2')
-  assert.ok(settings.peersErrors.some(message => message.includes('bad id')))
-  assert.ok(settings.controlErrors.some(message => message.includes('control.token is no longer supported')))
-  assert.equal(settings.control.enabled, true, 'a trusted peer public key still enables the route; the token is ignored')
+  assert.equal(settings.remote.length, 2, 'the valid entry and the token entry survive; bad id and server flag do not')
+  assert.deepEqual(settings.remote.map(entry => entry.id), ['ok', 'legacy'])
+  assert.equal(settings.remote[0].url, 'http://localhost:2')
+  assert.ok(settings.remoteErrors.some(message => message.includes('bad id')))
+  assert.ok(settings.remoteErrors.some(message => message.includes('static-token auth was removed')))
+  assert.ok(settings.remoteErrors.some(message => message.includes('server flag')))
 
   const tokenOnly = normalizeConfig({
-    peers: [{ id: 'legacy', name: 'legacy', url: 'http://localhost:3', token: 'legacy-token-123456' }],
+    remote: [{ id: 'legacy', name: 'legacy', url: 'http://localhost:3', token: 'legacy-token-123456' }],
   })
-  assert.equal(tokenOnly.peers.length, 1, 'a peer without a public key is a guild-server peer')
-  assert.equal(tokenOnly.peers[0].publicKey, undefined)
-  assert.ok(tokenOnly.peersErrors.some(message => message.includes('static-token auth was removed')))
+  assert.equal(tokenOnly.remote.length, 1, 'a remote entry without a public key is outbound-only')
+  assert.equal(tokenOnly.remote[0].publicKey, undefined)
+  assert.ok(tokenOnly.remoteErrors.some(message => message.includes('static-token auth was removed')))
+
+  // Legacy section names produce migration errors instead of silent behaviour.
+  const legacy = normalizeConfig({ peers: [], control: { enabled: true } })
+  assert.ok(legacy.configErrors.some(message => message.includes('peers was split')))
+  assert.ok(legacy.configErrors.some(message => message.includes('control was renamed to receiver')))
 })
 
 test('discovery merges local and peer workspaces with a peer ref and node label', async t => {
@@ -539,15 +551,14 @@ test('a guild-server publish carries client, omits guild, never probes /health, 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const publisher = makeFixture({
     config: {
-      control: {
+      receiver: {
         enabled: false,
-        auth: 'ed25519',
         nodeId: 'linux',
         nodeName: '开发机',
         description: '发起端描述（自由文本）',
         privateKeyFile: join(tmp, 'linux.pem'),
       },
-      peers: [{
+      guildServer: [{
         id: 'win',
         name: '渲染机',
         url: `http://127.0.0.1:${server.address().port}`,
@@ -856,7 +867,7 @@ test('a remote quest starts at the peer default; the requested permission is onl
   const { receiver, publisher } = await pair(t, {
     receiverConfig: {
       defaultPermissionPreset: null,
-      control: { allowedPermissions: ['read-only', 'workspace-write'] },
+      receiver: { allowedWorkspaces: ['w-video'] },
     },
     publisherConfig: { defaultPermissionPreset: null },
   })
@@ -875,7 +886,7 @@ test('a remote quest starts at the peer default; the requested permission is onl
   assert.equal(receiver.sessions.get(explicit.sessionId).preset, 'read-only')
   const note = String(receiver.prompts.at(-1).content[0].text)
   assert.match(note, /发起端请求权限 "workspace-write"/, 'the requirement reaches the receiving session as context')
-  assert.match(note, /本机声明的权限上限/, 'the declared ceiling reaches the receiving session as context')
+  assert.doesNotMatch(note, /本机声明的权限上限/, 'allowedPermissions was removed; no declared ceiling is sent')
 
   const beyond = await publisher.tools.get('guild_publish_quest').execute({
     workspace: 'win/w-video', quest: 'x', title: 'x', permission: 'danger-full-access',
@@ -886,7 +897,7 @@ test('a remote quest starts at the peer default; the requested permission is onl
 
 test('exposure is configuration; the node × workspace matrix lives in the skill', async t => {
   const { receiver, publisher } = await pair(t, {
-    receiverConfig: { control: { allowedWorkspaces: ['w-video'] } },
+    receiverConfig: { receiver: { allowedWorkspaces: ['w-video'] } },
   })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   const remote = listed.workspaces.filter(workspace => workspace.peer === 'win')
@@ -948,7 +959,7 @@ test('a request signed by an untrusted key fails clearly and creates nothing', a
 test('an unreachable peer fails fast instead of hanging', async t => {
   const { publisher } = await pair(t, {
     publisherConfig: {
-      peers: [{
+      remote: [{
         id: 'down',
         name: '离线机',
         url: 'http://127.0.0.1:1',
@@ -1027,7 +1038,7 @@ test('remote append opens round 2 and the next report settles the second job', a
 
 test('a rebuilt remote record whose peer was removed fails collect with a clear note', async t => {
   const fixture = makeFixture({
-    config: { defaultPermissionPreset: null, peers: [] },
+    config: { defaultPermissionPreset: null, remote: [] },
     workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
     initialSessions: [['S1', '/ws/local']],
   })
@@ -1056,7 +1067,7 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
   const collected = await fixture.tools.get('guild_collect').execute({}, fixture.exec())
   assert.equal(collected.quests[0].status, 'in_progress')
   assert.equal(collected.quests[0].peer, 'win')
-  assert.match(collected.quests[0].note, /不在本机 peers 配置/)
+  assert.match(collected.quests[0].note, /不在本机 remote\/guildServer 配置/)
 })
 
 test('a remote-only publisher without a local workspace registry still discovers and publishes', async t => {
@@ -1071,9 +1082,9 @@ test('a remote-only publisher without a local workspace registry still discovers
   assert.match(published.sessionId, /^R/)
 })
 
-test('the sender pre-checks files against its own control limits before uploading', async t => {
+test('the sender pre-checks files against its own receiver limits before uploading', async t => {
   const { tmp, receiver, publisher } = await pair(t, {
-    publisherConfig: { control: { maxFileBytes: 4 } },
+    publisherConfig: { receiver: { maxFileBytes: 4 } },
   })
   const file = join(tmp, 'too-big.bin')
   await writeFile(file, 'more-than-four-bytes')
@@ -1081,15 +1092,15 @@ test('the sender pre-checks files against its own control limits before uploadin
     () => publisher.tools.get('guild_publish_quest').execute({
       workspace: 'win/w-video', quest: 'x', title: 'x', files: [file],
     }, publisher.exec()),
-    /per-file limit|control\.maxFileBytes/,
+    /per-file limit|receiver\.maxFileBytes/,
   )
   assert.equal(receiver.created.length, 0, 'nothing is created when the local pre-check fails')
   assert.equal(receiver.stagedFiles.length, 0, 'no bytes are uploaded when the local pre-check fails')
 })
 
-test('the receiver re-checks files against its own control limits', async t => {
+test('the receiver re-checks files against its own receiver limits', async t => {
   const { tmp, receiver, publisher } = await pair(t, {
-    receiverConfig: { control: { maxFilesPerSet: 1 } },
+    receiverConfig: { receiver: { maxFilesPerSet: 1 } },
   })
   const first = join(tmp, 'one.txt')
   const second = join(tmp, 'two.txt')
@@ -1112,19 +1123,18 @@ test('per-peer signed identities receive only their own report events', async t 
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
-      control: {
+      receiver: {
         enabled: true,
-        auth: 'ed25519',
         privateKeyFile: join(tmp, 'win.pem'),
-        peers: [
-          { id: 'peer-a', name: 'A', publicKey: keyA.publicKeyBase64 },
-          { id: 'peer-b', name: 'B', publicKey: keyB.publicKeyBase64 },
-        ],
         nodeId: 'win',
         nodeName: '渲染机',
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
       },
+      remote: [
+        { id: 'peer-a', name: 'A', publicKey: keyA.publicKeyBase64 },
+        { id: 'peer-b', name: 'B', publicKey: keyB.publicKeyBase64 },
+      ],
     },
     workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
     webServer: true,
@@ -1214,42 +1224,44 @@ test('per-peer signed identities receive only their own report events', async t 
   assert.equal(eventsA.filter(event => event.questId === 'q-b').length, 0)
 })
 
-test('config: control.listen requires a concrete interface and a valid port', () => {
+test('config: receiver.listen requires a concrete interface and a valid port', () => {
   const base = {
     enabled: true,
-    auth: 'ed25519',
     nodeId: 'hub',
-    peers: [{ id: 'win', publicKey: 'peer-public-key' }],
   }
+  const trust = { remote: [{ id: 'win', publicKey: 'peer-public-key' }] }
   const valid = normalizeConfig({
-    control: { ...base, listen: { host: '192.168.1.20', port: 3099 } },
+    ...trust,
+    receiver: { ...base, listen: { host: '192.168.1.20', port: 3099 } },
   })
-  assert.deepEqual(valid.control.listen, { host: '192.168.1.20', port: 3099 })
+  assert.deepEqual(valid.receiver.listen, { host: '192.168.1.20', port: 3099 })
   assert.deepEqual(
-    normalizeConfig({ control: { ...base, listen: true } }).control.listen,
+    normalizeConfig({ ...trust, receiver: { ...base, listen: true } }).receiver.listen,
     { port: 3080 },
   )
   assert.deepEqual(
-    normalizeConfig({ control: { ...base, listen: { port: 3099 } } }).control.listen,
+    normalizeConfig({ ...trust, receiver: { ...base, listen: { port: 3099 } } }).receiver.listen,
     { port: 3099 },
   )
   assert.deepEqual(
-    normalizeConfig({ control: { ...base, listen: { host: '192.168.1.20' } } }).control.listen,
+    normalizeConfig({ ...trust, receiver: { ...base, listen: { host: '192.168.1.20' } } }).receiver.listen,
     { host: '192.168.1.20', port: 3080 },
   )
   const wildcard = normalizeConfig({
-    control: { ...base, listen: { host: '0.0.0.0', port: 3099 } },
+    ...trust,
+    receiver: { ...base, listen: { host: '0.0.0.0', port: 3099 } },
   })
-  assert.equal(wildcard.control.listen, undefined)
-  assert.ok(wildcard.controlErrors.some(message => message.includes('wildcard')))
+  assert.equal(wildcard.receiver.listen, undefined)
+  assert.ok(wildcard.receiverErrors.some(message => message.includes('wildcard')))
   const hostname = normalizeConfig({
-    control: { ...base, listen: { host: 'localhost', port: 3099 } },
+    ...trust,
+    receiver: { ...base, listen: { host: 'localhost', port: 3099 } },
   })
-  assert.equal(hostname.control.listen, undefined)
-  assert.ok(hostname.controlErrors.some(message => message.includes('literal')))
+  assert.equal(hostname.receiver.listen, undefined)
+  assert.ok(hostname.receiverErrors.some(message => message.includes('literal')))
 })
 
-test('control.listen opens a dedicated listener even when a host web server exists', async t => {
+test('receiver.listen opens a dedicated listener even when a host web server exists', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-dedicated-'))
   const port = await freePort()
   const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
@@ -1257,18 +1269,17 @@ test('control.listen opens a dedicated listener even when a host web server exis
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
-      control: {
+      receiver: {
         enabled: true,
-        auth: 'ed25519',
         nodeId: 'win',
         nodeName: '渲染机',
         description: '渲染机（专用监听器）',
         privateKeyFile: join(tmp, 'win.pem'),
-        peers: [{ id: HUB_ID, name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
         listen: { host: '127.0.0.1', port },
       },
+      remote: [{ id: HUB_ID, name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
     },
     workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
     webServer: true,
@@ -1279,7 +1290,7 @@ test('control.listen opens a dedicated listener even when a host web server exis
     }
     await rm(tmp, { recursive: true, force: true })
   })
-  assert.equal(receiver.handler(), undefined, 'control.listen must not register on the host web server')
+  assert.equal(receiver.handler(), undefined, 'receiver.listen must not register on the host web server')
   const peer = peerConfig(port, receiverKey, { timeoutMs: 3000 })
   const auth = authFor(publisherKey, HUB_ID)
   const health = await waitForHealth(peer, auth)
@@ -1334,61 +1345,102 @@ test('control.listen opens a dedicated listener even when a host web server exis
   assert.equal(receiver.created.length, 1)
 })
 
-test('config: Ed25519 requires trusted peer public keys and rejects token auth', () => {
+test('config: receiver requires trusted peer public keys; auth lives at the top level', () => {
   const settings = normalizeConfig({
-    control: { enabled: true, auth: 'ed25519', nodeId: 'hub' },
-    peers: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
+    auth: 'ed25519',
+    receiver: { enabled: true, nodeId: 'hub' },
+    remote: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
   })
-  assert.equal(settings.control.enabled, true)
-  assert.deepEqual(settings.control.trustedPeers, [{
+  assert.equal(settings.receiver.enabled, true)
+  assert.deepEqual(settings.receiver.trustedPeers, [{
     id: 'winbox', name: '渲染机', publicKey: 'peer-public-key',
-  }], 'peers[].publicKey is the trusted remote identity')
-  assert.equal(settings.peers[0].publicKey, 'peer-public-key')
-  assert.equal(settings.control.auth, 'ed25519')
-  assert.equal(settings.control.description, 'hub', 'description defaults to nodeName')
+  }], 'remote[].publicKey is the trusted inbound identity')
+  assert.equal(settings.remote[0].publicKey, 'peer-public-key')
+  assert.equal(settings.auth, 'ed25519')
+  assert.equal(settings.receiver.description, 'hub', 'description defaults to nodeName')
 
   const described = normalizeConfig({
-    control: { nodeId: 'hub', nodeName: '开发机', description: '开发机（Linux）' },
+    receiver: { nodeId: 'hub', nodeName: '开发机', description: '开发机（Linux）' },
   })
-  assert.equal(described.control.description, '开发机（Linux）')
+  assert.equal(described.receiver.description, '开发机（Linux）')
 
   const noTrust = normalizeConfig({
-    control: { enabled: true, nodeId: 'hub' },
-    peers: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
+    receiver: { enabled: true, nodeId: 'hub' },
+    remote: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
   })
-  assert.equal(noTrust.control.enabled, true, 'a trusted peer key is enough for inbound-only control')
+  assert.equal(noTrust.receiver.enabled, true, 'a trusted remote key is enough for an inbound-only receiver')
 
   const empty = normalizeConfig({
-    control: { enabled: true, nodeId: 'hub' },
+    receiver: { enabled: true, nodeId: 'hub' },
   })
-  assert.equal(empty.control.enabled, false)
-  assert.ok(empty.controlErrors.some(message => message.includes('trusted peer publicKey')))
+  assert.equal(empty.receiver.enabled, false)
+  assert.ok(empty.receiverErrors.some(message => message.includes('remote[] entry with publicKey')))
 
-  const legacy = normalizeConfig({
-    control: { enabled: true, auth: 'static', nodeId: 'hub', token: 'legacy-token-123456' },
+  const badAuth = normalizeConfig({
+    auth: 'static',
+    receiver: { enabled: true, nodeId: 'hub' },
+    remote: [{ id: 'winbox', publicKey: 'peer-public-key' }],
   })
-  assert.equal(legacy.control.enabled, false)
-  assert.ok(legacy.controlErrors.some(message => message.includes('not implemented')))
-  assert.ok(legacy.controlErrors.some(message => message.includes('control.token is no longer supported')))
+  assert.equal(badAuth.auth, null, 'an unsupported algorithm disables remote features instead of downgrading')
+  assert.equal(badAuth.receiver.enabled, false)
+  assert.ok(badAuth.configErrors.some(message => message.includes('not supported')))
+  assert.ok(badAuth.receiverErrors.some(message => message.includes('top-level auth')))
+
+  // Legacy section names: explicit migration errors, no silent behaviour.
+  const legacy = normalizeConfig({
+    control: { enabled: true, auth: 'ed25519', nodeId: 'hub', token: 'legacy-token-123456' },
+    peers: [{ id: 'winbox', publicKey: 'peer-public-key' }],
+  })
+  assert.equal(legacy.receiver.enabled, false, 'a legacy control block is not applied')
+  assert.ok(legacy.configErrors.some(message => message.includes('control was renamed to receiver')))
+  assert.ok(legacy.configErrors.some(message => message.includes('peers was split')))
 })
 
-test('ed25519 peers authenticate by signed request and public keys', async t => {
+test('an invalid top-level auth disables remote features and creates no key', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-bad-auth-'))
+  const keyFile = join(tmpdir(), `guild-bad-auth-key-${process.pid}.pem`)
+  await rm(keyFile, { force: true })
+  const fixture = makeFixture({
+    config: {
+      auth: 'dilithium',
+      receiver: { enabled: false, nodeId: 'hub', privateKeyFile: keyFile },
+      remote: [{ id: 'win', name: '渲染机', url: 'http://127.0.0.1:1' }],
+    },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+  })
+  t.after(() => {
+    for (const cleanup of fixture.cleanups) cleanup()
+    return rm(tmp, { recursive: true, force: true })
+  })
+  // No identity is generated for an unusable algorithm.
+  await assert.rejects(() => stat(keyFile), /ENOENT/u)
+  // Discovery still works locally, but any outbound call fails with the
+  // unsigned-request error instead of signing with a fallback key.
+  await assert.rejects(
+    () => fixture.tools.get('guild_publish_quest').execute({
+      workspace: 'win/local', quest: 'x', title: 'x',
+    }, fixture.exec()),
+    /出站身份未配置|签名身份未加载|not-configured/u,
+  )
+})
+
+test('targets authenticate by signed request and public keys', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-ed25519-'))
   const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
   const publisherKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
-      control: {
+      receiver: {
         enabled: true,
-        auth: 'ed25519',
         nodeId: 'win',
         nodeName: '渲染机',
         privateKeyFile: join(tmp, 'win.pem'),
-        peers: [{ id: 'linux', name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
         path: '/guild-remote/v1',
         ledgerFile: join(tmp, 'ledger.json'),
       },
+      remote: [{ id: 'linux', name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
     },
     workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
     webServer: true,
@@ -1397,14 +1449,13 @@ test('ed25519 peers authenticate by signed request and public keys', async t => 
   const publisher = makeFixture({
     config: {
       defaultPermissionPreset: null,
-      control: {
+      receiver: {
         enabled: false,
-        auth: 'ed25519',
         nodeId: 'linux',
         nodeName: '开发机',
         privateKeyFile: join(tmp, 'linux.pem'),
       },
-      peers: [{
+      remote: [{
         id: 'win',
         name: '渲染机',
         url: `http://127.0.0.1:${server.port}`,

@@ -4,7 +4,7 @@
  *
  * 分段（顺序执行，某段失败时后续依赖段会明确标注“跳过”）：
  *
- *   config  本机 profile 里的 peer 配置：url、auth、本机私钥、对端公钥
+ *   config  本机 profile 里的目标配置：url、auth、本机私钥、对端公钥
  *   dns     对端主机名解析（IP 字面量时跳过）
  *   tcp     到 host:port 的 TCP 握手
  *   http    GET {base}/identity（公开端点）：对端 nodeId、auth、公钥
@@ -104,8 +104,8 @@ function configuredPeerKey(peer) {
 }
 
 /** The local identity, read without generating anything. */
-function localIdentity(control) {
-  const file = control.privateKeyFile ?? defaultKeyFile()
+function localIdentity(receiver) {
+  const file = receiver.privateKeyFile ?? defaultKeyFile()
   let privateKey
   try {
     privateKey = createPrivateKey(readFileSync(file, 'utf8'))
@@ -189,7 +189,7 @@ async function request(url, options = {}, timeoutMs = STEP_TIMEOUT_MS) {
 function explainSignatureFailure(status, body) {
   const text = String(body?.error ?? '')
   if (status === 404) {
-    return '对端没有该 guild 控制端点。guild server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、control.enabled 或反向代理前缀'
+    return '对端没有该 guild 控制端点。guild server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、receiver.enabled 或反向代理前缀'
   }
   if (/missing X-Guild-Auth/u.test(text)) {
     return '本机出站请求没带 X-Guild-Auth：检查插件版本，Ed25519 签名应写进这一个头'
@@ -198,7 +198,7 @@ function explainSignatureFailure(status, body) {
     return '对端解析不了 X-Guild-Auth：期望 v1.<timestamp>.<nonce>.<fingerprint>.<signature>，检查中间层是否改写了请求头'
   }
   if (/is not in the trusted public-key list/u.test(text)) {
-    return '对端没有登记本机节点：把本机 node-key.pub 写进对端 peers[].publicKey（或 control.peers[].publicKey），并确认 id 等于本机 control.nodeId'
+    return '对端没有登记本机节点：把本机 node-key.pub 写进对端 remote[].publicKey，并确认 id 等于本机 receiver.nodeId'
   }
   if (/timestamp outside the allowed clock skew/u.test(text)) {
     return '对端时钟与本机偏差超过 300 秒：先对时（NTP），签名才可能通过'
@@ -213,17 +213,17 @@ function explainSignatureFailure(status, body) {
     return 'nonce 重放被拒：检查中间层是否重放了请求'
   }
   if (/missing X-Guild-Node/u.test(text)) {
-    return '本机 control.nodeId 为空：出站请求没带 X-Guild-Node'
+    return '本机 receiver.nodeId 为空：出站请求没带 X-Guild-Node'
   }
   return `对端拒绝：HTTP ${status} ${text}`
 }
 
 /**
  * Run every segment for one peer.
- * @param {{ peer: object, settings: object, control: object }} context
+ * @param {{ peer: object, settings: object, receiver: object }} context
  * @returns {Promise<{ segments: object[], ok: boolean }>}
  */
-async function diagnose({ peer, settings, control }) {
+async function diagnose({ peer, settings, receiver }) {
   const segments = []
   const push = (name, ok, detail, hint) => {
     segments.push({ name, ok, detail, ...(hint === undefined ? {} : { hint }) })
@@ -232,18 +232,18 @@ async function diagnose({ peer, settings, control }) {
   // ── config ────────────────────────────────────────────────────────────────
   const url = new URL(peer.url)
   const port = Number(url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : url.port)
-  const auth = 'ed25519'
+  const auth = settings.auth ?? 'ed25519'
   let peerKey
   try {
     peerKey = configuredPeerKey(peer)
   } catch (error) {
     push('config', false, `对端公钥无法解析：${String(error?.message ?? error)}`)
   }
-  const identity = localIdentity(control)
+  const identity = localIdentity(receiver)
   const configProblems = []
   if (identity?.error !== undefined) configProblems.push(identity.error)
   if (peerKey === undefined) {
-    configProblems.push(`peers[] (${peer.id}) 没有 publicKey/publicKeyFile：无法校验对端身份`)
+    configProblems.push(`remote[] (${peer.id}) 没有 publicKey/publicKeyFile：无法校验对端身份`)
   }
   if (configProblems.length > 0) {
     push('config', false, configProblems.join('；'))
@@ -251,7 +251,7 @@ async function diagnose({ peer, settings, control }) {
     push(
       'config',
       true,
-      `auth=${auth} node=${control.nodeId}；本机私钥 ${identity.file} ${identity.mode === undefined ? '' : `mode=${identity.mode.toString(8)}`}；`
+      `auth=${auth} node=${receiver.nodeId}；本机私钥 ${identity.file} ${identity.mode === undefined ? '' : `mode=${identity.mode.toString(8)}`}；`
       + `对端公钥 ${peerKey?.fingerprint?.slice(0, 12) ?? '?'}…`,
     )
   }
@@ -289,7 +289,7 @@ async function diagnose({ peer, settings, control }) {
         false,
         `TCP ${host}:${port} 失败：${code}`,
         code === 'ECONNREFUSED'
-          ? '端口没人监听：对端 DSH 没起、control.listen 端口不对，或被防火墙拒绝'
+          ? '端口没人监听：对端 DSH 没起、receiver.listen 端口不对，或被防火墙拒绝'
           : '检查对端是否开机、防火墙入站规则、是否在同一 LAN/VPN',
       )
     }
@@ -340,7 +340,7 @@ async function diagnose({ peer, settings, control }) {
   if (identity?.error !== undefined) {
     push('keys', false, identity.error)
   } else if (peerKey === undefined) {
-    push('keys', false, `没有对端公钥：peers[] (${peer.id}) 增 publicKey/publicKeyFile`)
+    push('keys', false, `没有对端公钥：remote[] (${peer.id}) 增 publicKey/publicKeyFile`)
   } else if (peerFacts?.publicKey !== undefined) {
     let reported
     try {
@@ -356,7 +356,7 @@ async function diagnose({ peer, settings, control }) {
         match,
         `本机 ${identity.fingerprint.slice(0, 12)}…；配置的对端公钥 ${peerKey.fingerprint.slice(0, 12)}…；`
         + `对端自报 ${reported.fingerprint.slice(0, 12)}… ${match ? '一致' : '不一致'}`,
-        match ? undefined : '配置里保存的对端公钥不是对端当前私钥的公钥：重新取 node-key.pub 更新本机 peers[].publicKey',
+        match ? undefined : '配置里保存的对端公钥不是对端当前私钥的公钥：重新取 node-key.pub 更新本机 remote[].publicKey',
       )
     }
   } else {
@@ -372,7 +372,7 @@ async function diagnose({ peer, settings, control }) {
     const path = `${(peer.path ?? '/guild-remote/v1').replace(/\/+$/u, '')}/health`
     try {
       const headers = signRequest({
-        nodeId: control.nodeId,
+        nodeId: receiver.nodeId,
         privateKey: identity.privateKey,
         fingerprint: identity.fingerprint,
         method: 'GET',
@@ -390,7 +390,7 @@ async function diagnose({ peer, settings, control }) {
   }
 
   // ── pair ──────────────────────────────────────────────────────────────────
-  const trusted = (control.trustedPeers ?? []).find(entry => entry.id === peer.id)
+  const trusted = (receiver.trustedPeers ?? []).find(entry => entry.id === peer.id)
   const peerKnown = trusted !== undefined
     && (trusted.publicKey !== undefined || trusted.publicKeyFile !== undefined)
   push(
@@ -399,7 +399,7 @@ async function diagnose({ peer, settings, control }) {
     peerKnown
       ? `本机 trust 表已登记 ${peer.id} 的公钥（入站可验签）；报告沿本机到对端的常驻事件流回来，不需要反向可达`
       : `本机 trust 表没有 ${peer.id} 的公钥：对端即使验签通过，本机也无法校验对端推送的报告`,
-    peerKnown ? undefined : `control.peers 或 peers[] 里给 ${peer.id} 加 publicKey/publicKeyFile`,
+    peerKnown ? undefined : `remote[] 里给 ${peer.id} 加 publicKey/publicKeyFile`,
   )
 
   const ok = segments.every(segment => segment.ok)
@@ -410,7 +410,7 @@ async function diagnose({ peer, settings, control }) {
 function render(context, diagnosis) {
   const pad = name => name.padEnd(6, ' ')
   const lines = [
-    `guild-doctor  ${new Date().toISOString()}  ${context.control.nodeId} → ${context.peer.id} (${context.peer.url})`,
+    `guild-doctor  ${new Date().toISOString()}  ${context.receiver.nodeId} → ${context.peer.id} (${context.peer.url})`,
   ]
   for (const segment of diagnosis.segments) {
     lines.push(`${segment.ok ? '✔' : '✖'} ${pad(segment.name)} ${segment.detail}`)
@@ -426,7 +426,7 @@ function render(context, diagnosis) {
 
 const USAGE = `用法: node scripts/guild-doctor.mjs [peer] [--json] [--config <file>] [--url <url>]
 
-  peer             peers[] 里的 id 或显示名；省略时取第一个
+  peer             remote[]/guildServer[] 里的 id 或显示名；省略时取第一个
   --json           输出机器可读 JSON（适合塞进监控/CI）
   --config <file>  profile patch 文件；默认 $DSH_PROFILE_DIR/cordis.patch.yml
   --url <url>      临时覆盖 peer.url，用来试另一个地址/端口而不用改 profile
@@ -474,19 +474,22 @@ async function main() {
     console.error(`guild-doctor: 读取 ${configFile} 失败：${String(error?.message ?? error)}`)
     process.exit(1)
   }
-  if (settings.peersErrors.length > 0) {
-    console.error(`guild-doctor: peers 配置有误：\n- ${settings.peersErrors.join('\n- ')}`)
+  const configProblems = [
+    ...settings.configErrors,
+    ...settings.remoteErrors,
+    ...settings.guildServerErrors,
+    ...settings.receiverErrors,
+  ]
+  if (configProblems.length > 0) {
+    console.error(`guild-doctor: 配置有误：\n- ${configProblems.join('\n- ')}`)
     process.exit(1)
   }
-  if (settings.controlErrors.length > 0) {
-    console.error(`guild-doctor: control 配置有误：\n- ${settings.controlErrors.join('\n- ')}`)
-    process.exit(1)
-  }
+  const targets = [...settings.remote, ...settings.guildServer]
   const peer = wanted === undefined
-    ? settings.peers[0]
-    : settings.peers.find(entry => entry.id === wanted || entry.name === wanted)
+    ? targets[0]
+    : targets.find(entry => entry.id === wanted || entry.name === wanted)
   if (peer === undefined) {
-    console.error(`guild-doctor: peers 里没有 "${wanted ?? ''}"${settings.peers.length === 0 ? '（peers 为空）' : `；可选：${settings.peers.map(entry => entry.id).join(', ')}`}`)
+    console.error(`guild-doctor: 配置里没有 "${wanted ?? ''}"${targets.length === 0 ? '（remote/guildServer 都为空）' : `；可选：${targets.map(entry => entry.id).join(', ')}`}`)
     process.exit(1)
   }
   let target = peer
@@ -505,17 +508,17 @@ async function main() {
     target = { ...peer, url: `${parsed.protocol}//${parsed.host}` }
   }
 
-  const diagnosis = await diagnose({ peer: target, settings, control: settings.control })
+  const diagnosis = await diagnose({ peer: target, settings, receiver: settings.receiver })
   console.log(options.json
     ? JSON.stringify({
         at: new Date().toISOString(),
         config: configFile,
-        node: { id: settings.control.nodeId, auth: settings.control.auth },
+        node: { id: settings.receiver.nodeId, auth: settings.auth },
         peer: { id: target.id, name: target.name, url: target.url },
         ok: diagnosis.ok,
         segments: diagnosis.segments,
       }, null, 2)
-    : render({ peer: target, control: settings.control }, diagnosis))
+    : render({ peer: target, receiver: settings.receiver }, diagnosis))
   process.exit(diagnosis.ok ? 0 : 2)
 }
 

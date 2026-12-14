@@ -102,17 +102,17 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 - **文件默认只回路径，显式 `files` 才传输。** 远端报告默认只回传 `artifacts` 的绝对
   路径、`exists/bytes`；把路径也写进 `files` 时，文件会通过对端 blob 路由传输。限额只
-  来自各自本机的 `control.maxFileBytes` / `maxFilesPerSet` / `maxFileSetBytes` 与
+  来自各自本机的 `receiver.maxFileBytes` / `maxFilesPerSet` / `maxFileSetBytes` 与
   `fileTimeoutMs`：发送端预检、接收端再校验，blob 在 `blobTtlMs` 后清理。对端不接受
   文件时请求会明确报错，不会静默丢文件；本地客户端没有 `fileUploads` 时降级为只读路径
   清单。
-- **一次发布一个目标。** `peers` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
+- **一次发布一个目标。** `remote`/`guildServer` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
   或竞价语义；这属于未来的公会服务。
 - **直连需要网络可达。** 发起端只做出站 HTTP/SSE，因此发起端在 NAT 后没问题；远端在
   NAT 后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的服务中继。控制路由默认
   明文 HTTP；公网使用必须配 TLS 或反代。
-- **接收端需要 `ctx.webServer` 或 `control.listen`。** `dsh web` 复用它的 HTTP 监听器；
-  桌面版宿主自带的 web server 只在 loopback，必须配 `control.listen` 让插件新开一个固定
+- **接收端需要 `ctx.webServer` 或 `receiver.listen`。** `dsh web` 复用它的 HTTP 监听器；
+  桌面版宿主自带的 web server 只在 loopback，必须配 `receiver.listen` 让插件新开一个固定
   LAN 端口；两者都没有的 headless/纯 `file://` 组合会记录不可用并禁用接收端。
 - **发起端需要 `sessionController`。** 没有 Session 服务的宿主只注册
   `guild_list_workspaces`；shipped `headless` profile 默认不挂载该服务，因此不能作为
@@ -122,14 +122,14 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   的 note；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
   如果用户希望主动放弃，`job_kill` 会尽力通知远端取消当前 turn；远端不可达时本地仍
   完成取消。
-- **节点密钥是 1 私钥 + n 公钥，不是 per-pair。** 每个节点一个 Ed25519 私钥，所有信任
-  它的对端保存同一个公钥；私钥泄露时生成新 keypair 并在所有对端更新。per-pair 密钥
-  未实现。
-- **签名不加密正文。** Ed25519 只保证身份/完整性；委托正文、报告仍依赖 TLS/VPN。端到端
-  payload 加密未实现。
+- **节点密钥是 1 私钥 + n 公钥，不是 per-pair。** 每个节点一个私钥（ed25519 或 rsa，
+  由顶层 `auth` 决定），所有信任它的对端保存同一个公钥；私钥泄露时生成新 keypair 并在
+  所有对端更新。per-pair 密钥未实现。
+- **签名不加密正文。** 签名（Ed25519/RSA）只保证身份/完整性；委托正文、报告仍依赖
+  TLS/VPN。端到端 payload 加密未实现。
 - **时钟偏差 > 5 分钟会拒绝签名。** 需要 NTP；错误会指出 timestamp。
-- **DSH 0.2.3 远程鉴权尚未接入。** 当前实现 `Ed25519Auth`；`control.auth` 配其他值会
-  明确报未实现并禁用路由。鉴权/权限契约已在
+- **DSH 0.2.3 远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（ed25519/rsa）；顶层
+  `auth` 配其他值会明确报错并禁用远端功能。鉴权/权限契约已在
   `lib/remote/contracts.js` 独立，接入官方实现不需要改工具或协议。
 - **SSE 使用签名头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
   端发起；未来 Web 客户端需要服务端短期凭据或 WebSocket 载体。

@@ -45,8 +45,8 @@
 ## 跨机委托
 
 - **接收端**需要 `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）来注册
-  `/guild-remote/v1` 控制路由，**或**配置 `control.listen` 让插件自己开一个 HTTP(S)
-  监听器。桌面版宿主有自己的 web server，但它绑在 loopback，必须走 `control.listen`；
+  `/guild-remote/v1` receiver 路由，**或**配置 `receiver.listen` 让插件自己开一个 HTTP(S)
+  监听器。桌面版宿主有自己的 web server，但它绑在 loopback，必须走 `receiver.listen`；
   headless/纯 `file://` 两者都没有，接收端禁用。
 - **发起端**需要 `sessionController` 来挂载六个 Session 工具；没有它时只注册
   `guild_list_workspaces`。shipped `headless` profile 默认不挂载 `sessionController`，
@@ -57,7 +57,7 @@
 - **`jobs`** 只是发起端的通知载体：远端发布时缺失会降级为 collect-only，不回滚已经
   被对端接收的委托。
 - **鉴权/权限**：控制路由只接受 Ed25519 请求签名（`X-Guild-Node` + `X-Guild-Auth`），
-  由 `Ed25519Auth` 与 `RemoteCatalogPolicy` 处理，与 DSH 浏览器 owner Cookie 无关。
+  由 `SignedRequestAuth` 与 `RemoteCatalogPolicy` 处理，与 DSH 浏览器 owner Cookie 无关。
   DSH 0.2.3 的远程鉴权实现接入时新增一个 `AuthProvider` 即可，见
   [docs/remote.md](remote.md)。
 

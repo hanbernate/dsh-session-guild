@@ -40,7 +40,7 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 - 输入：无。
 - 输出：`{ workspaces: [{ id, title, path, current, peer?, peerName?, ref? }], peers? }`。
-  未配置 `peers` 时与旧版完全一致（只有 `workspaces`）。
+  未配置 `remote[]`/`guildServer[]` 时与旧版完全一致（只有 `workspaces`）。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
 - 配了 peer 时，远端项带 `peer`/`peerName`/`ref`（`peerId/workspaceId`），可直接作为
@@ -85,7 +85,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   1. 受托会话一律用**远端**的 `defaultPermissionPreset` 启动；远端为 `null` 时回落
      `read-only`（没有调用方会话可继承）；
   2. 显式 `permission` 只是**需求声明**：写进投递文案，由接收会话按 `guild-receive` 判断；
-     它不改变起始权限，也不会因为超出 `allowedPermissions` 而被拒绝；
+      它不改变起始权限，也不会被某个“声明的权限上限”拒绝（本机已不再声明权限上限，
+      旧 `allowedPermissions` 配置键已删除，接收侧按 `guild-receive` skill 判断）；
   3. 远端 sandbox/approval 策略照常生效，需要更高权限时由那个会话里的人放行。
 - `requireApproval: true` 时，在创建任何东西之前先弹确认卡。委托人会话的审批策略
   为 `never` 时，委托会被拒绝，而不是未经确认就启动。

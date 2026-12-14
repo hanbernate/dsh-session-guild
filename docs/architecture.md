@@ -42,17 +42,19 @@ lib/tools/append.js         guild_append
 lib/tools/resume.js         guild_resume
 lib/tools/report.js         guild_report
 lib/remote/contracts.js     鉴权/权限契约（AuthProvider / PermissionPolicy / 决定类型）
-lib/remote/auth.js          Ed25519Auth（私钥签名出站；按信任对端公钥验签入站）；未来 DSH 0.2.3 的 AuthProvider 插槽
-lib/remote/keys.js          Ed25519 密钥/签名/验签/nonce（node:crypto）
+lib/remote/auth.js          SignedRequestAuth（私钥签名出站；按信任对端公钥验签入站，ed25519/rsa 各按密钥类型分派）；未来 DSH 0.2.3 的 AuthProvider 插槽
+lib/remote/keys.js          ed25519/rsa 密钥、签名、验签、nonce（node:crypto；RSA 用 PSS/SHA-256）
 lib/remote/policy.js        RemoteCatalogPolicy：远端目录与默认权限；暴露范围之外的事交给 skill
 lib/remote/protocol.js      协议版本、错误、常量时间比较、跨平台 workspace 匹配
 lib/remote/client.js        发起端 HTTP + SSE 传输（node:http/https）
-lib/remote/peers.js         peer 注册表、发现合并、目标解析、unary 操作
+lib/remote/peers.js         目标注册表（remote + guildServer 合并）、发现合并、目标解析、按 kind 分派
 lib/remote/link.js          单个 peer 的 SSE 链路与重连状态
 lib/remote/inbox.js         链路管理、事件应用、重连对账、collect 刷新
 lib/remote/apply.js         把 peer 状态写进 cache / 结算 job
 lib/remote/publish.js       发起端远端发布编排
-lib/remote/server.js        接收端控制路由（鉴权 → 权限 → 操作，SSE）
+lib/remote/server.js        接收端 receiver 路由（鉴权 → 权限 → 操作，SSE）
+lib/remote/direct.js        直连目标四路由（/workspaces、/quests、/quests/{id}、/quests/status）
+lib/remote/guild-server.js  guild server 目标契约（/availableNodes、/quests/publish、jsonbom /quests）
 lib/remote/ledger.js        questId → sessionId 幂等账本
 lib/remote/blobs.js         内容寻址的文件 blob 存储（按 peer 命名空间，TTL 清理）
 lib/remote/bus.js           报告事件总线（guild_report → SSE 订阅者）
@@ -102,7 +104,7 @@ runtime 并调用辅助方法；工具之间不互相 import。
 | `lib/tools/append.js` | `guild_append`：`in_progress` 只 steering；`completed` 先登记新一轮任务、把记录改回 `in_progress`（带 `round` / 新 `jobId`）、再投递带 `guild.quest` 块的追加消息；`cancelled`/`failed` 拒绝；已归档时拒绝并给出可执行路径（`guild_resume` 带 `questIds` 恢复后重试）。 |
 | `lib/tools/resume.js` | `guild_resume`：省略 `questIds` 时只恢复 `in_progress` 记录（与旧版一致）；显式点名 `questIds` 时也接受 `completed` 记录——归档受托会话先 unarchive，再唤醒（`completed` 的唤醒消息注明等待下一轮追加、不要主动回报），只追加 `resumedAt`/`resumeCount` 元数据，不改状态、不开轮次、不登记回报任务；运行中的跳过。 |
 | `lib/tools/report.js` | `guild_report`：受托会话回报**本轮**摘要或拒绝（同一轮只能一次）；`job` 投递结算当前轮的后台任务（不产生用户消息），找不到结算句柄时只记录并带 `note`；`prompt` 投递保持旧的消息路径并按轮次使用不同的请求身份；`outcome`/`artifacts` 支持完成/拒绝与产物路径。远端受托会话只写本机账本并发布事件，不向本地委托人投递。 |
-| `lib/remote/*` | 跨机委托：`contracts/auth/policy` 把鉴权与权限从传输中剥离；`peers/client` 负责发现、发布、状态、追加、恢复、取消；`link/inbox` 维护每个 peer 的常驻 SSE、重连与对账；`server` 在接收端 `ctx.webServer` 上提供带鉴权的控制路由（含 blob 上传/下载）；`ledger` 只保存幂等所需的 id/哈希；`blobs` 保存两次请求之间要传输的文件字节；`bus` 把 `guild_report` 推给订阅者。 |
+| `lib/remote/*` | 跨机委托：`contracts/auth/policy` 把鉴权与权限从传输中剥离；`peers` 按条目 kind 把发现/发布/状态/对账分派给 `direct`（直连四路由）或 `guild-server`（server 契约），`client` 提供 HTTP+SSE 传输；`link/inbox` 维护每个 peer 的常驻 SSE、重连与对账；`server` 在接收端 `ctx.webServer` 上提供带鉴权的 receiver 路由（含 blob 上传/下载）；`ledger` 只保存幂等所需的 id/哈希；`blobs` 保存两次请求之间要传输的文件字节；`bus` 把 `guild_report` 推给订阅者。 |
 
 ### 测试、配置与文档
 
@@ -140,7 +142,7 @@ apply(ctx, config)
          ├─ on('permission-presets/catalog-changed', 重注册)
          └─ on(archiveEvents, cascadeArchive)
   ├─ ctx.effect(() => inbox.start(); dispose => inbox.close())
-  └─ control.enabled 时 ctx.inject(['webServer'], mountRemoteControl)
+  └─ receiver.enabled 时 ctx.inject(['webServer'], mountRemoteControl)
 ```
 
 ## 状态模型
@@ -183,7 +185,7 @@ DSH 的 Session log 本身已经是可回放的持久事实。插件再维护一
   在接收端创建第二个会话。它只保存 id、workspace、权限与请求哈希，不保存委托正文或
   凭据，7 天 TTL，写入失败只告警。
 - 接收端的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它按
-  `peerId` 命名空间隔离、内容寻址、受 `control.maxBlobBytesPerPeer` 与 `blobTtlMs`
+  `peerId` 命名空间隔离、内容寻址、受 `receiver.maxBlobBytesPerPeer` 与 `blobTtlMs`
   约束，启动后和每小时清理过期项，不是可查询的委托记录。
 
 代价是：

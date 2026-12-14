@@ -21,7 +21,7 @@
 ## 结论
 
 - **0.3.0-rc.1：修复后兼容（适配器 `v3`）。** Cordis 升级到 4.0.0-rc.12 后根上下文改为 `ctx[Context.root]` 符号，
-  普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；修复前 `lib/quest-jobs.js` 的
+  普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；修复前 `lib/shared/quest-jobs.js` 的
   `receiversOf()` 读该属性，整个插件条目 `did not activate`、7 个工具一个都不注册。现已改为符号优先 + 旧属性回退
   （兼容 0.2.x 宿主与测试替身），并在真实 rc.1 宿主上验证：条目正常激活、7 个工具全部注册、适配器 `v3`。
   0.3.0 删除了 `tools.resolve/executable` 与 `{ when }`，因此按需可见不可用（7 个工具常驻），其余 `state`、
@@ -92,7 +92,7 @@ Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路�
 
 ## 适配器
 
-所有版本差异集中在 [`lib/compat.js`](lib/compat.js)，`index.js` 与 `lib/` 只调用选中适配器的接口。适配器**按运行时能力探测**（`ctx.get()` 到的服务方法、`tools` 的 API），不读版本字符串；因此只组合了部分服务的 profile 也会得到真实降级。适配器与各代际降级的说明见 [`docs/compatibility.md`](docs/compatibility.md)。
+所有版本差异集中在 [`lib/shared/compat.js`](lib/shared/compat.js)，`index.js` 与 `lib/` 只调用选中适配器的接口。适配器**按运行时能力探测**（`ctx.get()` 到的服务方法、`tools` 的 API），不读版本字符串；因此只组合了部分服务的 profile 也会得到真实降级。适配器与各代际降级的说明见 [`docs/compatibility.md`](docs/compatibility.md)。
 
 | 适配器 | 范围 | `permissionPresets.catalog` | `workingDirectory.get` | `sessionController.state` | `unarchiveSession` | `tools.when` | 归档事件 |
 |---|---|---|---|---|---|---|---|
@@ -130,11 +130,11 @@ Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路�
 ### <a id="030rc1"></a>0.3.0-rc.1 阻断与修复
 
 **现象**：`dsh web` 启动日志 `warning: 1 entry did not activate`，`session-guild (dsh-session-guild):
-Error: cannot get property "root" without inject`，调用栈指向 `lib/quest-jobs.js` 的 `receiversOf()`。
+Error: cannot get property "root" without inject`，调用栈指向 `lib/shared/quest-jobs.js` 的 `receiversOf()`。
 整个条目激活失败，7 个工具全部未注册（宿主没有 HTTP tool-list 端点，用诊断副本打印 `ctx.tools.getAll()` 确认）。
 
 **根因**：0.3.0-rc.1 把 vendored Cordis 升到 4.0.0-rc.12，根上下文只经 `ctx[Context.root]`（`Symbol.for('cordis.root')`）暴露，
-普通属性 `ctx.root` 被移除且读取时按“未 inject 的服务访问”抛错。插件全仓只有一处读取：`lib/quest-jobs.js:53`
+普通属性 `ctx.root` 被移除且读取时按“未 inject 的服务访问”抛错。插件全仓只有一处读取：`lib/shared/quest-jobs.js:53`
 `const scope = ctx?.root ?? ctx`。
 
 **最小修复**（不引入新包，兼容新旧宿主）：
@@ -169,12 +169,11 @@ export const v3Adapter = Object.freeze({
 （新增宿主包依赖；按[依赖政策](docs/architecture.md#依赖政策)需先证明净删除与边界匹配，否则先记为已知降级）。
 `modelCatalog` 在 rc.1 被删除，但插件已回退到 `llm.resolveCallConfig`（仍在），无行为变化。
 
-**验证状态**：修复已落到本仓库工作区（`lib/quest-jobs.js` 的根解析 + `lib/compat.js` 的 `v3` 适配器），并在
+**验证状态**：修复已落到本仓库工作区（`lib/shared/quest-jobs.js` 的根解析 + `lib/shared/compat.js` 的 `v3` 适配器），并在
 真实 `0.3.0-rc.1` 隔离宿主上验证：条目正常激活、无 `did not activate`、7 个工具全部注册、适配器 `v3`。
 `node --check` 与 `test/compat.test.mjs`（9/9）、`test/jobs.test.mjs`（21/21）通过；适配器选择单测覆盖
 `0.2.2+ → latest`、`0.3.0（无 toolWhen）→ v3`、`0.2.1（无 state）→ v2` 三档。
-全量 `node --test` 当前仍因另一处进行中的远端改动（`lib/remote/publish.js` 的 `host is not defined`）失败，
-与本修复无关。
+全量 `node --test` 当前 122/122 通过；目标实现拆分后的回归见最终报告。
 
 ## 能力首次出现版本
 

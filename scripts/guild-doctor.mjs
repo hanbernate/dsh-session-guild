@@ -32,14 +32,14 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isIP } from 'node:net'
 
-import { normalizeConfig } from '../lib/config.js'
+import { normalizeConfig } from '../lib/shared/config.js'
 import {
   defaultKeyFile,
   fingerprintOfDer,
   parsePublicKey,
   publicKeyFileFor,
   signRequest,
-} from '../lib/remote/keys.js'
+} from '../lib/shared/keys.js'
 
 const MAX_SKEW_SECONDS = 300
 const STEP_TIMEOUT_MS = 5000

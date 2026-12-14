@@ -3,7 +3,7 @@
 插件支持有可用 `sessionController` 的 DSH rc 线。适配器按**运行时能力探测**
 选择，从不读取版本字符串，因此只挂载了部分服务的 profile 也会得到真实降级。
 
-> 本页的 `capabilities` 是 `lib/compat.js` 对本机 DSH 宿主服务的探测结果（例如
+> 本页的 `capabilities` 是 `lib/shared/compat.js` 对本机 DSH 宿主服务的探测结果（例如
 > `sessionController`、`permissionPresets`、`tools.when`），**不是远端 wire 字段**。
 > 远端协议只带 `description` 字符串，没有 `capabilities` 对象。
 
@@ -21,7 +21,7 @@
 `accepts(capabilities)` 返回 true 的适配器生效；只读回退永远匹配。
 
 > **0.3.0-rc.1 起**：Cordis 4.0.0-rc.12 只暴露 `ctx[Context.root]`，读取普通属性 `ctx.root`
-> 会抛 `cannot get property "root" without inject`。`lib/quest-jobs.js` 的根解析已改为符号优先 +
+> 会抛 `cannot get property "root" without inject`。`lib/shared/quest-jobs.js` 的根解析已改为符号优先 +
 > 旧属性回退，因此条目可正常激活（见 [`COMPATIBILITY.md`](../COMPATIBILITY.md#030rc1)）。
 > 该版本删除了 `tools.resolve/executable` 与 `{ when }`，`latest` 不再成立，由 `v3` 接管：
 > 工具常驻，`state`、归档恢复与双归档事件级联保留。
@@ -33,7 +33,7 @@
   `workingDirectory.get`、`workspaceRegistry.unarchiveSession`，以及
   `tools.resolve/executable`（`ToolRegistrationOptions.when` 的运行时信号）。
   Agent 级的 `agents.get(sessionId).model.select` 按会话单独探测（见
-  `lib/models.js`），不进入适配器选择。
+  `lib/shared/models.js`），不进入适配器选择。
 - `guild_list_workspaces` 在所有宿主上都于 apply 时注册。
 - `permissionPresets` 是插件级 `inject` 的硬依赖；另外六个工具再等待
   `ctx.inject(['sessionController'])` 后注册。`workspaceRegistry` 不再是硬依赖：

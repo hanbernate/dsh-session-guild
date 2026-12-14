@@ -14,7 +14,7 @@ import {
   mountGuildSkills,
   parseSkillFile,
   registerGuildSkills,
-} from '../lib/skills.js'
+} from '../lib/shared/skills.js'
 
 const PACKAGED_ROOT = new URL('../skills/', import.meta.url)
 

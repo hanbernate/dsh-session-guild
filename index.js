@@ -6,20 +6,21 @@
  * This entry point owns the composition:
  * - `createHost` exposes the optional Cordis services lazily.
  * - `createRuntime` wires the shared helpers once per plugin instance.
- * - `lib/register.js` owns the tool set and its registration lifecycle.
- * - `lib/tools/*.js` holds one tool per file.
- * - `lib/skills.js` owns the bundled skills (`guild-workflow`, `guild-remote`,
+ * - `lib/tools/*.js` holds the public entry tool definitions; each one dispatches
+ *   to `lib/local`, `lib/remote` or `lib/guild-server` by target kind.
+ * - `lib/shared/*` holds the dependencies those implementations share.
+ * - `lib/tools/register.js` owns the tool set and its registration lifecycle.
+ * - `lib/shared/skills.js` owns the bundled skills (`guild-workflow`, `guild-remote`,
  *   `guild-receive`): they ship inside this package and are registered on
  *   `ctx.skills` at apply time, so installing the plugin installs the guidance
  *   and disabling it removes the guidance again.
- * - `lib/models.js` owns per-quest model selection (Agent-level first, the
+ * - `lib/shared/models.js` owns per-quest model selection (Agent-level first, the
  *   deployment-default-rewriting `selectModel` only as a reported fallback).
- * - `lib/remote/*` owns cross-machine quests: the publisher's target registry
- *   (`remote` + `guildServer`, with `direct.js` / `guild-server.js` as the two
- *   route dialects), HTTP/SSE transport and push inbox, and the receiver's
- *   authenticated inbound route. Auth and permission decisions are separate
- *   contracts in `lib/remote/contracts.js`.
- * - `lib/register.js` owns the tool set and the mount/event subscriptions.
+ * - `lib/remote/*` is the direct plugin↔plugin target (routes, ledger,
+ *   receiver); `lib/guild-server/*` is the guild-api target; the target
+ *   registry, HTTP/SSE transport, push inbox and auth/policy live in
+ *   `lib/shared/*`.
+ * - `lib/tools/register.js` owns the tool set and the mount/event subscriptions.
  *
  * State model (see docs/architecture.md):
  * - The plugin persists no quest state, with two exceptions: a receiver keeps a
@@ -33,7 +34,7 @@
  *   `guild.report` block with the round and summary, and only a legacy
  *   `prompt`-delivered report is also a `report:<questId>` (or `:r<n>`) user
  *   message. Rebuild folds these blocks in message order.
- * - `lib/cache.js` keeps the records in memory and rebuilds them on demand
+ * - `lib/shared/cache.js` keeps the records in memory and rebuilds them on demand
  *   after a restart from `Session.deriveMessages()` — no log scan.
  * - Quest status is independent of the contractor Session's state: `in_progress`
  *   until the contractor's model calls `guild_report`, even when it is
@@ -49,32 +50,34 @@
  *
  * Every rc-generation difference (permission catalog shape, working directory,
  * live state, archive restore, archive events, per-step tool visibility) lives
- * in `./lib/compat.js`; the runtime and tools only call the selected adapter.
+ * in `./lib/shared/compat.js`; the runtime and tools only call the selected adapter.
  *
  * @module dsh-session-guild
  */
 
-import { detectCapabilities, selectAdapter } from './lib/compat.js'
-import { normalizeConfig } from './lib/config.js'
-import { createModels } from './lib/models.js'
-import { createPermissions } from './lib/permissions.js'
-import { createRegistration, mountQuestTools } from './lib/register.js'
-import { createSessions } from './lib/sessions.js'
-import { mountGuildSkills } from './lib/skills.js'
-import { createQuestCache } from './lib/cache.js'
-import { createEventBus } from './lib/remote/bus.js'
-import { createPeerInbox } from './lib/remote/inbox.js'
-import { loadOrCreateIdentity } from './lib/remote/keys.js'
-import { defaultBlobDir, createBlobStore } from './lib/remote/blobs.js'
+import { detectCapabilities, selectAdapter } from './lib/shared/compat.js'
+import { normalizeConfig } from './lib/shared/config.js'
+import { createModels } from './lib/shared/models.js'
+import { createPermissions } from './lib/shared/permissions.js'
+import { createRegistration, mountQuestTools } from './lib/tools/register.js'
+import { createSessions } from './lib/shared/sessions.js'
+import { mountGuildSkills } from './lib/shared/skills.js'
+import { createQuestCache } from './lib/shared/cache.js'
+import { createEventBus } from './lib/shared/bus.js'
+import { createPeerInbox } from './lib/shared/inbox.js'
+import { loadOrCreateIdentity } from './lib/shared/keys.js'
+import { defaultBlobDir, createBlobStore } from './lib/shared/blobs.js'
 import { RemoteQuestLedger, defaultLedgerFile } from './lib/remote/ledger.js'
-import { createPeers } from './lib/remote/peers.js'
-import { createAuthProvider } from './lib/remote/auth.js'
-import { createPermissionPolicy } from './lib/remote/policy.js'
-import { mountRemoteControl } from './lib/remote/server.js'
-import { createQuestJobs } from './lib/quest-jobs.js'
+import { createPeers } from './lib/shared/peers.js'
+import { directTarget } from './lib/remote/routes.js'
+import { guildServerTarget } from './lib/guild-server/client.js'
+import { createAuthProvider } from './lib/shared/auth.js'
+import { createPermissionPolicy } from './lib/shared/policy.js'
+import { mountRemoteControl } from './lib/remote/receiver.js'
+import { createQuestJobs } from './lib/shared/quest-jobs.js'
 import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
-import { createWorkspaces } from './lib/workspaces.js'
-import { commitSignal } from './lib/signals.js'
+import { createWorkspaces } from './lib/shared/workspaces.js'
+import { commitSignal } from './lib/shared/signals.js'
 
 export const name = 'session-guild'
 
@@ -137,7 +140,7 @@ function createHost(ctx) {
 /**
  * Wire the shared helpers once per plugin instance.
  * @param {import('@deepseek-ai/cordis').Context} ctx - Host plugin context.
- * @param {import('./lib/config.js').DEFAULTS} settings - Normalized row config.
+ * @param {import('./lib/shared/config.js').DEFAULTS} settings - Normalized row config.
  */
 function createRuntime(ctx, settings) {
   const host = createHost(ctx)
@@ -175,7 +178,7 @@ function createRuntime(ctx, settings) {
       ctx.logger?.warn?.(`session-guild: signing identity is unavailable; remote quests are disabled: ${String(error)}`)
     }
   }
-  const peers = createPeers({ settings, workspaces, identity, host })
+  const peers = createPeers({ settings, workspaces, identity })
   // Receiver-side file storage. The publisher downloads report files to a
   // temporary path and never needs a store of its own.
   const blobs = receiver?.enabled === true
@@ -227,10 +230,30 @@ function createRuntime(ctx, settings) {
     // controller has no session with that id.
     cancelRemote: record => {
       const peer = peers.peerOfRecord(record)
-      return peers.cancel(peer, { questId: record.id, sessionId: record.contractorSessionId })
+      const body = { questId: record.id, sessionId: record.contractorSessionId }
+      return peers.targetKindOf(peer) === 'server'
+        ? guildServerTarget.cancel(peer, record.id, body, identity)
+        : directTarget.cancel(peer, record.id, body, identity)
     },
   })
-  const inbox = createPeerInbox({ ctx, settings, peers, cache, questJobs, identity, host })
+  const inbox = createPeerInbox({
+    ctx,
+    settings,
+    peers,
+    cache,
+    questJobs,
+    identity,
+    host,
+    statusOf: record => {
+      const peer = peers.peerOfRecord(record)
+      return peers.targetKindOf(peer) === 'server'
+        ? guildServerTarget.status(peer, record, {}, identity)
+        : directTarget.status(peer, record, {}, identity)
+    },
+    reconcileQuests: (peer, items) => peers.targetKindOf(peer) === 'server'
+      ? guildServerTarget.reconcile(peer, items, identity)
+      : directTarget.reconcile(peer, items, identity),
+  })
   /** Observation only; it never changes quest state. */
   const observeContractor = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)

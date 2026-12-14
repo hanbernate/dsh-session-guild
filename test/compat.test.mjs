@@ -26,7 +26,7 @@ import {
   v0Adapter,
   v1Adapter,
   v2Adapter,
-} from '../lib/compat.js'
+} from '../lib/shared/compat.js'
 
 const CONTROLLER = {
   create: async () => ({ sessionId: 'S' }),

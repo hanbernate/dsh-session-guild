@@ -119,7 +119,7 @@ SSE `ready`、publish 的 `client` 块）带
 自由文本 `description`（`receiver.description`，省略时等于 `nodeName`），没有
 `capabilities` 对象。插件不发 `guild`：直连目标回退到认证的 `X-Guild-Node` 作为
 报告/blob 命名空间；经 guild server 时由 server 转发时自己补 `guild`。
-`lib/compat.js` 里的宿主能力探测只服务于本地适配器选择，与远端协议无关。
+`lib/shared/compat.js` 里的宿主能力探测只服务于本地适配器选择，与远端协议无关。
 直连目标用 `GET /workspaces`、`POST /quests`、`GET /quests/{id}`、`POST /quests/status`；
 guild server 目标用 server 契约：`POST /availableNodes`、`POST /quests/publish` 和 jsonbom
 `POST /quests` 查询，插件不会向它请求 `/workspaces`、`/quests/status` 或 `/health`。
@@ -128,8 +128,9 @@ guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（
 `origin + 请求内容哈希`（重放时 `data.duplicate: true`）。`availableNodes` 支持可选的
 `group` 过滤并返回节点的 `groups`；workspace 只有 `{id, title}`，`id` 是
 `nodeId/remoteId` 路由键。
-实现按目标类型拆开：`lib/remote/direct.js`（直连四路由）、`lib/remote/guild-server.js`
-（server 契约），`lib/remote/peers.js` 按条目 `kind`（`direct` / `server`）分派。
+实现按目标类型拆开：`lib/local/tools/`（本机）、`lib/remote/tools/`（直连四路由 +
+append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`lib/tools/*`
+是公开入口工具，按目标类型分派；共享依赖在 `lib/shared/`。
 `guild_publish_quest` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
 解析为发布者主 group 并返回有效值，`access` 默认 750（owner `rwx` / 有效 group `r-x` /
 other `---`）。这套 ACL 与 sandbox `permission` 是两套概念。
@@ -311,7 +312,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   `ctx.webServer` 或 `receiver.listen`；发起端需要 `sessionController`。
 - **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
   签名请求，私钥不出本机、对端只存公钥）；鉴权/权限契约已独立在
-  `lib/remote/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
+  `lib/shared/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
 - **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <peer>` 的 `<peer>` 取
   `remote[]` / `guildServer[]` 合并列表里的 id 或显示名（省略时取第一个），按
   config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见
@@ -384,10 +385,10 @@ npm run check
 代码按职责拆分，便于逐个 review：
 
 - `index.js` — 入口、宿主门面与 runtime 组装
-- `lib/register.js` — 工具集合、注册生命周期、适配器挂载、事件订阅
+- `lib/tools/register.js` — 工具集合、注册生命周期、适配器挂载、事件订阅
 - `lib/tools/` — 每个工具一个文件
-- `lib/compat.js` — 宿主代际适配器
-- `lib/models.js` — 本地发布时的模型选择与预检（远端委托不使用）
+- `lib/shared/compat.js` — 宿主代际适配器
+- `lib/shared/models.js` — 本地发布时的模型选择与预检（远端委托不使用）
 
 ## 发布
 

@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { createQuestCache } from '../lib/cache.js'
+import { createQuestCache } from '../lib/shared/cache.js'
 
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },

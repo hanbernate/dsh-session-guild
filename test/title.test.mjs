@@ -4,8 +4,8 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { questLabel } from '../lib/records.js'
-import { questSessionTitle } from '../lib/sessions.js'
+import { questLabel } from '../lib/shared/records.js'
+import { questSessionTitle } from '../lib/shared/sessions.js'
 
 const sizeOf = text => Buffer.byteLength(text, 'utf8')
 

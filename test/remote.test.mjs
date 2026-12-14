@@ -15,9 +15,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { normalizeConfig } from '../lib/config.js'
-import { connectEvents, requestJson } from '../lib/remote/client.js'
-import { loadOrCreateIdentity } from '../lib/remote/keys.js'
+import { normalizeConfig } from '../lib/shared/config.js'
+import { connectEvents, requestJson } from '../lib/shared/client.js'
+import { loadOrCreateIdentity } from '../lib/shared/keys.js'
+import { guildServerTarget } from '../lib/guild-server/client.js'
 
 const HUB_ID = 'linux'
 const DESKTOP_ID = 'win'
@@ -608,6 +609,14 @@ test('a guild-server publish reads the envelope and server questId, filters by g
       readBody(() => respond(200, { ok: true, protocol: 1, nodes: [] }))
       return
     }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/bad-envelope/quests/publish') {
+      readBody(() => respond(200, { code: 'conflict', error: 'same content', traceId: 'trace-200' }))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/legacy/quests/publish') {
+      readBody(() => respond(200, { ok: true, protocol: 1, questId: 'q-legacy', sessionId: 'S1' }))
+      return
+    }
     fail(404, 'not-found', 'not found')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -765,7 +774,7 @@ test('a guild-server publish reads the envelope and server questId, filters by g
   }
   const probeAuth = authFor(probe, 'linux')
   await assert.rejects(
-    () => requestJson(probePeer, { method: 'POST', route: '/missing', body: {}, auth: probeAuth, envelope: true }),
+    () => requestJson(probePeer, { method: 'POST', route: '/missing', body: {}, auth: probeAuth }),
     error => {
       assert.equal(error.code, 'not-found')
       assert.equal(error.wireCode, 'not-found')
@@ -774,12 +783,14 @@ test('a guild-server publish reads the envelope and server questId, filters by g
       return true
     },
   )
+  const badPeer = { ...probePeer, path: '/guild-remote/v1/bad-envelope' }
   await assert.rejects(
-    () => requestJson(probePeer, { method: 'POST', route: '/bad-envelope', body: {}, auth: probeAuth, envelope: true }),
+    () => guildServerTarget.publish(badPeer, {}, probeAuth),
     /conflict|same content/,
   )
+  const legacyPeer = { ...probePeer, path: '/guild-remote/v1/legacy' }
   await assert.rejects(
-    () => requestJson(probePeer, { method: 'POST', route: '/legacy', body: {}, auth: probeAuth, envelope: true }),
+    () => guildServerTarget.publish(legacyPeer, {}, probeAuth),
     /统一信封/,
     'a guild-server target never falls back to the legacy ok/protocol shape',
   )

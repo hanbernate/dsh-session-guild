@@ -131,7 +131,7 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
 - 默认 `read-only`：执行计划由受托会话负责；需要写权限时由用户在那个会话里放权。
 - `defaultPermissionPreset: null` 恢复“继承调用方权限”。
 - 权限只在创建时写入一次；插件之后不会监控或回滚你的修改。
-- 权限目录的形状随宿主代际变化；`lib/compat.js` 统一成
+- 权限目录的形状随宿主代际变化；`lib/shared/compat.js` 统一成
   `{ value, name, sandbox, approval }`。
 
 ## 状态与缓存

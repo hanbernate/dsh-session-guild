@@ -118,7 +118,7 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
     `guild_list_quests` 会显示模型。
 - 本机目标用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
-- 远端目标走 `lib/remote`：`POST /quests` 由对端创建普通会话并投递；发起端记录
+- 远端目标走 `lib/remote/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由对端创建普通会话并投递；发起端记录
   `remote: { role: "client", peer, peerName, questId }`，并打开/复用该 peer 的 SSE
   链路。远端回报通过推送或 `guild_collect` 对账写回；本机没有 `jobs` 时降级为
   collect-only（对端已经接收，不能回滚发布）。

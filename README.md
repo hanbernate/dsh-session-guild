@@ -149,7 +149,7 @@ publish `client` block) carry a free-text `description`
 object. The plugin never sends a `guild` block: a direct target falls back to
 the authenticated `X-Guild-Node` for the report/blob namespace, while a guild
 server adds its own `guild` when it forwards the request. The host-capability
-detection in `lib/compat.js` is local adapter selection, unrelated to the
+detection in `lib/shared/compat.js` is local adapter selection, unrelated to the
 remote wire.
 Direct targets use `GET /workspaces`, `POST /quests`, `GET /quests/{id}` and
 `POST /quests/status`. A guild-server target uses the server contract:
@@ -162,9 +162,10 @@ no `protocol` field, and the hub generates the `questId`; idempotency is
 `availableNodes` accepts an optional `group` filter and returns each node's
 `groups`; a workspace is only `{id, title}`, and its `id` is the
 `nodeId/remoteId` routing key. The implementation is split by target type:
-`lib/remote/direct.js` (the four direct routes), `lib/remote/guild-server.js`
-(the server contract), with `lib/remote/peers.js` dispatching on the entry's
-`kind` (`direct` / `server`).
+`lib/local/tools/`, `lib/remote/tools/` (the four direct routes plus
+append/resume/cancel) and `lib/guild-server/tools/` (the guild-api v1
+contract); `lib/tools/*` are the public entry tools that dispatch, and shared
+dependencies live in `lib/shared/`.
 `guild_publish_quest` also accepts an optional ACL `group` and `access` bits.
 The server resolves an omitted group to the publisher's primary group and
 returns the effective values; `access` defaults to 750 (owner `rwx`, effective
@@ -472,9 +473,9 @@ npm run check
 The code is split so each tool can be reviewed on its own:
 
 - `index.js` — entry point, host facade, and runtime assembly
-- `lib/register.js` — tool set, registration lifecycle, adapter mount, event subscriptions
+- `lib/tools/register.js` — tool set, registration lifecycle, adapter mount, event subscriptions
 - `lib/tools/` — one file per tool
-- `lib/compat.js` — host-generation adapters
+- `lib/shared/compat.js` — host-generation adapters
 
 ## Releasing
 

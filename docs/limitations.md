@@ -130,7 +130,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - **时钟偏差 > 5 分钟会拒绝签名。** 需要 NTP；错误会指出 timestamp。
 - **DSH 0.2.3 远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（ed25519/rsa）；顶层
   `auth` 配其他值会明确报错并禁用远端功能。鉴权/权限契约已在
-  `lib/remote/contracts.js` 独立，接入官方实现不需要改工具或协议。
+  `lib/shared/contracts.js` 独立，接入官方实现不需要改工具或协议。
 - **SSE 使用签名头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
   端发起；未来 Web 客户端需要服务端短期凭据或 WebSocket 载体。
 - **公会服务、价格、能力评价未实现。** 插件只预留 `requirements/reward` 的扩展位置；

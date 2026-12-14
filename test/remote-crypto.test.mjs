@@ -19,7 +19,7 @@ import {
   parseAuthToken,
   signRequest,
   verifyRequest,
-} from '../lib/remote/keys.js'
+} from '../lib/shared/keys.js'
 
 async function identityFixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'guild-crypto-'))

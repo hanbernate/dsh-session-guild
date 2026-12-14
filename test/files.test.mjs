@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { normalizeConfig } from '../lib/config.js'
-import { createBlobStore } from '../lib/remote/blobs.js'
+import { normalizeConfig } from '../lib/shared/config.js'
+import { createBlobStore } from '../lib/shared/blobs.js'
 
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },

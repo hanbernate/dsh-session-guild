@@ -176,7 +176,7 @@ Hub 配置：
 以及 publish 请求的 `client` 块里（经 guild server 时 server 会把它补进 `guild`）；
 wire 上没有 `capabilities` 对象，也不通过它判断对端能力。
 
-> 本页说“没有 capabilities”指**远端 wire** 没有这个字段。`lib/compat.js` 里的
+> 本页说“没有 capabilities”指**远端 wire** 没有这个字段。`lib/shared/compat.js` 里的
 > `detectCapabilities` / `selectAdapter` 探测的是本机 DSH 宿主服务（sessionController、
 > tools.when 等），属于本地适配器选择，与远端协议无关，也不随本协议改名或删除。
 
@@ -380,10 +380,10 @@ skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错�
 ## 4. 鉴权与权限契约（独立于传输）
 
 ```
-lib/remote/contracts.js   GuildPrincipal / PermissionRequest / PermissionDecision / AuthProvider / PermissionPolicy
-lib/remote/keys.js        ed25519/rsa 密钥、签名、验签、nonce 缓存（node:crypto）
-lib/remote/auth.js        SignedRequestAuth（唯一的鉴权 provider，Ed25519/RSA-PSS 签名请求）
-lib/remote/policy.js      RemoteCatalogPolicy（远端目录 + 默认权限）
+lib/shared/contracts.js   GuildPrincipal / PermissionRequest / PermissionDecision / AuthProvider / PermissionPolicy
+lib/shared/keys.js        ed25519/rsa 密钥、签名、验签、nonce 缓存（node:crypto）
+lib/shared/auth.js        SignedRequestAuth（唯一的鉴权 provider，Ed25519/RSA-PSS 签名请求）
+lib/shared/policy.js      RemoteCatalogPolicy（远端目录 + 默认权限）
 ```
 
 receiver 路由只做三段：`authn → policy → operation`。
@@ -498,7 +498,7 @@ guild server 的统一响应信封：
 | POST | `/availableNodes` | — | jsonbom 查询可用节点 + 嵌套工作区 |
 | POST | `/quests` | 发布委托 | jsonbom 查询委托（替代 `/quests/status`） |
 | POST | `/quests/publish` | — | 发布委托 |
-| GET | `/quests/{questId}?sessionId=` | 单条状态/报告 | 单条查询仍可用，但插件 server-mode 用 `POST /quests` |
+| GET | `/quests/{questId}?sessionId=` | 单条状态/报告 | 无；单条读取也走 `POST /quests`（取 `data.quests[0]`） |
 | POST | `/quests/status` | 批量对账 | 无，改用 `POST /quests` |
 | GET | `/events` | SSE：`ready`、`quest.reported` | SSE：`ready`、`quest.reported` |
 | POST | `/blobs` | 上传文件（空 body 签名） | 上传文件（空 body 签名） |
@@ -507,11 +507,12 @@ guild server 的统一响应信封：
 | POST | `/quests/{questId}/resume` | 唤醒/恢复 | 唤醒/恢复 |
 | POST | `/quests/{questId}/cancel` | 取消当前 turn | 取消当前 turn |
 
-实现按目标表拆分：`lib/remote/direct.js` 是直连四路由（`GET /workspaces`、
-`POST /quests`、`GET /quests/{id}?sessionId=`、`POST /quests/status`）；
-`lib/remote/guild-server.js` 是 guild-server 契约（`POST /availableNodes`、
-`POST /quests/publish`、jsonbom `POST /quests` 单查与批量对账，全部解信封）；
-`lib/remote/peers.js` 按条目 `kind`（`'direct'` | `'server'`）分派。
+实现按目标拆成三套工具：`lib/local/tools/` 是本机实现；`lib/remote/tools/` 是直连
+plugin↔plugin（`GET /workspaces`、`POST /quests`、`GET /quests/{id}?sessionId=`、
+`POST /quests/status`、append/resume/cancel，客户端仍 mint `questId`）；
+`lib/guild-server/tools/` 是 guild-api v1（`POST /availableNodes`、`POST /quests/publish`、
+`POST /quests` 单条/批量查询，统一解信封）。`lib/tools/*` 是入口工具，按
+`targetKindOf` / `targetKindOfRecord` 分派；共用的依赖与传输在 `lib/shared/*`。
 
 ### 5.3 jsonbom（guild server）
 
@@ -593,10 +594,12 @@ guild server 的统一响应信封：
 }
 ```
 
-响应 `data.quests[]` 的元素是业务项本身，不是嵌套信封。批量里读不到的项不会失败整个
-信封，而是用 `status: "missing"` + 项级 `code`/`error` 标记；插件保持该委托
-`in_progress`，下一次对账再试。查询只按 id，不发送 `status`/`workspace`/`round`/`limit`
-这些筛选或分页字段。
+响应 `data.quests[]` 的元素是业务项本身（schema `Quest`），不是嵌套信封。单条读取也走
+`POST /quests`，取 `data.quests[0]`；`GET /quests/{questId}` 已删除。批量里读不到的项
+不会失败整个信封，而是用 `status: "missing"` + 项级 `code`/`error` 标记；不属于调用方
+的 id 也按项级 `not-found` 处理，而不是外层 404/502。插件保持该委托
+`in_progress`，下一次对账再试。查询只按 id，`questIds` 必填、最多 200 条，不发送
+`status`/`workspace`/`round`/`limit` 这些筛选或分页字段；空列表不请求，直接返回空结果。
 
 ### 5.4 发布（guild server）
 

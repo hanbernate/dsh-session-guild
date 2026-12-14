@@ -10,7 +10,7 @@ import {
   accessWithoutGroup,
   normalizeAccess,
   normalizeGroup,
-} from '../lib/access.js'
+} from '../lib/shared/access.js'
 
 test('access defaults to 750 and accepts symbolic/octal forms', () => {
   assert.deepEqual(ACCESS_DEFAULT, { owner: 'rwx', group: 'r-x', other: '---' })

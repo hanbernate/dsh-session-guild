@@ -1,0 +1,948 @@
+/**
+ * Guild-server attachment and workspace registration tests.
+ *
+ * Every test uses a local `node:http` hub: no public network, no real DSH
+ * process. The plugin instances are the same `apply()` composition the tools
+ * use, so the tests exercise the signed wire path, the blob store and the
+ * contractor/client session staging instead of mocking them.
+ */
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { apply } from '../index.js'
+import { createBlobStore } from '../lib/shared/blobs.js'
+import { loadOrCreateIdentity } from '../lib/shared/keys.js'
+import { guildServerTarget } from '../lib/guild-server/client.js'
+
+const PRESET_SPECS = {
+  'read-only': { sandbox: 'read-only', approval: 'ask' },
+  'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+}
+
+const sha256 = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`
+
+function makeSession(id, cwd) {
+  return {
+    id,
+    header: { cwd },
+    preset: undefined,
+    title: undefined,
+    messages: [],
+    deriveMessages() {
+      return this.messages
+    },
+  }
+}
+
+function makeJobs() {
+  const records = new Map()
+  let seq = 0
+  return {
+    start(spec) {
+      const id = `guild-quest-${++seq}`
+      const hooks = spec.run({ id, append() {}, updateProgress() {} })
+      const record = { id, spec, hooks, status: 'running' }
+      hooks.done.then(outcome => { record.status = outcome.status }, () => { record.status = 'failed' })
+      records.set(id, record)
+      return id
+    },
+    get(id) {
+      return records.get(id)
+    },
+    settled(id) {
+      return records.get(id).hooks.done
+    },
+    kill(id, reason) {
+      records.get(id).hooks.cancel(reason)
+    },
+  }
+}
+
+function makeCtx(services) {
+  const tools = new Map()
+  const ctx = {
+    get: name => name === 'tools' ? ctx.tools : services[name],
+    tools: {
+      register(definition) {
+        tools.set(definition.name, definition)
+        return () => { tools.delete(definition.name) }
+      },
+    },
+    effect(callback) {
+      const cleanup = callback()
+      if (typeof cleanup === 'function') services.cleanups.push(cleanup)
+    },
+    inject(deps, callback) {
+      if (deps.every(name => services[name] !== undefined)) return callback(ctx)
+      return undefined
+    },
+    on() {
+      return () => {}
+    },
+    logger: { info() {}, warn() {} },
+  }
+  return { ctx, tools }
+}
+
+function makeFixture({ config, workspaces, initialSessions = [], timeline = [], onStage } = {}) {
+  const sessions = new Map()
+  const agents = new Map()
+  for (const [id, cwd] of initialSessions) {
+    const session = makeSession(id, cwd)
+    sessions.set(id, session)
+    agents.set(id, { session })
+  }
+  const prompts = []
+  const created = []
+  const stagedFiles = []
+  const cleanups = []
+  let seq = 0
+
+  const presets = {
+    current: session => session.preset ?? 'read-only',
+    resolve: name => PRESET_SPECS[name],
+    catalog: () => ({
+      options: Object.keys(PRESET_SPECS).map(value => ({ value, name: value })),
+      defaultOptions: Object.keys(PRESET_SPECS).map(value => ({ value, name: value })),
+      defaultPreset: 'read-only',
+    }),
+    set: (session, name) => { session.preset = name },
+  }
+
+  const controller = {
+    async create(request) {
+      const workspace = workspaces.find(item => item.id === request.workspaceId)
+      const id = `R${++seq}`
+      const session = makeSession(id, workspace?.path ?? '/ws/unknown')
+      sessions.set(id, session)
+      agents.set(id, { session })
+      created.push(request)
+      timeline.push('create')
+      return { sessionId: id }
+    },
+    async prompt(request) {
+      const session = sessions.get(request.sessionId)
+      if (session === undefined) throw new Error(`no session ${request.sessionId}`)
+      prompts.push(request)
+      session.messages.push({
+        role: 'user',
+        content: request.content,
+        source: { rpcId: request.requestId },
+      })
+      return { accepted: true }
+    },
+    cancel() {
+      return { accepted: true }
+    },
+    async state() {
+      return { running: false, active: true }
+    },
+  }
+
+  const registry = {
+    list: () => workspaces.map(workspace => ({ ...workspace })),
+    get archivedSessionIds() {
+      return []
+    },
+    archiveSession() {},
+    unarchiveSession() {},
+  }
+
+  const services = {
+    workspaceRegistry: registry,
+    fileUploads: {
+      async uploadStream({ data, name }) {
+        const hash = createHash('sha256')
+        let bytes = 0
+        for await (const chunk of data) {
+          bytes += chunk.length
+          hash.update(chunk)
+        }
+        const file = { attachmentId: `sha256:${hash.digest('hex')}`, name, bytes }
+        stagedFiles.push(file)
+        timeline.push('stage')
+        onStage?.(file)
+        return { receiptId: `receipt-${stagedFiles.length}`, file }
+      },
+    },
+    sessionController: controller,
+    sessions: { get: id => sessions.get(id) },
+    agents: { get: id => agents.get(id) },
+    permissionPresets: presets,
+    sessionTitle: {
+      get: session => ({ title: session.title }),
+      rename: (session, title) => {
+        session.title = title
+        return { title }
+      },
+    },
+    approval: { overrideOf: () => undefined, request: async () => 'allowed-once' },
+    workingDirectory: { get: session => session.header.cwd },
+    sandboxPolicy: { resolve: () => ({ mode: 'read-only' }) },
+    cleanups,
+    jobs: makeJobs(),
+  }
+
+  const built = makeCtx(services)
+  apply(built.ctx, config)
+  const exec = (sessionId = 'S1') => ({
+    agent: { session: sessions.get(sessionId) },
+    signal: new AbortController().signal,
+    callId: 'call-1',
+    rootCallId: 'call-1',
+  })
+  return {
+    ...built,
+    services,
+    sessions,
+    agents,
+    prompts,
+    created,
+    stagedFiles,
+    cleanups,
+    workspaces,
+    exec,
+  }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+function envelope(data) {
+  return { code: '', error: null, traceId: null, data }
+}
+
+function failure(code, error, traceId = 'trace-test') {
+  return { code, error, traceId }
+}
+
+/**
+ * One local guild-server hub. Routes not needed by a test still answer the
+ * same unified envelope a real server would.
+ */
+function createHub({ onBlob, onBlobUpload } = {}) {
+  const requests = []
+  const workspaces = []
+  const reports = []
+  const uploads = []
+  const timeline = []
+  const quests = new Map()
+  let stream
+  let readyCount = 0
+  let blobHits = 0
+  let uploadHits = 0
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://hub.local')
+    const path = url.pathname
+    requests.push({ method: req.method, path, headers: req.headers })
+    const respond = (status, payload) => {
+      const text = `${JSON.stringify(payload)}\n`
+      res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) })
+      res.end(text)
+    }
+    const ok = (data, status = 200) => respond(status, envelope(data))
+
+    if (req.method === 'GET' && path === '/guild-remote/v1/events') {
+      readyCount += 1
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      })
+      stream = res
+      res.write(`event: ready\ndata: ${JSON.stringify({
+        node: { id: 'guild-hub', name: '社区 Hub' },
+        description: 'hub',
+      })}\n\n`)
+      res.on('close', () => {
+        if (stream === res) stream = undefined
+      })
+      return
+    }
+    if (req.method === 'POST' && path === '/guild-remote/v1/workspaces') {
+      void readBody(req).then(buffer => {
+        const body = JSON.parse(buffer.toString('utf8'))
+        workspaces.push({ body, headers: req.headers })
+        ok({ count: body.workspaces.length })
+      })
+      return
+    }
+    if (req.method === 'POST' && path === '/guild-remote/v1/availableNodes') {
+      void readBody(req).then(() => {
+        ok({
+          nodes: [{
+            id: 'winbox',
+            name: '渲染机',
+            description: '渲染节点',
+            groups: [],
+            workspaces: [{ id: 'winbox/w-video', title: 'video' }],
+          }],
+        })
+      })
+      return
+    }
+    if (req.method === 'POST' && path === '/guild-remote/v1/quests/publish') {
+      void readBody(req).then(buffer => {
+        const body = JSON.parse(buffer.toString('utf8'))
+        const questId = `q-hub-${quests.size + 1}`
+        quests.set(questId, {
+          questId,
+          status: 'in_progress',
+          round: 1,
+          group: 'primary-group',
+          access: { owner: 'rwx', group: 'r-x', other: '---' },
+        })
+        ok({ questId, duplicate: false, notes: [], relay: { targetNodeId: 'winbox' } }, 201)
+        void body
+      })
+      return
+    }
+    if (req.method === 'POST' && path === '/guild-remote/v1/quests') {
+      void readBody(req).then(buffer => {
+        const body = JSON.parse(buffer.toString('utf8'))
+        const ids = Array.isArray(body.questIds) ? body.questIds : []
+        ok({
+          quests: ids.map(id => quests.get(id) ?? {
+            questId: id,
+            status: 'in_progress',
+            round: 1,
+          }),
+        })
+      })
+      return
+    }
+    if (req.method === 'POST' && path === '/guild-remote/v1/blobs') {
+      void readBody(req).then(buffer => {
+        uploadHits += 1
+        const digest = sha256(buffer)
+        uploads.push({ digest, bytes: buffer.length, headers: req.headers, body: buffer })
+        timeline.push('upload')
+        const custom = onBlobUpload?.({ digest, bytes: buffer.length, hits: uploadHits })
+        if (custom !== undefined) {
+          respond(custom.status, custom.payload)
+          return
+        }
+        ok({ digest, bytes: buffer.length }, 201)
+      })
+      return
+    }
+    const download = /^\/guild-remote\/v1\/quests\/([^/]+)\/blobs\/(.+)$/u.exec(path)
+    if (req.method === 'GET' && download !== null) {
+      blobHits += 1
+      timeline.push('download')
+      const questId = decodeURIComponent(download[1])
+      const digest = download[2]
+      if (onBlob !== undefined) {
+        const custom = onBlob({ questId, digest, hits: blobHits })
+        if (custom !== undefined) {
+          if (custom.stream !== undefined) {
+            const bytes = custom.stream
+            res.writeHead(200, {
+              'content-type': 'application/octet-stream',
+              'content-length': bytes.length,
+              'x-guild-digest': custom.digest ?? digest,
+              'x-guild-file-name': 'spec.bin',
+              'content-disposition': 'attachment; filename="spec.bin"',
+            })
+            res.end(bytes)
+            return
+          }
+          respond(custom.status, custom.payload)
+          return
+        }
+      }
+      respond(404, failure('not-found', `no blob ${digest}`))
+      return
+    }
+    const report = /^\/guild-remote\/v1\/quests\/([^/]+)\/report$/u.exec(path)
+    if (req.method === 'POST' && report !== null) {
+      void readBody(req).then(buffer => {
+        const body = JSON.parse(buffer.toString('utf8'))
+        reports.push({ questId: report[1], body, headers: req.headers })
+        timeline.push('report')
+        ok({})
+      })
+      return
+    }
+    respond(404, failure('not-found', `unknown route ${req.method} ${path}`))
+  })
+
+  return {
+    requests,
+    workspaces,
+    reports,
+    uploads,
+    timeline,
+    quests,
+    server,
+    get readyCount() {
+      return readyCount
+    },
+    get blobHits() {
+      return blobHits
+    },
+    get uploadHits() {
+      return uploadHits
+    },
+    async listen() {
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+      return server.address().port
+    },
+    sendReady() {
+      if (stream === undefined) throw new Error('hub has no live event stream')
+      stream.write(`event: ready\ndata: ${JSON.stringify({
+        node: { id: 'guild-hub', name: '社区 Hub' },
+        description: 'hub',
+      })}\n\n`)
+    },
+    push(event) {
+      if (stream === undefined) throw new Error('hub has no live event stream')
+      stream.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    },
+    async close() {
+      stream?.end()
+      server.closeAllConnections?.()
+      await new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+async function waitFor(check, ms = 3000) {
+  const start = Date.now()
+  while (!(await check()) && Date.now() - start < ms) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  return await check()
+}
+
+async function withTimeout(promise, ms = 4000) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out waiting for settlement')), ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function authFor(identity, nodeId) {
+  return {
+    mode: 'ed25519',
+    nodeId,
+    privateKey: identity.privateKey,
+    fingerprint: identity.fingerprint,
+    publicKey: identity.publicKeyBase64,
+  }
+}
+
+async function runReport(fixture, sessionId, args) {
+  const session = fixture.sessions.get(sessionId)
+  const value = await fixture.tools.get('guild_report').execute(args, fixture.exec(sessionId))
+  session.messages.push({
+    role: 'tool',
+    toolCallId: `report-${session.messages.length}`,
+    content: fixture.tools.get('guild_report').output.render(args, value),
+  })
+  return value
+}
+
+/** Shared teardown for one plugin fixture plus one hub. */
+function cleanup(t, { fixtures = [], hub }) {
+  t.after(async () => {
+    for (const fixture of fixtures) {
+      for (const close of fixture.cleanups) {
+        try { close() } catch {}
+      }
+    }
+    await hub?.close()
+  })
+}
+
+test('every SSE ready reports the full filtered workspace set with signed headers', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-workspaces-'))
+  const hub = createHub()
+  const port = await hub.listen()
+  const workspaces = [
+    { id: 'w-a', title: 'A', path: '/ws/a' },
+    { id: 'w-b', title: 'B', path: '/ws/b' },
+  ]
+  const fixture = makeFixture({
+    config: {
+      receiver: {
+        enabled: true,
+        nodeId: 'win',
+        nodeName: '渲染机',
+        privateKeyFile: join(tmp, 'win.pem'),
+        ledgerFile: join(tmp, 'ledger.json'),
+        blobDir: join(tmp, 'blobs'),
+        // Only w-a and w-c are exposed; w-b and w-d must never be sent.
+        allowedWorkspaces: ['w-a', 'w-c'],
+      },
+      guildServer: [{
+        id: 'hub',
+        name: 'Hub',
+        url: `http://127.0.0.1:${port}`,
+        path: '/guild-remote/v1',
+        timeoutMs: 2000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces,
+  })
+  cleanup(t, { fixtures: [fixture], hub })
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+
+  assert.equal(await waitFor(() => hub.workspaces.length === 1), true, 'ready announces the workspace set')
+  const first = hub.workspaces[0]
+  assert.equal(first.headers['x-guild-node'], 'win')
+  assert.match(first.headers['x-guild-auth'], /^v1\.\d+\.[\w-]+\.[\w-]+\.[\w-]+$/u)
+  assert.deepEqual(first.body, { workspaces: [{ id: 'w-a', title: 'A' }] }, 'names only, filtered by allowedWorkspaces')
+
+  // A workspace change is re-reported on the next ready. The full set is
+  // replaced, not merged: w-a is gone and only the newly exposed w-c is sent.
+  workspaces.length = 0
+  workspaces.push(
+    { id: 'w-c', title: 'C', path: '/ws/c' },
+    { id: 'w-d', title: 'D', path: '/ws/d' },
+  )
+  hub.sendReady()
+  assert.equal(await waitFor(() => hub.workspaces.length === 2), true, 'a second ready reports again')
+  assert.deepEqual(hub.workspaces[1].body, { workspaces: [{ id: 'w-c', title: 'C' }] })
+  assert.equal(hub.readyCount, 1, 'one stream carried both ready frames')
+  assert.deepEqual(
+    hub.requests.filter(request => request.path === '/guild-remote/v1/workspaces').map(request => request.method),
+    ['POST', 'POST'],
+  )
+})
+
+test('blob download streams into the store, rejects a digest mismatch, and never retries 410', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-download-'))
+  const digest = sha256(Buffer.from('attachment-bytes'))
+  const bytes = Buffer.from('attachment-bytes')
+  let mode = 'ok'
+  let attempts = 0
+  const hub = createHub({
+    onBlob: ({ digest: requested }) => {
+      attempts += 1
+      if (mode === '410') {
+        return { status: 410, payload: failure('blob-expired', 'attachment retention passed') }
+      }
+      if (mode === 'flaky' && attempts < 3) {
+        return { status: 500, payload: failure('server', 'temporary hub failure') }
+      }
+      return {
+        stream: mode === 'mismatch' ? Buffer.alloc(bytes.length, 0x78) : bytes,
+        digest: requested,
+      }
+    },
+  })
+  const port = await hub.listen()
+  t.after(async () => {
+    await hub.close()
+    await rm(tmp, { recursive: true, force: true })
+  })
+  const identity = loadOrCreateIdentity({ file: join(tmp, 'node.pem') })
+  const auth = authFor(identity, 'win')
+  const peer = {
+    id: 'hub',
+    name: 'Hub',
+    url: `http://127.0.0.1:${port}`,
+    path: '/guild-remote/v1',
+    timeoutMs: 2000,
+  }
+  const store = createBlobStore({ root: join(tmp, 'blobs') })
+
+  const stored = await guildServerTarget.downloadBlob(peer, {
+    questId: 'q-1',
+    digest,
+    expectedBytes: bytes.length,
+    store,
+    namespace: 'hub',
+    auth,
+  })
+  assert.equal(stored.digest, digest)
+  assert.equal(stored.bytes, bytes.length)
+  assert.equal(await readFile(stored.path, 'utf8'), 'attachment-bytes')
+  assert.equal((await store.getPath('hub', digest)), stored.path)
+  const get = hub.requests.find(request => request.method === 'GET' && request.path.includes('/blobs/'))
+  assert.equal(get.path, `/guild-remote/v1/quests/q-1/blobs/${digest}`)
+  assert.match(get.headers['x-guild-auth'], /^v1\./u)
+  assert.equal(get.headers.accept, 'application/octet-stream')
+
+  // A digest mismatch is rejected and leaves no file under the promised digest.
+  mode = 'mismatch'
+  const other = sha256(Buffer.from('other-attachment'))
+  await assert.rejects(
+    () => guildServerTarget.downloadBlob(peer, {
+      questId: 'q-2',
+      digest: other,
+      expectedBytes: bytes.length,
+      store,
+      namespace: 'hub',
+      auth,
+    }),
+    error => {
+      assert.equal(error.code, 'protocol')
+      assert.match(error.message, /校验不一致|长度/)
+      return true
+    },
+  )
+  assert.equal(await store.getPath('hub', other), undefined)
+
+  // 410 is permanent: one request, and the wire code survives for the report.
+  mode = '410'
+  const before = attempts
+  await assert.rejects(
+    () => guildServerTarget.downloadBlob(peer, {
+      questId: 'q-3',
+      digest,
+      expectedBytes: bytes.length,
+      store,
+      namespace: 'hub',
+      auth,
+    }),
+    error => {
+      assert.equal(error.status, 410)
+      assert.equal(error.code, 'not-found')
+      assert.equal(error.wireCode, 'blob-expired')
+      assert.match(error.message, /blob-expired|保留期|retention/)
+      return true
+    },
+  )
+  assert.equal(attempts - before, 1, '4xx is not retried')
+
+  // 5xx is retried; the third attempt succeeds.
+  mode = 'flaky'
+  attempts = 0
+  const recovered = await guildServerTarget.downloadBlob(peer, {
+    questId: 'q-4',
+    digest,
+    expectedBytes: bytes.length,
+    store,
+    namespace: 'hub',
+    auth,
+  })
+  assert.equal(attempts, 3, '5xx is retried up to three attempts')
+  assert.equal(recovered.digest, digest)
+})
+
+test('quest.assigned pulls files before acceptQuest, and a failed pull reports declined', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-assigned-'))
+  const bytes = Buffer.from('inbound-spec')
+  const digest = sha256(bytes)
+  let blobMode = 'ok'
+  const hub = createHub({
+    onBlob: () => blobMode === 'ok'
+      ? { stream: bytes, digest }
+      : { status: 410, payload: failure('blob-expired', 'attachment retention passed') },
+  })
+  const port = await hub.listen()
+  const timeline = []
+  const fixture = makeFixture({
+    config: {
+      receiver: {
+        enabled: true,
+        nodeId: 'win',
+        nodeName: '渲染机',
+        privateKeyFile: join(tmp, 'win.pem'),
+        ledgerFile: join(tmp, 'ledger.json'),
+        blobDir: join(tmp, 'blobs'),
+      },
+      guildServer: [{
+        id: 'hub',
+        name: 'Hub',
+        url: `http://127.0.0.1:${port}`,
+        path: '/guild-remote/v1',
+        timeoutMs: 2000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
+    timeline,
+  })
+  cleanup(t, { fixtures: [fixture], hub })
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  assert.equal(await waitFor(() => hub.readyCount === 1), true, 'the receiver opens the hub event stream')
+
+  hub.push({
+    type: 'quest.assigned',
+    questId: 'q-with-file',
+    workspace: 'w-video',
+    title: '带附件委托',
+    quest: '按附件完成',
+    client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
+    guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
+    files: [{ digest, name: 'spec.bin', bytes: bytes.length }],
+  })
+  assert.equal(await waitFor(() => fixture.created.length === 1), true, 'the session is created after the file lands')
+  assert.equal(hub.blobHits, 1)
+  assert.equal(timeline.indexOf('download') < timeline.indexOf('create'), true, 'download happens before acceptQuest')
+  assert.equal(timeline.indexOf('stage') > timeline.indexOf('download'), true, 'the stored file is staged into the session')
+  assert.equal(fixture.stagedFiles[0].name, 'spec.bin')
+  assert.equal(fixture.stagedFiles[0].bytes, bytes.length)
+  assert.equal((await readFile(join(tmp, 'blobs', 'guild-hub', digest.slice(7)), 'utf8')), 'inbound-spec')
+  assert.equal(hub.reports.length, 0, 'a successful accept reports nothing')
+
+  // The same assigned event with an unavailable attachment must not create a
+  // session: it ends the quest with a declined report naming the digest.
+  blobMode = 'expired'
+  const missing = sha256(Buffer.from('missing-spec'))
+  hub.push({
+    type: 'quest.assigned',
+    questId: 'q-missing-file',
+    workspace: 'w-video',
+    title: '附件不可用',
+    quest: 'x',
+    client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
+    guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
+    files: [{ digest: missing, name: 'missing.bin', bytes: 12 }],
+  })
+  assert.equal(await waitFor(() => hub.reports.length === 1), true, 'a pull failure is reported')
+  assert.equal(fixture.created.length, 1, 'no contractor session is created on a failed pull')
+  assert.equal(hub.reports[0].questId, 'q-missing-file')
+  assert.equal(hub.reports[0].body.status, 'declined')
+  assert.match(hub.reports[0].body.summary, /附件拉取失败/u)
+  assert.match(hub.reports[0].body.summary, new RegExp(missing.slice(7, 19), 'u'))
+  assert.match(hub.reports[0].body.summary, /blob-expired|retention|410/u)
+})
+
+test('guild_report uploads files before reporting and refuses to downgrade a failed upload', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-report-files-'))
+  const hub = createHub()
+  const port = await hub.listen()
+  const fixture = makeFixture({
+    config: {
+      receiver: {
+        enabled: true,
+        nodeId: 'win',
+        nodeName: '渲染机',
+        privateKeyFile: join(tmp, 'win.pem'),
+        ledgerFile: join(tmp, 'ledger.json'),
+        blobDir: join(tmp, 'blobs'),
+      },
+      guildServer: [{
+        id: 'hub',
+        name: 'Hub',
+        url: `http://127.0.0.1:${port}`,
+        path: '/guild-remote/v1',
+        timeoutMs: 2000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
+  })
+  cleanup(t, { fixtures: [fixture], hub })
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  assert.equal(await waitFor(() => hub.readyCount === 1), true)
+
+  hub.push({
+    type: 'quest.assigned',
+    questId: 'q-report-file',
+    workspace: 'w-video',
+    title: '回报附件',
+    quest: 'x',
+    client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
+    guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
+    files: [],
+  })
+  assert.equal(await waitFor(() => fixture.created.length === 1), true)
+
+  const artifact = join(tmp, 'out.bin')
+  await writeFile(artifact, 'report-bytes')
+  const reported = await runReport(fixture, 'R1', {
+    summary: '完成',
+    artifacts: [{ path: artifact }],
+    files: [artifact],
+  })
+  assert.equal(await waitFor(() => hub.reports.length === 1), true)
+  assert.equal(hub.uploads.length, 1, 'the report uploads the file first')
+  assert.equal(hub.timeline.indexOf('upload') < hub.timeline.indexOf('report'), true)
+  const upload = hub.uploads[0]
+  assert.equal(upload.headers['content-type'], 'application/octet-stream')
+  assert.equal(upload.headers['x-guild-node'], 'win')
+  const descriptor = hub.reports[0].body.files[0]
+  assert.deepEqual(descriptor, {
+    digest: `sha256:${createHash('sha256').update('report-bytes').digest('hex')}`,
+    name: 'out.bin',
+    bytes: Buffer.byteLength('report-bytes'),
+  })
+  assert.equal(hub.reports[0].body.status, 'completed')
+  assert.equal(reported.files[0].digest, descriptor.digest)
+
+  // A failed upload throws before the report: the quest stays in_progress
+  // instead of silently downgrading to artifact locations.
+  const failing = createHub({
+    onBlobUpload: () => ({ status: 500, payload: failure('server', 'blob store down') }),
+  })
+  const failingPort = await failing.listen()
+  const other = makeFixture({
+    config: {
+      receiver: {
+        enabled: true,
+        nodeId: 'win2',
+        nodeName: '渲染机 2',
+        privateKeyFile: join(tmp, 'win2.pem'),
+        ledgerFile: join(tmp, 'ledger2.json'),
+        blobDir: join(tmp, 'blobs2'),
+      },
+      guildServer: [{
+        id: 'hub',
+        name: 'Hub',
+        url: `http://127.0.0.1:${failingPort}`,
+        path: '/guild-remote/v1',
+        timeoutMs: 2000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
+  })
+  cleanup(t, { fixtures: [other], hub: failing })
+  assert.equal(await waitFor(() => failing.readyCount === 1), true)
+  failing.push({
+    type: 'quest.assigned',
+    questId: 'q-report-fail',
+    workspace: 'w-video',
+    title: '回报失败',
+    quest: 'x',
+    client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
+    guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
+    files: [],
+  })
+  assert.equal(await waitFor(() => other.created.length === 1), true)
+  const file2 = join(tmp, 'out2.bin')
+  await writeFile(file2, 'second-report-bytes')
+  await assert.rejects(
+    () => runReport(other, 'R1', { summary: '完成', files: [file2] }),
+    /上传.*失败|blob store down/u,
+  )
+  assert.equal(failing.reports.length, 0, 'no report is sent when its files did not upload')
+  assert.equal(failing.uploadHits, 3, 'the upload is retried three times')
+})
+
+test('quest.reported files are pulled into the client session; a failed pull keeps the quest in_progress', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-reported-files-'))
+  const bytes = Buffer.from('report-attachment')
+  const digest = sha256(bytes)
+  const missingBytes = Buffer.from('missing-report-attachment')
+  const missing = sha256(missingBytes)
+  let blobMode = 'ok'
+  const hub = createHub({
+    onBlob: ({ digest: requested }) => blobMode === 'ok'
+      ? { stream: requested === missing ? missingBytes : bytes, digest: requested }
+      : { status: 410, payload: failure('blob-expired', 'attachment retention passed') },
+  })
+  const port = await hub.listen()
+  const publisher = makeFixture({
+    config: {
+      receiver: {
+        enabled: false,
+        nodeId: 'linux',
+        nodeName: '开发机',
+        privateKeyFile: join(tmp, 'linux.pem'),
+        blobDir: join(tmp, 'blobs-client'),
+      },
+      guildServer: [{
+        id: 'hub',
+        name: 'Hub',
+        url: `http://127.0.0.1:${port}`,
+        path: '/guild-remote/v1',
+        timeoutMs: 2000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+  })
+  cleanup(t, { fixtures: [publisher], hub })
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+
+  const published = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'hub/winbox/w-video',
+    quest: 'x',
+    title: '回传附件',
+  }, publisher.exec())
+  assert.equal(await waitFor(() => hub.readyCount === 1), true)
+  assert.equal(await waitFor(() => hub.quests.size === 1), true)
+  hub.quests.get(published.questId).status = 'completed'
+  hub.push({
+    type: 'quest.reported',
+    questId: published.questId,
+    round: 1,
+    status: 'completed',
+    outcome: 'completed',
+    summary: '带文件的回报',
+    artifacts: [],
+    files: [{ digest, name: 'report.bin', bytes: bytes.length }],
+  })
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.match(outcome.result, /回传文件/u)
+  assert.match(outcome.result, /report\.bin/u)
+  assert.equal(publisher.stagedFiles.some(file => file.name === 'report.bin'), true)
+  assert.equal((await readFile(join(tmp, 'blobs-client', 'hub', digest.slice(7)), 'utf8')), 'report-attachment')
+
+  // A failed pull must not settle the job or mark the quest completed.
+  blobMode = 'expired'
+  const second = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'hub/winbox/w-video',
+    quest: 'y',
+    title: '附件不可用',
+  }, publisher.exec())
+  assert.equal(await waitFor(() => hub.quests.size === 2), true)
+  hub.quests.get(second.questId).status = 'completed'
+  hub.push({
+    type: 'quest.reported',
+    questId: second.questId,
+    round: 1,
+    status: 'completed',
+    outcome: 'completed',
+    summary: '回报到了但附件没了',
+    artifacts: [],
+    files: [{ digest: missing, name: 'missing.bin', bytes: 25 }],
+  })
+  const listed = async () => {
+    const value = await publisher.tools.get('guild_list_quests').execute({}, publisher.exec())
+    return value.quests.find(quest => quest.questId === second.questId)
+  }
+  assert.equal(await waitFor(async () => {
+    const quest = await listed()
+    return quest?.note !== undefined && /附件拉取失败/u.test(quest.note)
+  }), true, 'the failed pull is visible as a note')
+  const failed = await listed()
+  assert.equal(failed.status, 'in_progress', 'a failed attachment pull never marks the quest completed')
+  assert.equal(publisher.services.jobs.get(second.jobId).status, 'running', 'the report job stays open')
+
+  const collected = await publisher.tools.get('guild_collect').execute({ questId: second.questId }, publisher.exec())
+  assert.match(collected.quests[0].note, /文件投递失败|附件/u)
+  const afterCollect = await listed()
+  assert.equal(afterCollect.status, 'in_progress')
+
+  // Once the bytes are reachable again, the same reconciliation completes the
+  // quest and settles the job: the pending descriptors were remembered.
+  blobMode = 'ok'
+  const recovered = await publisher.tools.get('guild_collect').execute({ questId: second.questId }, publisher.exec())
+  assert.equal(recovered.quests[0].status, 'completed')
+  const settled = await withTimeout(publisher.services.jobs.settled(second.jobId))
+  assert.equal(settled.status, 'completed')
+  assert.equal(publisher.stagedFiles.filter(file => file.name === 'missing.bin').length, 1)
+})

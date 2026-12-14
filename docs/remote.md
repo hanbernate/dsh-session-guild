@@ -201,7 +201,8 @@ wire 上没有 `capabilities` 对象，也不通过它判断对端能力。
 
 - **发送端预检**：`guild_publish_quest` / `guild_append`（以及直连的 `guild_report`）
   在读取文件后、上传字节前，用本机 `receiver.maxFile*` 拒绝超限的集合。guild-server 的
-  report 不传 `files`，只传 `artifacts` 位置。
+  `guild_report` 同样先经 `POST /blobs` 上传 `files`，再在 report 里只带
+  `{digest, name, bytes}` 描述符。
 - **接收端再校验**：接收端对同一个请求按它自己的 `receiver.maxFile*` 再查一次；两端
   配置不同时，以更严格的那一端为准，超限返回 `400`/`413`，不会创建会话。
 - 没有“对端能力探测”：对端不接受文件时，`/blobs` 或 `/quests` 会用
@@ -498,22 +499,25 @@ guild server 的统一响应信封：
 |---|---|---|---|
 | GET | `/identity` | 公开公钥/描述 | 无（插件不需要 server 公钥） |
 | GET | `/health` | 签名探活，仅 `guild-doctor` 使用 | 无；进程探活走 Spring Actuator |
-| GET | `/workspaces` | 暴露的工作区（仅 id/名称） | 无，改用 `POST /availableNodes` |
+| GET | `/workspaces` | 暴露的工作区（仅 id/名称） | 无，发现走 `POST /availableNodes` |
+| POST | `/workspaces` | — | 上报本机可接单工作区；全量替换，空数组表示不暴露 |
 | POST | `/availableNodes` | — | jsonbom 查询可用节点 + 嵌套工作区 |
 | POST | `/quests` | 发布委托 | jsonbom 查询委托（替代 `/quests/status`） |
 | POST | `/quests/publish` | — | 发布委托 |
 | GET | `/quests/{questId}?sessionId=` | 单条状态/报告 | 无；单条读取也走 `POST /quests`（取 `data.quests[0]`） |
 | POST | `/quests/status` | 批量对账 | 无，改用 `POST /quests` |
 | GET | `/events` | SSE：`ready`、`quest.reported` | SSE：`ready`、`quest.assigned`、`quest.appended`、`quest.resumed`、`blob.uploaded`、`quest.reported` |
-| POST | `/blobs` | 上传文件（空 body 签名） | 上传文件（空 body 签名；只服务 publish/append 入站附件） |
-| GET | `/blobs/{digest}` | 下载调用方命名空间 | **无**：Hub 不保存产物、不提供下载 |
+| POST | `/blobs` | 上传文件（空 body 签名） | 上传文件（空 body 签名；publish/append/report 的附件） |
+| GET | `/blobs/{digest}` | 下载调用方命名空间 | — |
+| GET | `/quests/{questId}/blobs/{digest}` | — | 按 quest 读权限拉取该委托的附件 |
 | POST | `/quests/{questId}/append` | 追加/开下一轮 | 追加/开下一轮（body 不带 `sessionId`） |
 | POST | `/quests/{questId}/resume` | 唤醒/恢复 | 唤醒/恢复（body 可为 `{}`） |
-| POST | `/quests/{questId}/report` | — | 接收方回报一轮（`{round, status, summary, artifacts}`，`data` 为 `{}`） |
+| POST | `/quests/{questId}/report` | — | 接收方回报一轮（`{round, status, summary, artifacts, files?}`，`data` 为 `{}`） |
 
-guild-server 共 8 个端点：`POST /availableNodes`、`POST /quests`、`POST /quests/publish`、
-`POST /quests/{questId}/append`、`POST /quests/{questId}/resume`、
-`POST /quests/{questId}/report`、`GET /events`、`POST /blobs`。没有 download、没有 cancel。
+guild-server 共 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /quests`、
+`POST /quests/publish`、`POST /quests/{questId}/append`、
+`POST /quests/{questId}/resume`、`POST /quests/{questId}/report`、`GET /events`、
+`POST /blobs`、`GET /quests/{questId}/blobs/{digest}`。没有 cancel。
 
 实现按目标拆成三套工具：`lib/local/tools/` 是本机实现；`lib/remote/tools/` 是直连
 plugin↔plugin（`GET /workspaces`、`POST /quests`、`GET /quests/{id}?sessionId=`、
@@ -526,7 +530,8 @@ plugin↔plugin（`GET /workspaces`、`POST /quests`、`GET /quests/{id}?session
 
 ### 5.3 jsonbom（guild server）
 
-插件只发送下面的结构，不引入 Java 库，也不请求 `/workspaces` 或 `/quests/status`。
+插件只发送下面的结构，不引入 Java 库。它**不**请求 `/quests/status`；工作区用自己的
+快照路由 `POST /workspaces` 上报，附件由 `GET /quests/{questId}/blobs/{digest}` 拉取。
 `bom` 里出现的字段才会被 server 填充；嵌套对象（`workspaces`/`artifacts`/`files`）
 同样按树投影。`nodeId`、`group` 是普通筛选字段，**不放进 `bom`**。
 
@@ -699,6 +704,7 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `que
   "status": "completed",       // 只能是 completed / declined
   "summary": "渲染完成",
   "artifacts": [{ "path": "/out/trailer.mp4", "exists": true, "bytes": 12345 }],
+  "files": [{ "digest": "sha256:…", "name": "trailer.mp4", "bytes": 12345 }],
   "truncated": false
 }
 ```
@@ -712,7 +718,52 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `que
 `questId` 在 body 里可选，路径参数是权威；body 没有 `sessionId`，接收方从自己的
 `questId → 会话` 台账解析。append 的 `round` 是发起方要打开的轮次；服务端不再回显，
 插件以本地轮次为准。report 是接收方回报的唯一入口；`artifacts` 只给位置
-（`path` / `exists` / `bytes`），不带文件字节；`sessionId` 不在任何一侧的 wire 上出现。
+（`path` / `exists` / `bytes`），不带文件字节；`files` 只给
+`digest/name/bytes`，字节必须先经 `POST /blobs` 上传。`sessionId` 不在任何一侧的
+wire 上出现。
+
+### 5.6 工作区上报与附件拉取
+
+**工作区（`POST /workspaces`）**：链路 `ready` 后，插件把本机可接单的工作区全量上报：
+
+```json
+{
+  "workspaces": [
+    { "id": "6b0e6f0e-…", "title": "渲染管线" }
+  ]
+}
+```
+
+- 全量替换：列表里没有的工作区会从 hub 的发现结果中消失；空数组表示当前不暴露任何
+  工作区（`receiver.enabled` 为假时插件上报空数组）。上限 500。
+- 数据来源与直连的 `GET /workspaces` 一致：`registry.list()` 按
+  `receiver.allowedWorkspaces` 过滤，只发 `id` 和 `title`，**不发路径**。
+- 成功信封 `data` 是 `{count}`，`code` 必须为空串。每次 SSE `ready`（含重连）都上报
+  一次。工作区注册表没有变更事件可供插件订阅，因此目前只在 `ready` 上报，不额外轮询。
+- 旧 hub 没有该路由时返回 404；插件只记一条 warning，链路与对账照常继续。
+
+**附件拉取（`GET /quests/{questId}/blobs/{digest}`）**：SSE 只带
+`files: [{digest, name, bytes}]`，字节由接收方主动拉取：
+
+```http
+GET /guild-remote/v1/quests/q-1a2b3c4d/blobs/sha256:<64hex>
+X-Guild-Node: winbox
+X-Guild-Auth: v1.<ts>.<nonce>.<fingerprint>.<signature>   # 签名覆盖空 body
+```
+
+- 响应是 `application/octet-stream`，带 `X-Guild-Digest`、`X-Guild-File-Name`、
+  `Content-Disposition` 与 `Content-Length`。
+- 插件流式写入本机 blob store（`$DSH_HOME/session-guild/blobs/<hubId>/<sha256>`），
+  边写边算 SHA-256，并用描述符的 `bytes` 与实际长度再校验；不一致就删掉临时文件并
+  拒绝。不会把整文件读进内存。
+- 4xx 分类：`401/403` 无读权限；`404` 不存在或未与该 quest 关联；`410`
+  `blob-expired`（附件保留期已过）。这些都不重试。`5xx`、超时与网络错误重试 3 次，
+  指数退避（200ms、400ms）。
+- 接收方处理 `quest.assigned` 时，先规范化 `event.files`，把本地缺失的 digest
+  逐个拉取、校验、落库，全部就绪后才调用 `acceptQuest` 建会话；任一下载失败则不建
+  会话，并用 `POST /quests/{questId}/report` 发一条 `status: "declined"` 的报告
+  （summary 写明“附件拉取失败 + digest/原因”），让委托结束而不是悬挂。
+- 接收方处理 `quest.appended` 带 `files` 时同理：先补齐附件再投递该轮。
 
 错误码：`request` / `unauthorized` / `forbidden` / `not-found` / `conflict` /
 `unreachable` / `timeout` / `server` 等；Hub 还可以返回 `node-offline`、
@@ -745,23 +796,25 @@ data: {"type":"blob.uploaded","digest":"sha256:…","name":"spec.pdf","bytes":12
 
 # 发起方
 event: quest.reported
-data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed","summary":"…","artifacts":[…]}
+data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed","summary":"…","artifacts":[…],"files":[{"digest":"sha256:…","name":"trailer.mp4","bytes":12345}]}
 ```
 
 - 接收方收到 `quest.assigned` 后在自己的本地台账里建立 `questId → 会话`，用
   `quest.appended` / `quest.resumed` 唤醒同一个会话，并只通过
   `POST /quests/{questId}/report` 回报。事件里没有受托会话 `sessionId`
   （`client.sessionId` 是发起方自己的会话，仅用于展示来源）。
-- `blob.uploaded` 是通知，不是取文件指令：Hub 自己把字节交给目标节点，没有下载端点；
-  接收方不因它发起下载。目标节点把字节按 `guild.nodeId` 命名空间放进本机 blob 存储；
-  `quest.assigned.files` 只带 `digest/name/bytes` 元数据，接收方按 digest 取本地副本。
+- `blob.uploaded` 是通知，不是取文件指令：真正触发下载的是引用该 digest 的
+  `quest.assigned` / `quest.appended` / `quest.reported`。接收方按
+  `GET /quests/{questId}/blobs/{digest}` 把字节拉进本机 blob store（命名空间用
+  `guild.nodeId`），发起方拉回时用 guild 目标自己的 id 作命名空间。
+  `quest.assigned.files` 只带 `digest/name/bytes` 元数据。
 - 远端 `guild_report` 在**同一进程内**把事件发给该连接；正常路径没有轮询。
 - guild server 的 `ready` 带 `node` 与 `description`（自由文本），不发送 `protocol`
   或 `capabilities`；直连插件的 `ready` 仍可能带 legacy `protocol` 字段，客户端忽略它。
   节点是否可用只看链路状态（`ready`/断线/重连）与 status 对账，不做健康检查轮询。
 - 连接断开后退避重连；**每次 `ready` 做一次批量对账**（直连 `POST /quests/status`，
-  server-mode `POST /quests` 查询），补上
-  断线期间漏掉的事件，然后继续等推送。
+  server-mode `POST /quests` 查询），并（server-mode）先用 `POST /workspaces`
+  重报本机工作区，补上断线期间漏掉的事件，然后继续等推送。
 - `guild_collect` 仍可随时强制一次单条对账，用于用户主动查询、重启恢复或链路异常。
 - **离线不自动判失败**：断开期间委托保持 `in_progress`，记录只带一条“远端离线/重连中”
   的可见 note；远端恢复并完成后，推送或对账会把状态置为 `completed` 并结算回报任务。
@@ -787,28 +840,38 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 - `outcome`：`completed`（默认）或 `declined`；拒绝时 `summary` 即原因。
 - `artifacts`：在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；路径不存在也
   不阻断回报，但会标 `exists:false`。
-- 默认只回传**远端路径 + 存在性/大小**。直连插件仍可把路径写进 `files` 走 blob 路由；
-  guild-server 的 report 没有 `files` 字段，Hub 也不保存产物：把产物位置写进
-  `artifacts`，由发起方按位置自取（见 [文件传输（blob 路由）](#文件传输blob-路由)）。
+- 默认只回传**远端路径 + 存在性/大小**（`artifacts`）。需要把文件本体交给发起方时，
+  把绝对路径写进 `files`：直连插件走对端 blob 路由；guild-server 先 `POST /blobs`
+  上传，再在 report 里带 `files` 描述符，发起方按
+  `GET /quests/{questId}/blobs/{digest}` 拉取（见
+  [文件传输（blob 路由）](#文件传输blob-路由)）。
 - 本地委托同样支持 `outcome` / `artifacts`，行为对称。
 
 ### 文件传输（blob 路由）
 
-显式 `files` 时，字节通过控制面单独传输，JSON 请求只带元数据：
+显式 `files` 时，字节通过控制面单独传输，JSON 请求只带元数据。**文本/摘要/产物位置
+走 SSE，附件字节一律走拉取**：
 
 - `POST {path}/blobs`：原始字节流，一个文件一次。签名使用空 body，**先验签、后读 body**；
   接收端边收边算 sha256，落在 `<DSH_HOME>/session-guild/blobs/<peerId>/<sha256hex>`，
   直连方言返回顶层 `{digest, bytes}`；guild-server 返回信封，`data` 是
   `{digest, bytes}`。发起端用自己算的哈希核对。
-- `GET {path}/blobs/<digest>`：**仅直连插件**提供，只读调用方自己的命名空间；guild server
-  没有这个端点（Hub 不保存产物）。
+- `GET {path}/blobs/<digest>`：**仅直连插件**提供，只读调用方自己的命名空间。
+- `GET {path}/quests/{questId}/blobs/{digest}`：guild server 的附件下载端点；调用方必须
+  能读该 quest，签名同样覆盖空 body。响应是 `application/octet-stream`，带
+  `X-Guild-Digest` / `X-Guild-File-Name` / `Content-Disposition` / `Content-Length`；
+  插件流式写入 `<DSH_HOME>/session-guild/blobs/<hubId>/<sha256hex>` 并校验 SHA-256 与
+  长度。`401/403` 无读权限、`404` 未关联、`410` `blob-expired` 都不重试；`5xx`/超时/
+  网络错误重试 3 次。
 - 发布/追加请求带 `files: [{digest, name, bytes}]`；接收端从 blob 存储通过
   `fileUploads.uploadStream` staging 到新会话后再投递。请求 hash 包含文件元数据，
   重试同内容幂等、改内容 409。
-- 报告回传：**仅直连插件**支持。受托端把文件写进 `blobs/<guild.nodeId>/`（没有
-  `guild` 时回退到认证 principal 的命名空间）；发起端拉取并校验后 staging 到客户端
-  会话，再结算 job。guild-server 的报告没有 `files`，更新后的 `QuestReportedEvent`
-  也只有 `artifacts`；有二进制产出时在 report 里给约定位置，由发起方按位置自取。
+- 报告回传：直连插件把文件写进 `blobs/<guild.nodeId>/`（没有 `guild` 时回退到认证
+  principal 的命名空间）；guild-server 的 `guild_report` 先 `POST /blobs` 上传，
+  report body 带 `files: [{digest,name,bytes}]`，发起端收到 `quest.reported.files`
+  后拉取、校验、落库，再 staging 到客户端会话并结算 job。附件拉取失败时**不**结算
+  job、不把委托标成 `completed`，记录保持 `in_progress` 且在 `note` 里写原因；下一次
+  链路 `ready` 或 `guild_collect` 会重试。
 - **没有能力探测**：`/identity`、`/health`（仅直连插件）、`ready` 都不带文件限额或 `capabilities`；
   发送端用本机 `receiver.maxFile*` 预检，接收端用本机 `receiver.maxFile*` 再校验。
 - 限额：`receiver.maxFileBytes`（默认 64 MiB）、`maxFilesPerSet`（默认 20）、

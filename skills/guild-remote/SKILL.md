@@ -129,7 +129,8 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
 
 ## 限制
 
-- 文件不跨机；无端到端加密（签名只保证身份与完整性，正文靠 TLS/VPN）。
+- 文件默认只给路径；显式 `files` 才传字节（直连走对端 blob 路由，guild-server 走
+  Hub 上传 + 拉取）。无端到端加密（签名只保证身份与完整性，正文靠 TLS/VPN）。
 - 一次发布一个目标：没有广播、竞价、撮合或评价。
 - 发起端需要 `sessionController`；接收端需要 `ctx.webServer` 或 `receiver.listen`。
 - 节点密钥是 1 私钥 + n 公钥，不是 per-pair；私钥泄露就换 keypair 并更新所有对端。

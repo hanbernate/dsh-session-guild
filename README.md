@@ -152,11 +152,14 @@ server adds its own `guild` when it forwards the request. The host-capability
 detection in `lib/shared/compat.js` is local adapter selection, unrelated to the
 remote wire.
 Direct targets use `GET /workspaces`, `POST /quests`, `GET /quests/{id}` and
-`POST /quests/status`. A guild-server target uses the server contract's eight
-endpoints: `POST /availableNodes`, `POST /quests/publish`, jsonbom `POST /quests`
-queries, append/resume, the receiver's `POST /quests/{questId}/report`, `GET /events`
-and `POST /blobs`; it never receives `/workspaces`, `/quests/status`, `/health`,
-`/blobs/{digest}` or a cancel route from this plugin. Every guild-server response is the unified
+`POST /quests/status`. A guild-server target uses the server contract's ten
+endpoints: `POST /availableNodes`, `POST /workspaces`, `POST /quests/publish`,
+jsonbom `POST /quests` queries, append/resume, the receiver's
+`POST /quests/{questId}/report`, `GET /events`, `POST /blobs` and
+`GET /quests/{questId}/blobs/{digest}`; it never receives `/quests/status`,
+`/health` or a cancel route from this plugin. Every `ready` frame first
+republishes this node's workspaces with `POST /workspaces` (full replacement,
+names only), then runs one `POST /quests` reconciliation. Every guild-server response is the unified
 `{code, error, traceId, data}` envelope (success is `code: ""`), requests carry
 no `protocol` field, and the hub generates the `questId`; idempotency is
 `origin + request content hash` (`data.duplicate: true` on replay).
@@ -204,9 +207,11 @@ peer leaves the quest `in_progress` and is reconciled on reconnect — never
 failed automatically. `guild_report` gains `outcome` (`completed`/`declined`)
 and `artifacts`: a receiver declines with the same tool, and artifacts travel
 as remote absolute paths plus existence/size by default; pass those paths in `files` to
-transfer the bytes themselves over a direct peer link. A guild-server quest has
-no report-file transfer: the hub stores no artifacts, so `artifacts` carries the
-agreed location and the initiator fetches the bytes itself.
+transfer the bytes themselves. A direct peer receives them over its blob route;
+a guild-server receiver uploads them with `POST /blobs`, puts descriptors in the
+report, and the initiator pulls them with
+`GET /quests/{questId}/blobs/{digest}`. Text (summary and artifact locations)
+travels on SSE; attachment bytes never do.
 
 Acceptance rules live in the `guild-receive` skill, which ships inside the
 package: at load time the plugin registers `guild-workflow` (how the tools fit

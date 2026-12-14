@@ -179,9 +179,12 @@ function createRuntime(ctx, settings) {
     }
   }
   const peers = createPeers({ settings, workspaces, identity })
-  // Receiver-side file storage. The publisher downloads report files to a
-  // temporary path and never needs a store of its own.
-  const blobs = receiver?.enabled === true
+  // File storage. The receiver needs it to hold bytes a peer staged before a
+  // quest is accepted; an initiating node needs it to pull guild-server
+  // attachments (`quest.assigned.files` on the receiving side,
+  // `quest.reported.files` on the initiating side). A direct publisher still
+  // downloads report files to a temporary path.
+  const blobs = receiver?.enabled === true || (settings.guildServer?.length ?? 0) > 0
     ? createBlobStore({
         root: receiver.blobDir ?? defaultBlobDir(),
         ttlMs: receiver.blobTtlMs,
@@ -266,6 +269,7 @@ function createRuntime(ctx, settings) {
     identity,
     host,
     serverControl,
+    blobs,
     statusOf: record => {
       const peer = peers.peerOfRecord(record)
       return peers.targetKindOf(peer) === 'server'

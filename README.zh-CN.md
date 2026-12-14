@@ -121,10 +121,12 @@ SSE `ready`、publish 的 `client` 块）带
 报告/blob 命名空间；经 guild server 时由 server 转发时自己补 `guild`。
 `lib/shared/compat.js` 里的宿主能力探测只服务于本地适配器选择，与远端协议无关。
 直连目标用 `GET /workspaces`、`POST /quests`、`GET /quests/{id}`、`POST /quests/status`；
-guild server 目标用 server 契约的 8 个端点：`POST /availableNodes`、`POST /quests/publish`、
-jsonbom `POST /quests` 查询、append/resume、接收方上行 `POST /quests/{questId}/report`、
-`GET /events` 与 `POST /blobs`；插件不会向它请求 `/workspaces`、`/quests/status`、
-`/health`、`/blobs/{digest}` 或 cancel。
+guild server 目标用 server 契约的 10 个端点：`POST /availableNodes`、`POST /workspaces`、
+`POST /quests/publish`、jsonbom `POST /quests` 查询、append/resume、接收方上行
+`POST /quests/{questId}/report`、`GET /events`、`POST /blobs` 与
+`GET /quests/{questId}/blobs/{digest}`；插件不会向它请求 `/quests/status`、`/health`
+或 cancel。链路每次 `ready` 都先 `POST /workspaces` 全量上报本机可接单工作区，再做一次
+`POST /quests` 对账。
 guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（成功时
 `code: ""`），请求不带 `protocol` 字段，`questId` 由 Hub 生成；幂等键是
 `origin + 请求内容哈希`（重放时 `data.duplicate: true`）。`availableNodes` 支持可选的
@@ -160,7 +162,9 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 判失败**。`guild_report` 新增 `outcome`（`completed`/`declined`）与 `artifacts`：接收方
 用同一个工具拒收，产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
 的 `files` 时，文件会跨机传输（发送端按本机 `receiver.maxFileBytes` 等限额预检，
-接收端再按本机配置校验）。
+接收端再按本机配置校验）。guild-server 也是同一条规则：附件字节先
+`POST /blobs` 上传，发起方按描述符从 `GET /quests/{questId}/blobs/{digest}` 拉取；
+**文本/摘要/产物位置走 SSE，附件字节走拉取**。
 
 接收规则以 `guild-receive` skill 表达，它**随插件安装**：插件加载时向宿主的 skill 注册表注册
 `guild-workflow`（工具之间如何配合）、`guild-remote`（配对与排错）、`guild-receive`（接收

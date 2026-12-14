@@ -196,8 +196,10 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 - 输入：`summary`（必填，不能为空）、`outcome`（可选，`completed`/`declined`，默认
   `completed`）、`artifacts`（可选，`[{ path, description? }]`，路径元数据）、
-  `files`（可选，绝对路径清单，传输文件本体；**仅直连/本机**——guild-server 的 report
-  没有 `files`，Hub 不保存产物，二进制产出只给 `artifacts` 位置）。
+  `files`（可选，绝对路径清单，传输文件本体）。本机委托作为只读附件 staging；直连
+  远端走对端 blob 路由；guild-server 先 `POST /blobs` 上传，report 里带
+  `{digest,name,bytes}`，发起方按 `GET /quests/{questId}/blobs/{digest}` 拉取。
+  **文本/摘要/产物位置走 SSE，附件字节走拉取**。
 - 只有收到过委托的受托会话可以回报。
 - **一轮一次**：同一轮重复回报会被拒绝。`guild_append` 开的下一轮可以再报一次。
 - **按委托正文的回报要求执行。** 如果 `quest` 要求先给用户确认，就把摘要与待确认事项

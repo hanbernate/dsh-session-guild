@@ -13,8 +13,9 @@
 > 在 `0.2.2-rc.5` 上复核。**0.0.3 新增跨机委托**：本机行为不变，新增接收端
 > `ctx.webServer` 控制路由、发起端 SSE 链路、鉴权/权限契约与幂等账本；2026-12-12 在
 > `0.2.2-rc.5` 上用两个隔离 `DSH_HOME`/两个 web 实例跑通“发布 → 远端普通会话 →
-> 模型执行 → `guild_report` 含 artifacts → 发起端回收”。套件 117/117（2026-12-13 本地
-> `node --test`，含跨机、文件与签名/重放用例）。跨机 E2E 记录见 [docs/remote.md](docs/remote.md)。
+> 模型执行 → `guild_report` 含 artifacts → 发起端回收”。套件 127/127（2026-12-14 本地
+> `node --test`，含跨机、文件、签名/重放，以及 guild-server 工作区上报与附件拉取用例）。
+> 跨机 E2E 记录见 [docs/remote.md](docs/remote.md)。
 测试日期：2026-11-15（完整矩阵）；复核日期：2026-11-19（`0.2.2-rc.5`，0.0.2）、2026-12-13（`0.3.0-rc.1`，0.0.3：根解析修复 + `v3` 适配器，见 [0.3.0 阻断与修复](#030rc1)）
 测试环境：npm 发布的各 DSH rc 包，每个版本使用独立 `DSH_HOME`、私有 store 与非 3080 端口。生产 checkout 与 3080 服务全程未触碰；一次性产物不属于本仓库。`0.3.0-rc.1` 起 DSH 要求 Node ≥ 24.22.3，验证使用隔离的 Node 24.24.0。
 
@@ -66,16 +67,24 @@ DSH 0.2.3 的远程鉴权实现接入时替换 `AuthProvider`，不改工具与�
 `guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
 `X-Guild-Node` + `X-Guild-Auth`；远端 wire 不带 `mode` / `selection`。
 直连对端使用 `GET /workspaces`、`POST /quests`、`POST /quests/status`；server-mode 使用
-guild-api v1 的 8 个端点：`POST /availableNodes`、`POST /quests/publish`、jsonbom
-`POST /quests` 查询、append/resume、接收方上行 `POST /quests/{questId}/report`、
-`GET /events`、`POST /blobs`；不请求 `/workspaces`、`/quests/status`、`/health`、
-`/blobs/{digest}` 或 cancel。guild-server 响应统一为
+guild-api v1 的 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /quests/publish`、
+jsonbom `POST /quests` 查询、append/resume、接收方上行
+`POST /quests/{questId}/report`、`GET /events`、`POST /blobs`、
+`GET /quests/{questId}/blobs/{digest}`；不请求 `/quests/status`、`/health` 或 cancel。
+guild-server 响应统一为
 `{code, error, traceId, data}` 信封（成功 `code: ""`），请求不带 `protocol`、客户端
 `questId`（由 Hub 生成）或受托会话 `sessionId`，幂等键是 origin + 请求内容哈希；
 `availableNodes` 支持 `group` 过滤并返回节点的 `groups`，workspace 只有 `{id, title}`。
+链路每次 `ready`（含重连）先向 Hub `POST /workspaces` 全量上报本机可接单工作区（来源与
+直连 `GET /workspaces` 一致：`registry.list()` 按 `receiver.allowedWorkspaces` 过滤，
+只发 `id`/`title`，空数组表示不暴露；上限 500；旧 Hub 404 只记日志），再做一次
+`POST /quests` 对账。工作区注册表没有变更事件可订阅，所以目前只在 `ready` 上报。
 接收方通过 `GET /events` 处理 `quest.assigned` / `quest.appended` / `quest.resumed` /
-`blob.uploaded`，发起方在同一流上收 `quest.reported`；`blob.uploaded` 只是通知，没有
-下载端点。ACL 的 `group` 可省略（server 解析 owner 主 group，有效值从 `POST /quests`
+`blob.uploaded`，发起方在同一流上收 `quest.reported`。**文本/摘要/产物位置走 SSE，
+附件字节不走 SSE**：接收方按 `quest.assigned.files` / `quest.appended.files` 从
+`GET /quests/{questId}/blobs/{digest}` 拉取并校验后落进本机 blob store；发起方收到
+`quest.reported.files` 同样拉取后再 staging 到客户端会话。`blob.uploaded` 只是通知，
+不触发下载。ACL 的 `group` 可省略（server 解析 owner 主 group，有效值从 `POST /quests`
 的 `Quest.group` / `Quest.access` 读取）；`access` 默认 750（owner rwx / 有效 group
 r-x / other ---），与 sandbox `permission` 是两套概念；实际授予的 permission 没有 wire
 出口。
@@ -86,7 +95,7 @@ r-x / other ---），与 sandbox `permission` 是两套概念；实际授予的 
 |---|---|---|
 | `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进目标会话 | 本机：降级为只读路径清单 + note；远端接收端：带文件的发布在创建会话前明确拒绝 |
 | `ctx.attachments.readFileStream` / `ctx.fs` | 读取触发消息里的附件或显式路径 | 附件读取失败或路径不可读时，整个调用失败，不产生半成品 |
-| 对端 blob 路由（本插件同版本） | 跨机传输文件字节 | 对端 `/blobs` 或 `/quests` 明确拒绝，不静默丢文件；纯文本委托不受影响 |
+| 对端 blob 路由（本插件同版本） | 跨机传输文件字节；guild server 走 `POST /blobs` 上传 + `GET /quests/{questId}/blobs/{digest}` 拉取 | 对端 `/blobs`、`/quests` 或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
 | `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.blobTtlMs` | 接收端开关、限额与 blob 保留 | `receiver.acceptFiles: false` 视为不支持文件 |
 
 `fileUploads`/`attachments` 从 DSH 0.1.5-rc.1 起可用（与本插件 engines 下限一致）；

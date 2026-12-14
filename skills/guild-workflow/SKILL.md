@@ -1,7 +1,7 @@
 ---
 name: guild-workflow
 description: How the dsh-session-guild tools fit together — publish, wait for the contractor, collect the report, append a round, resume after a restart, and how a workflow can delegate individual steps. Load when coordinating several guild tools or when a quest's state is unclear.
-whenToUse: 要串起发布、等待、收集、续轮、恢复，或不确定某封委托现在处于哪一步、该用哪个 guild 工具。
+whenToUse: 要串起发布、等待、收集、续轮、恢复，规划并行委托，或不确定某封委托现在处于哪一步、该用哪个 guild 工具。
 ---
 
 # 委托工作流：工具之间怎么配合
@@ -50,6 +50,21 @@ whenToUse: 要串起发布、等待、收集、续轮、恢复，或不确定某
 | `guild_append` | 发起端 | 已有 quest 需要追加：进行中是 steering，已完成则开新一轮 |
 | `guild_resume` | 发起端 | 重启/归档后：恢复受托会话并唤醒，不新建会话 |
 | `guild_report` | 受托端 | 收尾：完成或拒收，一轮一次 |
+
+## 计划：先拆并行，再排串行
+
+委托之间天然独立：各有会话、记录、`round` 和回报 job，一封的进度不会推进或阻塞另一封。
+所以做计划时默认先问「哪些块能同时做」，而不是排成一条队：
+
+- 按依赖画图：目标不同、输入不同、互不引用结果的工作块放在同一层；同层的委托一次
+  `guild_publish_quest` 全部发出去，不要发一封等一封。
+- 只有下一封的正文必须用上一封的结论或产物时，才让它等上一封；拿不准就按独立处理，
+  后面用 `guild_append` 补要求。
+- 发完就结束回合。报告经 background job 回来，再逐封 `guild_collect`；不带参数一次收全部也可以。
+- 并行有边界：同一台机器、同一个 checkout 上的并行委托会写同一批文件，把并行块按目录或
+  文件切开，或分到不同工作区、不同机器。并行也不等于重复：同一件事只 publish 一次。
+- workflow 编排同理：先按依赖分层，同层并行；委托只是某一层的执行载体，不要因为「要等回报」
+  就把整张图串起来。
 
 ## 序列 A：本工作区子会话
 

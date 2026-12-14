@@ -372,7 +372,7 @@ skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错�
 
 | skill | 内容 | 触发时机 |
 |---|---|---|
-| `guild-workflow` | 工具之间怎么配合：发布 → 等报告 → `guild_collect` → `guild_append` / `guild_resume`，以及发起端/受托端分工、`artifacts` 与 `files` 的区别 | 需要串多个工具或状态不清时 |
+| `guild-workflow` | 工具之间怎么配合：发布 → 等报告 → `guild_collect` → `guild_append` / `guild_resume`，计划时先拆并行再排串行，以及发起端/受托端分工、`artifacts` 与 `files` 的区别 | 需要串多个工具、规划并行委托或状态不清时 |
 | `guild-remote` | 配对配置、公钥交换、`receiver.listen`、验证链路、401/403/超时排错 | 首次配对或对端连不上时 |
 | `guild-receive` | 接收判断顺序、拒收、回报纪律（含 `files` 回传） | 远端委托到达本机时 |
 

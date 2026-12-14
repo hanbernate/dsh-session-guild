@@ -66,13 +66,19 @@ DSH 0.2.3 的远程鉴权实现接入时替换 `AuthProvider`，不改工具与�
 `guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
 `X-Guild-Node` + `X-Guild-Auth`；远端 wire 不带 `mode` / `selection`。
 直连对端使用 `GET /workspaces`、`POST /quests`、`POST /quests/status`；server-mode 使用
-`POST /availableNodes`、`POST /quests/publish`、jsonbom `POST /quests` 查询，不请求
-`/workspaces`、`/quests/status` 或 `/health`。guild-server 响应统一为
-`{code, error, traceId, data}` 信封（成功 `code: ""`），请求不带 `protocol` 或客户端
-`questId`（由 Hub 生成），幂等键是 origin + 请求内容哈希；`availableNodes` 支持
-`group` 过滤并返回节点的 `groups`，workspace 只有 `{id, title}`。
-ACL 的 `group` 可省略（server 解析 owner 主 group 并返回有效值）；`access` 默认 750
-（owner rwx / 有效 group r-x / other ---），与 sandbox `permission` 是两套概念。
+guild-api v1 的 8 个端点：`POST /availableNodes`、`POST /quests/publish`、jsonbom
+`POST /quests` 查询、append/resume、接收方上行 `POST /quests/{questId}/report`、
+`GET /events`、`POST /blobs`；不请求 `/workspaces`、`/quests/status`、`/health`、
+`/blobs/{digest}` 或 cancel。guild-server 响应统一为
+`{code, error, traceId, data}` 信封（成功 `code: ""`），请求不带 `protocol`、客户端
+`questId`（由 Hub 生成）或受托会话 `sessionId`，幂等键是 origin + 请求内容哈希；
+`availableNodes` 支持 `group` 过滤并返回节点的 `groups`，workspace 只有 `{id, title}`。
+接收方通过 `GET /events` 处理 `quest.assigned` / `quest.appended` / `quest.resumed` /
+`blob.uploaded`，发起方在同一流上收 `quest.reported`；`blob.uploaded` 只是通知，没有
+下载端点。ACL 的 `group` 可省略（server 解析 owner 主 group，有效值从 `POST /quests`
+的 `Quest.group` / `Quest.access` 读取）；`access` 默认 750（owner rwx / 有效 group
+r-x / other ---），与 sandbox `permission` 是两套概念；实际授予的 permission 没有 wire
+出口。
 
 ### 文件传输的宿主能力
 

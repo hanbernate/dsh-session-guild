@@ -109,7 +109,7 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
   接收端的 `defaultPermissionPreset`，要么在 `quest` 里请那边的人在该会话中放行。
 - 报告经发起端持有的 SSE 链路推回；对端离线时 quest 保持 `in_progress` 并附说明，
   恢复后按需对账，**不会自动判失败**。
-- 产物默认只回传接收端绝对路径与存在性/大小；把路径也写进 `guild_report` 的 `files`
+- 产物默认只回传接收端绝对路径与存在性/大小；直连时把路径也写进 `guild_report` 的 `files`
   时才跨机传文件。文件限额只读本机 `receiver.maxFile*`：发送端预检、接收端按自己的配置
   再校验。
 

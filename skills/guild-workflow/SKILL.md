@@ -33,7 +33,8 @@ whenToUse: 要串起发布、等待、收集、续轮、恢复，或不确定某
   agent、会话里的人，或两者协作来完成任务。它只看到投递过去的委托正文（回报要求也写在
   正文里），
   看不到发起端的对话、文件或会话状态。
-- 每个 quest 有一份记录：`questId`、`sessionId`、`workspace`、`permission`、`round`、状态。
+- 每个 quest 有一份记录：`questId`、`workspace`、`permission`、`round`、状态；直连/本机
+  记录还带受托会话 `sessionId`，guild-server 记录没有（wire 上以 `questId` 为唯一标识）。
   状态只有两种：`in_progress`（还没有回报）和 `completed`（已回报）。
 - **quest 状态与受托会话自身的状态解耦**：会话 idle、等审批、被中断、甚至被归档，quest 仍是
   `in_progress`；只有受托方通过会话里的 agent 调用 `guild_report` 才会变成 `completed`。

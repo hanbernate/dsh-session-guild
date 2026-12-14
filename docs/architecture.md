@@ -26,8 +26,8 @@ lib/local/tools/*.js         local 目标的 7 个工具实现
 lib/remote/tools/*.js        direct plugin↔plugin 目标的 7 个工具实现
 lib/remote/routes.js         direct 四路由 + append/resume/cancel（raw 响应、legacy protocol 校验）
 lib/remote/ledger.js         直连接收端的 questId → sessionId 幂等账本
-lib/remote/receiver.js       直连接收端 receiver 路由（鉴权 → 权限 → 操作，SSE）
-lib/guild-server/client.js   guild-api v1 客户端：统一信封、availableNodes/publish/quests/append/resume/cancel/blob
+lib/remote/receiver.js       直连接收端 receiver 路由（鉴权 → 权限 → 操作，SSE）；也向 guild-server 链路暴露 acceptServerEvent
+lib/guild-server/client.js   guild-api v1 客户端：统一信封、availableNodes/publish/quests/append/resume/report/blob（无 download/cancel）
 lib/guild-server/upload.js   guild-server 出站文件上传（解信封）
 lib/guild-server/tools/*.js  guild-server 目标的 7 个工具实现
 lib/shared/compat.js         宿主代际适配器（按能力探测选择）
@@ -104,8 +104,8 @@ runtime 并调用辅助方法；工具之间不互相 import。
 | `lib/tools/resume.js` | 入口选择记录（省略 `questIds` 只取 `in_progress`，显式点名也接受 `completed`）；按目标类型分派并汇总 resumed 行。 |
 | `lib/tools/report.js` | 入口参数/记录校验与渲染；按 `targetKindOfContractor` 分派到 local/remote/guild-server 的 report 实现。 |
 | `lib/local/tools/*.js` | local 目标的 7 个实现：本机会话创建/权限/模型/文件/回报任务/归档恢复。 |
-| `lib/remote/tools/*.js` | direct 目标的 7 个实现：`GET /workspaces`、`POST /quests`、`GET /quests/{id}?sessionId=`、`POST /quests/status`、append/resume/cancel；客户端仍 mint `questId`。 |
-| `lib/guild-server/tools/*.js` | guild-server 目标的 7 个实现：`POST /availableNodes`、`POST /quests/publish`、`POST /quests`（仅 `questIds` + `bom`）；信封与 Hub 生成的 `questId` 只在这一层。 |
+| `lib/remote/tools/*.js` | direct 目标的实现：`GET /workspaces`、`POST /quests`、`GET /quests/{id}?sessionId=`、`POST /quests/status`、append/resume/cancel；客户端仍 mint `questId`。guild-server 的 cancel 已删除。 |
+| `lib/guild-server/tools/*.js` | guild-server 目标的实现：`POST /availableNodes`、`POST /quests/publish`、`POST /quests`（仅 `questIds` + `bom`）、append/resume、接收方 `POST /quests/{questId}/report`；信封与 Hub 生成的 `questId` 只在这一层。 |
 
 ### 测试、配置与文档
 
@@ -162,7 +162,7 @@ apply(ctx, config)
 | 跨机身份 | `guild.quest` 块的可选 `remote: { role, peer, peerName, url?, questId }`；发起端 `role: "client"`，受托端 `role: "contractor"` |
 | 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
 | 文件元数据 | `guild.quest` / `guild.report` 块的可选 `files`（`name`/`bytes`/`sha256`），只含元数据不含字节；字节在传输期间落在 `$DSH_HOME/session-guild/blobs` |
-| 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-quests.json`（0600）：`questId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Hub |
+| 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-quests.json`（0600）：`questId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Hub；wire 上没有受托会话 `sessionId`，两端各自维护 `questId → 会话` |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
 
 `lib/shared/cache.js` 的 `ensureClient` / `ensureContractor` 负责重建；`guild_list_quests`、

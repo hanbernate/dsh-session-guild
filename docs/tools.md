@@ -120,8 +120,10 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
 - 远端目标走 `lib/remote/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由对端创建普通会话并投递；发起端记录
   `remote: { role: "client", peer, peerName, questId }`，并打开/复用该 peer 的 SSE
-  链路。远端回报通过推送或 `guild_collect` 对账写回；本机没有 `jobs` 时降级为
-  collect-only（对端已经接收，不能回滚发布）。
+  链路。guild-server 的 `questId` 是唯一标识，wire 上没有受托会话 `sessionId`，因此
+  记录的 `contractorSessionId` 为空，后续用 `questId` 追加/继续。远端回报通过推送或
+  `guild_collect` 对账写回；本机没有 `jobs` 时降级为 collect-only（对端已经接收，不能
+  回滚发布）。
 - 投递使用全新的、永不中止的信号：停止委托人 turn 不会取消一个已经创建了会话的
   委托。
 - 投递失败时 cache 记录变为 `failed`（重启后不会重建失败记录），工具抛出带
@@ -143,15 +145,18 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   `completed`。
 - `round` 是当前轮次（publish 为 1，每次重开加 1）；`model` 是发布时指定的模型
   （`provider/model (effort)`），未指定时没有该字段。
-- `group` / `access` 是 ACL 元数据；server-mode 的 `group` 是 server 解析后的有效值。
+- `group` / `access` 是 ACL 元数据；server-mode 的有效值从 `POST /quests` 的
+  `Quest.group` / `Quest.access` 读取（publish 响应不再回显）。
 - `archived` 和 `running` 只是实时观测。宿主没有 `sessionController.state` 时，
   `running` 恒为 `false`。
 - 投递或权限警告会放在 `note` 里。
 
 ## `guild_append`
 
-- 输入：`sessionId`（必填）、`message`（必填）、`files`（可选，绝对路径清单；省略时
-  自动转发触发消息里的附件，`[]` 表示不带）。
+- 输入：`message`（必填）、`files`（可选，绝对路径清单；省略时自动转发触发消息里的
+  附件，`[]` 表示不带），以及 `sessionId`（直连/本机委托用）或 `questId`（guild-server
+  委托用）。二者至少给一个；guild-server 的响应不再回传 `sessionId`，请直接用
+  `guild_publish_quest` 返回的 `questId`。
 - 只有该委托的委托人会话可以发送。
 - 受托会话已归档时拒绝，错误信息给出可执行路径：
   `call guild_resume with questIds ["<questId>"] to restore it, then append again`
@@ -167,7 +172,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 - `cancelled` / `failed`：拒绝，提示新开一条委托。
 - 追加消息就是调用方给的 `message`；插件不再按模式注入回报句，`guild.quest` 块也不带
   `mode`。
-- 返回 `{ delivered, running, round, jobId? }`。
+- 返回 `{ delivered, running, round, jobId? }`；guild-server 目标不返回 `sessionId`，
+  append 响应 `data` 为 `{}`，轮次以本地记录为准。
 
 ## `guild_resume`
 
@@ -190,7 +196,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 - 输入：`summary`（必填，不能为空）、`outcome`（可选，`completed`/`declined`，默认
   `completed`）、`artifacts`（可选，`[{ path, description? }]`，路径元数据）、
-  `files`（可选，绝对路径清单，传输文件本体）。
+  `files`（可选，绝对路径清单，传输文件本体；**仅直连/本机**——guild-server 的 report
+  没有 `files`，Hub 不保存产物，二进制产出只给 `artifacts` 位置）。
 - 只有收到过委托的受托会话可以回报。
 - **一轮一次**：同一轮重复回报会被拒绝。`guild_append` 开的下一轮可以再报一次。
 - **按委托正文的回报要求执行。** 如果 `quest` 要求先给用户确认，就把摘要与待确认事项

@@ -152,10 +152,11 @@ server adds its own `guild` when it forwards the request. The host-capability
 detection in `lib/shared/compat.js` is local adapter selection, unrelated to the
 remote wire.
 Direct targets use `GET /workspaces`, `POST /quests`, `GET /quests/{id}` and
-`POST /quests/status`. A guild-server target uses the server contract:
-`POST /availableNodes`, `POST /quests/publish`, and jsonbom `POST /quests`
-queries; it never receives `/workspaces`, `/quests/status` or `/health` from
-this plugin. Every guild-server response is the unified
+`POST /quests/status`. A guild-server target uses the server contract's eight
+endpoints: `POST /availableNodes`, `POST /quests/publish`, jsonbom `POST /quests`
+queries, append/resume, the receiver's `POST /quests/{questId}/report`, `GET /events`
+and `POST /blobs`; it never receives `/workspaces`, `/quests/status`, `/health`,
+`/blobs/{digest}` or a cancel route from this plugin. Every guild-server response is the unified
 `{code, error, traceId, data}` envelope (success is `code: ""`), requests carry
 no `protocol` field, and the hub generates the `questId`; idempotency is
 `origin + request content hash` (`data.duplicate: true` on replay).
@@ -165,11 +166,17 @@ no `protocol` field, and the hub generates the `questId`; idempotency is
 `lib/local/tools/`, `lib/remote/tools/` (the four direct routes plus
 append/resume/cancel) and `lib/guild-server/tools/` (the guild-api v1
 contract); `lib/tools/*` are the public entry tools that dispatch, and shared
-dependencies live in `lib/shared/`.
+dependencies live in `lib/shared/`. The receiving side of a guild-server quest
+opens the same `/events` stream and handles `quest.assigned`, `quest.appended`,
+`quest.resumed` and `blob.uploaded`; it reports only through
+`POST /quests/{questId}/report`.
 `guild_publish_quest` also accepts an optional ACL `group` and `access` bits.
-The server resolves an omitted group to the publisher's primary group and
-returns the effective values; `access` defaults to 750 (owner `rwx`, effective
-group `r-x`, other `---`). This ACL is separate from the sandbox `permission`.
+The server resolves an omitted group to the publisher's primary group; the
+effective values are read back from `POST /quests` (`Quest.group`,
+`Quest.access`), not from the publish response. `access` defaults to 750 (owner
+`rwx`, effective group `r-x`, other `---`). This ACL is separate from the
+sandbox `permission`; the granted preset has no wire outlet, so the plugin keeps
+the request hint and labels it as such.
 
 `listen.host` may be omitted (the plugin picks the first non-loopback IPv4,
 preferring a private range) and `listen.port` defaults to the DSH web port 3080.
@@ -197,7 +204,9 @@ peer leaves the quest `in_progress` and is reconciled on reconnect — never
 failed automatically. `guild_report` gains `outcome` (`completed`/`declined`)
 and `artifacts`: a receiver declines with the same tool, and artifacts travel
 as remote absolute paths plus existence/size by default; pass those paths in `files` to
-transfer the bytes themselves, subject to both nodes' file limits.
+transfer the bytes themselves over a direct peer link. A guild-server quest has
+no report-file transfer: the hub stores no artifacts, so `artifacts` carries the
+agreed location and the initiator fetches the bytes itself.
 
 Acceptance rules live in the `guild-receive` skill, which ships inside the
 package: at load time the plugin registers `guild-workflow` (how the tools fit

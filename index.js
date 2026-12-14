@@ -73,7 +73,7 @@ import { directTarget } from './lib/remote/routes.js'
 import { guildServerTarget } from './lib/guild-server/client.js'
 import { createAuthProvider } from './lib/shared/auth.js'
 import { createPermissionPolicy } from './lib/shared/policy.js'
-import { mountRemoteControl } from './lib/remote/receiver.js'
+import { createRemoteControl, mountRemoteControl } from './lib/remote/receiver.js'
 import { createQuestJobs } from './lib/shared/quest-jobs.js'
 import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
 import { createWorkspaces } from './lib/shared/workspaces.js'
@@ -221,19 +221,40 @@ function createRuntime(ctx, settings) {
         defaultPermissionPreset: settings.defaultPermissionPreset,
       })
     : undefined
+  // The receiving side of a guild-server quest uses the same session-creation
+  // path as the direct receiver: the hub pushes `quest.assigned` over the
+  // outbound event link and this control applies it locally.
+  const serverControl = receiver?.enabled === true && auth !== undefined && ledger !== undefined && policy !== undefined
+    ? createRemoteControl({
+        ctx,
+        settings,
+        host,
+        workspaces,
+        sessions,
+        permissions,
+        cache,
+        ledger,
+        auth,
+        policy,
+        bus,
+        blobs,
+        identity,
+      })
+    : undefined
   const questJobs = createQuestJobs({
     ctx,
     host,
     settings,
     cache,
-    // A cancelled remote quest must ask the peer to stop its turn; the local
-    // controller has no session with that id.
+    // A cancelled direct quest asks the peer to stop its turn; the local
+    // controller has no session with that id. A guild-server quest has no
+    // cancel route in v1: the job is dropped locally and the remote turn is not
+    // touched (a quest only ends with completed or declined).
     cancelRemote: record => {
       const peer = peers.peerOfRecord(record)
+      if (peers.targetKindOf(peer) === 'server') return undefined
       const body = { questId: record.id, sessionId: record.contractorSessionId }
-      return peers.targetKindOf(peer) === 'server'
-        ? guildServerTarget.cancel(peer, record.id, body, identity)
-        : directTarget.cancel(peer, record.id, body, identity)
+      return directTarget.cancel(peer, record.id, body, identity)
     },
   })
   const inbox = createPeerInbox({
@@ -244,6 +265,7 @@ function createRuntime(ctx, settings) {
     questJobs,
     identity,
     host,
+    serverControl,
     statusOf: record => {
       const peer = peers.peerOfRecord(record)
       return peers.targetKindOf(peer) === 'server'
@@ -280,6 +302,7 @@ function createRuntime(ctx, settings) {
     auth,
     policy,
     bus,
+    serverControl,
     observeContractor,
   }
 }

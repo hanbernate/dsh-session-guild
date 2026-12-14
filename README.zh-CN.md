@@ -121,8 +121,10 @@ SSE `ready`、publish 的 `client` 块）带
 报告/blob 命名空间；经 guild server 时由 server 转发时自己补 `guild`。
 `lib/shared/compat.js` 里的宿主能力探测只服务于本地适配器选择，与远端协议无关。
 直连目标用 `GET /workspaces`、`POST /quests`、`GET /quests/{id}`、`POST /quests/status`；
-guild server 目标用 server 契约：`POST /availableNodes`、`POST /quests/publish` 和 jsonbom
-`POST /quests` 查询，插件不会向它请求 `/workspaces`、`/quests/status` 或 `/health`。
+guild server 目标用 server 契约的 8 个端点：`POST /availableNodes`、`POST /quests/publish`、
+jsonbom `POST /quests` 查询、append/resume、接收方上行 `POST /quests/{questId}/report`、
+`GET /events` 与 `POST /blobs`；插件不会向它请求 `/workspaces`、`/quests/status`、
+`/health`、`/blobs/{digest}` 或 cancel。
 guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（成功时
 `code: ""`），请求不带 `protocol` 字段，`questId` 由 Hub 生成；幂等键是
 `origin + 请求内容哈希`（重放时 `data.duplicate: true`）。`availableNodes` 支持可选的
@@ -130,10 +132,14 @@ guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（
 `nodeId/remoteId` 路由键。
 实现按目标类型拆开：`lib/local/tools/`（本机）、`lib/remote/tools/`（直连四路由 +
 append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`lib/tools/*`
-是公开入口工具，按目标类型分派；共享依赖在 `lib/shared/`。
+是公开入口工具，按目标类型分派；共享依赖在 `lib/shared/`。guild-server 的接收方用同一条
+`/events` 处理 `quest.assigned`、`quest.appended`、`quest.resumed`、`blob.uploaded`，
+并只通过 `POST /quests/{questId}/report` 回报。
 `guild_publish_quest` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
-解析为发布者主 group 并返回有效值，`access` 默认 750（owner `rwx` / 有效 group `r-x` /
-other `---`）。这套 ACL 与 sandbox `permission` 是两套概念。
+解析为发布者主 group，有效值从 `POST /quests` 的 `Quest.group` / `Quest.access` 读取，
+不再从 publish 响应回显；`access` 默认 750（owner `rwx` / 有效 group `r-x` / other
+`---`）。这套 ACL 与 sandbox `permission` 是两套概念；实际授予的 permission 没有 wire
+出口，插件只保留请求提示并明确标注。
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
 `receiver.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。

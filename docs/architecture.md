@@ -54,8 +54,8 @@ lib/remote/apply.js         把 peer 状态写进 cache / 结算 job
 lib/remote/publish.js       发起端远端发布编排
 lib/remote/server.js        接收端 receiver 路由（鉴权 → 权限 → 操作，SSE）
 lib/remote/direct.js        直连目标四路由（/workspaces、/quests、/quests/{id}、/quests/status）
-lib/remote/guild-server.js  guild server 目标契约（/availableNodes、/quests/publish、jsonbom /quests）
-lib/remote/ledger.js        questId → sessionId 幂等账本
+lib/remote/guild-server.js  guild server 目标契约（/availableNodes、/quests/publish、jsonbom /quests；统一信封）
+lib/remote/ledger.js        直连接收端的 questId → sessionId 幂等账本（guild-server 的幂等由 Hub 负责）
 lib/remote/blobs.js         内容寻址的文件 blob 存储（按 peer 命名空间，TTL 清理）
 lib/remote/bus.js           报告事件总线（guild_report → SSE 订阅者）
 ```
@@ -104,7 +104,7 @@ runtime 并调用辅助方法；工具之间不互相 import。
 | `lib/tools/append.js` | `guild_append`：`in_progress` 只 steering；`completed` 先登记新一轮任务、把记录改回 `in_progress`（带 `round` / 新 `jobId`）、再投递带 `guild.quest` 块的追加消息；`cancelled`/`failed` 拒绝；已归档时拒绝并给出可执行路径（`guild_resume` 带 `questIds` 恢复后重试）。 |
 | `lib/tools/resume.js` | `guild_resume`：省略 `questIds` 时只恢复 `in_progress` 记录（与旧版一致）；显式点名 `questIds` 时也接受 `completed` 记录——归档受托会话先 unarchive，再唤醒（`completed` 的唤醒消息注明等待下一轮追加、不要主动回报），只追加 `resumedAt`/`resumeCount` 元数据，不改状态、不开轮次、不登记回报任务；运行中的跳过。 |
 | `lib/tools/report.js` | `guild_report`：受托会话回报**本轮**摘要或拒绝（同一轮只能一次）；`job` 投递结算当前轮的后台任务（不产生用户消息），找不到结算句柄时只记录并带 `note`；`prompt` 投递保持旧的消息路径并按轮次使用不同的请求身份；`outcome`/`artifacts` 支持完成/拒绝与产物路径。远端受托会话只写本机账本并发布事件，不向本地委托人投递。 |
-| `lib/remote/*` | 跨机委托：`contracts/auth/policy` 把鉴权与权限从传输中剥离；`peers` 按条目 kind 把发现/发布/状态/对账分派给 `direct`（直连四路由）或 `guild-server`（server 契约），`client` 提供 HTTP+SSE 传输；`link/inbox` 维护每个 peer 的常驻 SSE、重连与对账；`server` 在接收端 `ctx.webServer` 上提供带鉴权的 receiver 路由（含 blob 上传/下载）；`ledger` 只保存幂等所需的 id/哈希；`blobs` 保存两次请求之间要传输的文件字节；`bus` 把 `guild_report` 推给订阅者。 |
+| `lib/remote/*` | 跨机委托：`contracts/auth/policy` 把鉴权与权限从传输中剥离；`peers` 按条目 kind 把发现/发布/状态/对账分派给 `direct`（直连四路由，旧 `{ok, protocol}` 响应）或 `guild-server`（guild-api v1：统一 `{code, error, traceId, data}` 信封、服务端生成 questId、客户端只读信封），`client` 提供 HTTP+SSE 传输（`envelope` 选项按目标解信封）；`link/inbox` 维护每个 peer 的常驻 SSE、重连与对账；`server` 在接收端 `ctx.webServer` 上提供带鉴权的 receiver 路由（含 blob 上传/下载）；`ledger` 只保存直连幂等所需的 id/哈希（guild-server 的幂等账本在 Hub）；`blobs` 保存两次请求之间要传输的文件字节；`bus` 把 `guild_report` 推给订阅者。 |
 
 ### 测试、配置与文档
 
@@ -161,7 +161,7 @@ apply(ctx, config)
 | 跨机身份 | `guild.quest` 块的可选 `remote: { role, peer, peerName, url?, questId }`；发起端 `role: "client"`，受托端 `role: "contractor"` |
 | 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
 | 文件元数据 | `guild.quest` / `guild.report` 块的可选 `files`（`name`/`bytes`/`sha256`），只含元数据不含字节；字节在传输期间落在 `$DSH_HOME/session-guild/blobs` |
-| 跨机幂等 | 接收端 `$DSH_HOME/session-guild/remote-quests.json`（0600）：`questId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据 |
+| 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-quests.json`（0600）：`questId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Hub |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
 
 `lib/cache.js` 的 `ensureClient` / `ensureContractor` 负责重建；`guild_list_quests`、
@@ -181,7 +181,7 @@ DSH 的 Session log 本身已经是可回放的持久事实。插件再维护一
 
 两个例外都是“传输事实”，不是“委托状态”：
 
-- 接收端的跨机幂等账本：发起端在响应丢失后可能重试同一个 `questId`，没有账本就会
+- 直连接收端的跨机幂等账本：发起端在响应丢失后可能重试同一个 `questId`，没有账本就会
   在接收端创建第二个会话。它只保存 id、workspace、权限与请求哈希，不保存委托正文或
   凭据，7 天 TTL，写入失败只告警。
 - 接收端的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它按

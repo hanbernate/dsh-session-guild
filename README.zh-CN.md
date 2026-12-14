@@ -123,6 +123,11 @@ SSE `ready`、publish 的 `client` 块）带
 直连目标用 `GET /workspaces`、`POST /quests`、`GET /quests/{id}`、`POST /quests/status`；
 guild server 目标用 server 契约：`POST /availableNodes`、`POST /quests/publish` 和 jsonbom
 `POST /quests` 查询，插件不会向它请求 `/workspaces`、`/quests/status` 或 `/health`。
+guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（成功时
+`code: ""`），请求不带 `protocol` 字段，`questId` 由 Hub 生成；幂等键是
+`origin + 请求内容哈希`（重放时 `data.duplicate: true`）。`availableNodes` 支持可选的
+`group` 过滤并返回节点的 `groups`；workspace 只有 `{id, title}`，`id` 是
+`nodeId/remoteId` 路由键。
 实现按目标类型拆开：`lib/remote/direct.js`（直连四路由）、`lib/remote/guild-server.js`
 （server 契约），`lib/remote/peers.js` 按条目 `kind`（`direct` / `server`）分派。
 `guild_publish_quest` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server

@@ -155,7 +155,13 @@ Direct targets use `GET /workspaces`, `POST /quests`, `GET /quests/{id}` and
 `POST /quests/status`. A guild-server target uses the server contract:
 `POST /availableNodes`, `POST /quests/publish`, and jsonbom `POST /quests`
 queries; it never receives `/workspaces`, `/quests/status` or `/health` from
-this plugin. The implementation is split by target type:
+this plugin. Every guild-server response is the unified
+`{code, error, traceId, data}` envelope (success is `code: ""`), requests carry
+no `protocol` field, and the hub generates the `questId`; idempotency is
+`origin + request content hash` (`data.duplicate: true` on replay).
+`availableNodes` accepts an optional `group` filter and returns each node's
+`groups`; a workspace is only `{id, title}`, and its `id` is the
+`nodeId/remoteId` routing key. The implementation is split by target type:
 `lib/remote/direct.js` (the four direct routes), `lib/remote/guild-server.js`
 (the server contract), with `lib/remote/peers.js` dispatching on the entry's
 `kind` (`direct` / `server`).

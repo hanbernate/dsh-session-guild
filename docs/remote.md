@@ -25,7 +25,7 @@
 
 ```js
 GuildEndpoint {
-  describe()                 // nodeId、nodeName、协议版本
+  describe()                 // nodeId、nodeName、描述（版本由路径前缀携带）
   listWorkspaces()
   publish(quest)
   status(questRef)
@@ -320,7 +320,7 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 
 ## 3. 会话、标题与权限
 
-远端收到 publish 后：
+直连插件接收端收到 publish 后：
 
 1. 校验协议版本、`questId`、workspace 是否存在、本机有可选权限目录、body 大小；
 2. 用 `sessionController.create({ workspaceId })` 创建**普通会话**；
@@ -447,8 +447,9 @@ X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<公钥 fingerprint>.<�
 
 ## 5. HTTP 协议（版本 1）
 
-前缀默认 `/guild-remote/v1`。所有请求（直连插件公开的 `/identity` 除外）带且只带两个
-鉴权头：
+前缀默认 `/guild-remote/v1`。版本号只由路径前缀携带：请求体与响应体都不再有
+`protocol` 字段；不兼容的版本用新的路径前缀（如 `/guild-remote/v2`）表达。所有请求
+（直连插件公开的 `/identity` 除外）带且只带两个鉴权头：
 
 ```
 X-Guild-Node: <本机 receiver.nodeId>
@@ -460,11 +461,34 @@ X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<本机公钥 fingerprin
 server-mode 也不需要 server 公钥。`description` 是自由文本，不含 `capabilities` 对象，
 也不作为“对端是否可用”的判断依据。鉴权只有上面两个头，没有其他凭据头。
 
-所有响应 `application/json`，错误形如：
+### 5.1 两种方言
+
+插件同时支持两种目标，线协议不同：
+
+| 目标表 | 方言 | 响应形状 | `questId` |
+|---|---|---|---|
+| `remote[]` | 插件直连（对称四路由） | 插件旧形状 `{ok, protocol, ...}` | 发起端生成，接收端账本按 id 幂等 |
+| `guildServer[]` | guild-api 控制面 v1 | 统一信封 `{code, error, traceId, data}` | Hub 生成 |
+
+直连方言保留是为了兼容已部署的插件对端：`GET /workspaces`、`POST /quests` 发布、
+`GET /quests/{id}`、`POST /quests/status`、`/identity`、`/health` 以及
+`{ok, protocol}` 响应都不在 guild-api v1 契约里。guild-server 方言只使用契约里的
+路由；它的成功/失败只从信封判断，不读 `ok`，也不读 `protocol`。
+
+guild server 的统一响应信封：
 
 ```json
-{ "ok": false, "code": "unauthorized", "error": "signature rejected", "protocol": 1 }
+{ "code": "", "error": null, "traceId": null, "data": { } }
 ```
+
+- 成功：`code` 为空串，业务数据在 `data`（按端点是对象或数组）。
+- 失败：`code` 是稳定错误码，`data` 不返回；`error` 是模型可读说明，`traceId` 是
+  关联 id（同时写进请求日志）。
+- HTTP 状态语义不变：401/403、404、409、5xx 仍按原义归类。插件用状态决定重试类别，
+  用信封的 `code`/`error`/`traceId` 生成错误信息；未知 `code` 按 `request` 处理。
+- SSE 的 `ready` / `quest.reported` 不是信封，形状不变（见第 6 节）。
+
+### 5.2 路由
 
 | 方法 | 路径 | 直连插件 | guild server |
 |---|---|---|---|
@@ -485,32 +509,70 @@ server-mode 也不需要 server 公钥。`description` 是自由文本，不含 
 
 实现按目标表拆分：`lib/remote/direct.js` 是直连四路由（`GET /workspaces`、
 `POST /quests`、`GET /quests/{id}?sessionId=`、`POST /quests/status`）；
-`lib/remote/guild-server.js` 是 server 契约（`POST /availableNodes`、
-`POST /quests/publish`、jsonbom `POST /quests` 单查与批量对账）；
+`lib/remote/guild-server.js` 是 guild-server 契约（`POST /availableNodes`、
+`POST /quests/publish`、jsonbom `POST /quests` 单查与批量对账，全部解信封）；
 `lib/remote/peers.js` 按条目 `kind`（`'direct'` | `'server'`）分派。
 
-**server-mode 的 jsonbom 请求**：插件只发送下面的结构，不引入 Java 库，也不请求
-`/workspaces` 或 `/quests/status`。
+### 5.3 jsonbom（guild server）
+
+插件只发送下面的结构，不引入 Java 库，也不请求 `/workspaces` 或 `/quests/status`。
+`bom` 里出现的字段才会被 server 填充；嵌套对象（`workspaces`/`artifacts`/`files`）
+同样按树投影。`nodeId`、`group` 是普通筛选字段，**不放进 `bom`**。
 
 ```json
 // POST /availableNodes
 {
+  "nodeId": "winbox",
+  "group": "render-team",
   "bom": {
     "nodes": {
       "id": "",
       "name": "",
+      "description": "",
+      "groups": [],
       "workspaces": { "id": "", "title": "" }
     }
   }
 }
+```
 
+响应（`data.nodes[]`）：
+
+```json
+{
+  "code": "",
+  "error": null,
+  "traceId": null,
+  "data": {
+    "nodes": [
+      {
+        "id": "winbox",
+        "name": "渲染机",
+        "description": "渲染节点",
+        "groups": ["render-team", "ops"],
+        "workspaces": [
+          { "id": "winbox/6b0e6f0e-…", "title": "渲染管线" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- 响应不再有 `ok`；节点归属由父节点表达，workspace 只有 `id` 和 `title`。
+- `workspaces[].id` 是路由键 `nodeId/remoteId`，publish 时原样使用。
+- 节点的 `groups` 是所属组列表；`group` 过滤只返回属于该组的节点。
+- 插件把每个 workspace 展平时会带上父节点的 `nodeId`/`nodeName` 与 `nodeGroups`，
+  供 `guild_list_workspaces` 展示；wire 上不重复这些字段。
+
+```json
 // POST /quests（按 questIds 对账/查询）
 {
   "questIds": ["q-1a2b3c4d"],
-  "limit": 1,
   "bom": {
     "quests": {
       "questId": "",
+      "sessionId": "",
       "status": "",
       "outcome": "",
       "summary": "",
@@ -523,25 +585,27 @@ server-mode 也不需要 server 公钥。`description` 是自由文本，不含 
       "archived": "",
       "running": "",
       "active": "",
-      "checkedAt": ""
+      "checkedAt": "",
+      "code": "",
+      "error": ""
     }
   }
 }
 ```
 
-`bom` 里出现的字段才会被 server 填充；嵌套对象（`workspaces`/`artifacts`/`files`）同样
-按树投影。发布走 `POST /quests/publish`，请求体仍是 `PublishQuestRequest`
-（`client` + 可选 `guild`/`group` + `access` + `files`，无 `mode`/`selection`/`initiator`）。
+响应 `data.quests[]` 的元素是业务项本身，不是嵌套信封。批量里读不到的项不会失败整个
+信封，而是用 `status: "missing"` + 项级 `code`/`error` 标记；插件保持该委托
+`in_progress`，下一次对账再试。查询只按 id，不发送 `status`/`workspace`/`round`/`limit`
+这些筛选或分页字段。
 
-发布请求：
+### 5.4 发布（guild server）
 
 ```json
 {
-  "protocol": 1,
-  "questId": "q-1a2b3c4d",
-  "workspace": "w-video",
+  "workspace": "winbox/6b0e6f0e-…",
   "title": "渲染预告片",
   "quest": "……",
+  "questValue": 1000,
   "permission": "workspace-write",
   "group": "render-team",
   "access": { "owner": "rwx", "group": "r-x", "other": "---" },
@@ -556,22 +620,45 @@ server-mode 也不需要 server 公钥。`description` 是自由文本，不含 
 }
 ```
 
+- 没有 `protocol`；版本由路径前缀携带。
+- 没有 `questId`：由 Hub 生成并在响应里返回，后续 `append`/`resume`/`cancel`/查询都用它。
+- 没有 `guild`：`guild` 是 Hub 自己，由 Hub 在转发时用自己的节点身份填入，客户端不能指定。
+- `questValue` 可省略（默认 0）；`permission` 只是需求提示，目标节点决定实际授予的 preset。
+
+响应 `data`：
+
+```json
+{
+  "questId": "q-1a2b3c4d",
+  "sessionId": "session-…",
+  "group": "render-team",
+  "access": { "owner": "rwx", "group": "r-x", "other": "---" },
+  "permission": "workspace-write",
+  "duplicate": false,
+  "notes": ["……"],
+  "relay": { "originNodeId": "linux-box", "targetNodeId": "winbox", "targetSessionId": "session-…" }
+}
+```
+
+- `group`/`access` 是服务端解析后的有效值；`permission` 是目标节点实际授予的 preset，
+  可能比请求提示更窄。
+- 响应不复述入参：`title`、`workspace`、`files` 不在 `data` 里重复。
+- 幂等键是 **origin + 请求内容哈希**：同内容重放返回第一次的结果并置 `duplicate: true`；
+  内容不同就是一条新委托。`questId` 由服务端生成，客户端不能拿它做重试去重。
+- `notes` 是 Hub 的说明；`relay` 是 Hub 扩展字段，插件忽略。
+
 `client` 是**原始委托人**：目标节点用它展示委托来源、按 `guild-receive` 的「节点 ×
-工作区」判断是否接收。**插件本身不发 `guild`**：
-
-- 直连插件↔插件：没有 `guild`；目标节点回退到认证 principal（`X-Guild-Node`）作为
-  report 文件的 peer/blob 命名空间。
-- 经 guild server：server 在转发时自己补 `guild`（server 的 nodeId/nodeName/
-  description/publicKey/fingerprint）；目标节点用 `guild.nodeId` 作为报告文件的
-  peer/blob 命名空间。插件不需要 server 公钥，也不拉取 server identity 来构造它。
-
-`client.nodeId` 和 `guild.nodeId` 都**不是认证凭据**：认证仍只来自 `X-Guild-Node` +
-`X-Guild-Auth`。如果请求里带了 `guild.nodeId`，目标会要求它与认证节点一致。
+工作区」判断是否接收。`client.nodeId` 不是认证凭据：认证仍只来自 `X-Guild-Node` +
+`X-Guild-Auth`；Hub 用认证后的 principal 填 `client.nodeId`，请求里的该字段只作为
+展示提示。经 guild server 时，目标节点用 `guild.nodeId` 作为报告文件的 peer/blob
+命名空间；插件不需要 server 公钥，也不拉取 server identity 来构造它。
 
 wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `quest` 表达，目标节点固定
 使用自己的部署默认模型，不会应用远端指定的模型。
 
-直连发 `POST /quests`；server-mode 发 `POST /quests/publish`。两者请求体相同。
+直连发 `POST /quests`；guild-server 发 `POST /quests/publish`。直连方言仍由发起端生成
+`questId` 并携带 `protocol: 1`，接收端按 id 做幂等；这是插件接收端自己的契约，
+不是 guild-api v1 的发布语义。
 
 `group` 是**接收 ACL 组**，只是受众，不是执行目标；`workspace` 仍是执行目标。它可以
 省略/传空：server 解析为发布者所属的主 group，并把**有效 group** 放进 publish 响应和
@@ -583,12 +670,36 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `que
 `---`。它与 `permission`（目标 Session 的 sandbox preset）是**两套概念**，不要混用。
 
 `files` 省略时是纯文本委托；给了 `files` 时，字节先经 `POST /blobs` 上传，JSON 只带
-`digest/name/bytes`。`questId` 由发起端生成，远端据此做幂等：相同内容重复提交返回原会话
-（`duplicate: true`），内容不同（含文件集合不同）返回 `409 conflict`。幂等账本位于 `$DSH_HOME/session-guild/remote-quests.json`
-（0600），只存 id、workspace、权限、请求哈希，不存委托正文与凭据。
+`digest/name/bytes`。guild-server 的 blob 响应也是信封，`data` 是 `{digest, bytes}`；
+直连方言仍返回顶层 `{digest, bytes}`。文件集合参与内容哈希，重试时不要改动。
 
-错误码：`unreachable` / `timeout` / `unauthorized` / `not-found` / `conflict` / `request` /
-`server` / `protocol` / `not-configured`。
+### 5.5 append / resume / cancel 与错误
+
+```json
+// POST /quests/{questId}/append
+{ "sessionId": "session-…", "message": "继续，把第 3 版也渲出来", "round": 2, "files": [] }
+
+// POST /quests/{questId}/resume
+{ "sessionId": "session-…" }
+
+// POST /quests/{questId}/cancel
+{ "sessionId": "session-…" }
+```
+
+响应都在信封 `data` 里：
+
+- append：`{ questId, sessionId, round }`；`round` 是 Hub 实际打开的轮次。
+- resume：`{ questId, sessionId, restored, delivered }`。
+- cancel：`{ questId, sessionId, cancelled }`。
+
+`questId` 在 body 里可选，路径参数是权威；`sessionId` 必须与 Hub 台账一致，否则
+`409 conflict`。插件继续在 body 里带 `questId`，是为了让同一套调用也能走直连对端。
+
+错误码：`request` / `unauthorized` / `forbidden` / `not-found` / `conflict` /
+`unreachable` / `timeout` / `server` 等；Hub 还可以返回 `node-offline`、
+`workspace-not-found`、`quota-exceeded`、`rate-limited`。插件把未知 code 当
+`request`，并按 HTTP 状态决定 `unreachable`/`timeout`/`unauthorized`/`not-found`/
+`conflict`/`server`/`request` 的重试类别。
 
 ## 6. 推送，而不是轮询
 
@@ -601,14 +712,15 @@ X-Guild-Auth: v1.<ts>.<nonce>.<fingerprint>.<signature>
 Accept: text/event-stream
 
 event: ready
-data: {"protocol":1,"node":{"id":"winbox","name":"渲染机"},"description":"渲染机（Windows）"}
+data: {"node":{"id":"guild-hub","name":"社区公会"},"description":"Community guild hub"}
 
 event: quest.reported
 data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed","summary":"…","artifacts":[…]}
 ```
 
 - 远端 `guild_report` 在**同一进程内**把事件发给该连接；正常路径没有轮询。
-- `ready` 带 `protocol`、`node` 与 `description`（自由文本），不发送 `capabilities`；
+- guild server 的 `ready` 带 `node` 与 `description`（自由文本），不发送 `protocol`
+  或 `capabilities`；直连插件的 `ready` 仍可能带 legacy `protocol` 字段，客户端忽略它。
   节点是否可用只看链路状态（`ready`/断线/重连）与 status 对账，不做健康检查轮询。
 - 连接断开后退避重连；**每次 `ready` 做一次批量对账**（直连 `POST /quests/status`，
   server-mode `POST /quests` 查询），补上
@@ -648,7 +760,8 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 - `POST {path}/blobs`：原始字节流，一个文件一次。签名使用空 body，**先验签、后读 body**；
   接收端边收边算 sha256，落在 `<DSH_HOME>/session-guild/blobs/<peerId>/<sha256hex>`，
-  返回 `{digest, bytes}`，发起端用自己算的哈希核对。
+  直连方言返回顶层 `{digest, bytes}`；guild-server 返回信封，`data` 是
+  `{digest, bytes}`。发起端用自己算的哈希核对。
 - `GET {path}/blobs/<digest>`：只读调用方自己的命名空间；发起端边写边校验 digest。
 - 发布/追加请求带 `files: [{digest, name, bytes}]`；接收端从 blob 存储通过
   `fileUploads.uploadStream` staging 到新会话后再投递。请求 hash 包含文件元数据，
@@ -713,7 +826,8 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 - receiver 路由只接受配置的签名算法（Ed25519 或 RSA-PSS/SHA-256）；没有可信身份时
   路由不注册（fail closed）。
 - 入站 principal 就是对方的 `receiver.nodeId`；审计/归属按节点，不再有“共享持有者”。
-- 幂等账本防止重复发布产生重复会话；内容不同的同 id 请求直接 409。
+- 直连接收端用 `questId` 幂等账本防止重复发布产生重复会话；内容不同的同 id 请求
+  直接 409。guild-server 的幂等键是 origin + 请求内容哈希，`questId` 由 Hub 生成。
 - 起始权限固定为本机默认，发起端只能声明需求；本机的暴露范围
   （`receiver.allowedWorkspaces`）随文案交给接收会话判断，本机不再声明权限上限；
   远端 sandbox/approval 策略仍然生效。

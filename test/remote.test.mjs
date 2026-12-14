@@ -473,13 +473,22 @@ test('discovery merges local and peer workspaces with a peer ref and node label'
   assert.equal(listed.peers[0].workspaceCount, 2)
 })
 
-test('a guild-server publish carries client, omits guild, never probes /health, and has no mode/selection/initiator', async t => {
+test('a guild-server publish reads the envelope and server questId, filters by group, and shows node groups', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-server-publish-'))
   const paths = []
-  let availableBody
+  const availableBodies = []
   let publishBody
   const publishBodies = []
   let queryBody
+  let appendBody
+  let resumeBody
+  let cancelBody
+  let blobBytes = 0
+  let blobDigest
+  let firstPublishBody
+  let firstPublishData
+  const missingIds = new Set()
+  let seq = 0
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://guild.local')
     paths.push(`${req.method} ${url.pathname}`)
@@ -488,65 +497,118 @@ test('a guild-server publish carries client, omits guild, never probes /health, 
       res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) })
       res.end(text)
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/availableNodes') {
+    const ok = (status, data) => respond(status, { code: '', error: null, traceId: null, data })
+    const fail = (status, code, error, traceId = 'trace-test') => respond(status, { code, error, traceId })
+    const readBody = done => {
       const chunks = []
       req.on('data', chunk => chunks.push(chunk))
-      req.on('end', () => {
-        availableBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        respond(200, {
-          ok: true,
-          protocol: 1,
+      req.on('end', () => done(Buffer.concat(chunks)))
+    }
+    if (req.method === 'GET' && url.pathname === '/guild-remote/v1/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+      res.write('event: ready\ndata: {"node":{"id":"guild-hub","name":"社区公会"},"description":"hub"}\n\n')
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/availableNodes') {
+      readBody(buffer => {
+        availableBodies.push(JSON.parse(buffer.toString('utf8')))
+        ok(200, {
           nodes: [{
             id: 'winbox',
             name: '渲染机',
-            workspaces: [{ id: 'w-video', title: 'video' }],
+            description: '渲染节点',
+            groups: ['render-team', 'ops'],
+            workspaces: [{ id: 'winbox/w-video', title: 'video' }],
           }],
         })
       })
       return
     }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/blobs') {
+      readBody(buffer => {
+        blobBytes = buffer.length
+        blobDigest = `sha256:${createHash('sha256').update(buffer).digest('hex')}`
+        ok(201, { digest: blobDigest, bytes: blobBytes })
+      })
+      return
+    }
     if (req.method === 'POST' && url.pathname === '/guild-remote/v1/quests/publish') {
-      const chunks = []
-      req.on('data', chunk => chunks.push(chunk))
-      req.on('end', () => {
-        publishBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      readBody(buffer => {
+        publishBody = JSON.parse(buffer.toString('utf8'))
         publishBodies.push(publishBody)
-        respond(200, {
-          ok: true,
-          protocol: 1,
-          questId: publishBody.questId,
-          sessionId: 'R1',
-          title: 'x',
-          workspace: { id: 'w-video', title: 'video' },
+        if (firstPublishBody !== undefined
+          && JSON.stringify(firstPublishBody) === JSON.stringify(publishBody)) {
+          ok(200, { ...firstPublishData, duplicate: true })
+          return
+        }
+        seq += 1
+        const data = {
+          questId: `q-hub-${seq}`,
+          sessionId: `R${seq}`,
           permission: 'read-only',
           group: publishBody.group ?? 'primary-group',
           access: publishBody.access,
           duplicate: false,
-        })
+          notes: ['由 Hub 转发'],
+          relay: { originNodeId: 'linux', targetNodeId: 'winbox', targetSessionId: `R${seq}` },
+        }
+        if (firstPublishBody === undefined) {
+          firstPublishBody = publishBody
+          firstPublishData = data
+        }
+        ok(201, data)
       })
       return
     }
     if (req.method === 'POST' && url.pathname === '/guild-remote/v1/quests') {
-      const chunks = []
-      req.on('data', chunk => chunks.push(chunk))
-      req.on('end', () => {
-        queryBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      readBody(buffer => {
+        queryBody = JSON.parse(buffer.toString('utf8'))
         const ids = Array.isArray(queryBody.questIds) ? queryBody.questIds : []
-        respond(200, {
-          ok: true,
-          protocol: 1,
-          quests: ids.map(id => ({
-            questId: id,
-            status: 'in_progress',
-            round: 1,
-            group: publishBody?.group ?? 'primary-group',
-            access: publishBody?.access,
-          })),
+        ok(200, {
+          quests: ids.map(id => missingIds.has(id)
+            ? { questId: id, status: 'missing', code: 'not-found', error: 'gone from the hub ledger' }
+            : {
+                questId: id,
+                sessionId: `R${seq}`,
+                status: 'in_progress',
+                round: 1,
+                group: 'primary-group',
+                access: { owner: 'rwx', group: 'r-x', other: '---' },
+              }),
         })
       })
       return
     }
-    respond(404, { ok: false, protocol: 1, code: 'not-found', error: 'not found' })
+    const action = /^\/guild-remote\/v1\/quests\/([^/]+)\/(append|resume|cancel)$/u.exec(url.pathname)
+    if (req.method === 'POST' && action !== null) {
+      readBody(buffer => {
+        const body = JSON.parse(buffer.toString('utf8'))
+        if (action[2] === 'append') {
+          appendBody = body
+          ok(200, { questId: action[1], sessionId: body.sessionId, round: 2 })
+        } else if (action[2] === 'resume') {
+          resumeBody = body
+          ok(200, { questId: action[1], sessionId: body.sessionId, restored: false, delivered: true })
+        } else {
+          cancelBody = body
+          ok(200, { questId: action[1], sessionId: body.sessionId, cancelled: true })
+        }
+      })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/missing') {
+      readBody(() => fail(404, 'not-found', 'gone', 'trace-404'))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/bad-envelope') {
+      readBody(() => respond(200, { code: 'conflict', error: 'same content', traceId: 'trace-200' }))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/legacy') {
+      readBody(() => respond(200, { ok: true, protocol: 1, nodes: [] }))
+      return
+    }
+    fail(404, 'not-found', 'not found')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const publisher = makeFixture({
@@ -582,12 +644,25 @@ test('a guild-server publish carries client, omits guild, never probes /health, 
   })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   const remoteRow = listed.workspaces.find(workspace => workspace.peer === 'win')
-  assert.equal(remoteRow.ref, 'win/w-video')
+  assert.equal(remoteRow.id, 'winbox/w-video', 'the workspace routing key is the node-qualified id from the hub')
+  assert.equal(remoteRow.ref, 'win/winbox/w-video')
   assert.equal(remoteRow.nodeId, 'winbox')
   assert.equal(remoteRow.nodeName, '渲染机')
+  assert.deepEqual(remoteRow.nodeGroups, ['render-team', 'ops'])
+  assert.deepEqual(listed.peers[0].groups, ['render-team', 'ops'])
+  const availableBody = availableBodies.at(-1)
+  assert.equal(Object.hasOwn(availableBody, 'group'), false, 'an omitted group filter is not sent')
+  assert.deepEqual(availableBody.bom.nodes.groups, [], 'groups are requested through the bom tree')
+  assert.equal(availableBody.bom.nodes.workspaces.id, '')
+  assert.equal(availableBody.bom.nodes.workspaces.title, '')
+  await publisher.tools.get('guild_list_workspaces').execute({ group: 'render-team' }, publisher.exec())
+  assert.equal(availableBodies.at(-1).group, 'render-team', 'the group filter is a request field, not a bom leaf')
+
   const published = await publisher.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: 'x', title: 'x',
+    workspace: 'win/winbox/w-video', quest: 'x', title: 'x',
   }, publisher.exec())
+  assert.equal(published.questId, 'q-hub-1', 'the server-generated quest id is used')
+  assert.equal(published.sessionId, 'R1')
   assert.equal(published.peer, 'win')
   assert.equal(published.group, 'primary-group', 'the server-resolved effective group is stored')
   assert.deepEqual(published.access, { owner: 'rwx', group: 'r-x', other: '---' })
@@ -598,17 +673,20 @@ test('a guild-server publish carries client, omits guild, never probes /health, 
   assert.equal(publishBody.client.nodeId, 'linux')
   assert.equal(publishBody.client.nodeName, '开发机')
   assert.equal(publishBody.client.sessionId, 'S1')
+  assert.equal(Object.hasOwn(publishBody, 'protocol'), false, 'the version is carried only by the path prefix')
+  assert.equal(Object.hasOwn(publishBody, 'questId'), false, 'the hub generates the quest id')
   assert.equal(Object.hasOwn(publishBody, 'group'), false, 'an omitted group is resolved by the server')
   assert.deepEqual(publishBody.access, { owner: 'rwx', group: 'r-x', other: '---' })
   assert.equal(Object.hasOwn(publishBody, 'guild'), false, 'the plugin leaves guild to the server')
   assert.equal(Object.hasOwn(publishBody, 'initiator'), false, 'initiator is gone from the wire')
   assert.equal(Object.hasOwn(publishBody, 'mode'), false, 'mode is gone from the wire')
   assert.equal(Object.hasOwn(publishBody, 'selection'), false, 'selection is gone from the wire')
-  assert.equal(availableBody.bom.nodes.id, '')
-  assert.equal(availableBody.bom.nodes.workspaces.id, '')
+  assert.deepEqual(Object.keys(queryBody).sort(), ['bom', 'questIds'], 'the query carries only ids and the bom tree')
   assert.equal(queryBody.bom.quests.questId, '')
   assert.equal(queryBody.bom.quests.group, '')
   assert.equal(queryBody.bom.quests.access.owner, '')
+  assert.equal(queryBody.bom.quests.code, '')
+  assert.equal(queryBody.bom.quests.error, '')
   assert.equal(paths.includes('POST /guild-remote/v1/availableNodes'), true)
   assert.equal(paths.includes('POST /guild-remote/v1/quests/publish'), true)
   assert.equal(paths.includes('POST /guild-remote/v1/quests'), true)
@@ -616,8 +694,52 @@ test('a guild-server publish carries client, omits guild, never probes /health, 
   assert.equal(paths.includes('POST /guild-remote/v1/quests/status'), false, 'server mode does not use /quests/status')
   assert.equal(paths.includes('GET /guild-remote/v1/health'), false, 'publish must not probe /health')
 
+  const duplicate = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/winbox/w-video', quest: 'x', title: 'x',
+  }, publisher.exec())
+  assert.equal(duplicate.questId, published.questId, 'a duplicate replay reuses the server quest id')
+  assert.equal(duplicate.jobId, published.jobId, 'a duplicate replay does not register a second report job')
+  assert.equal(duplicate.status, 'in_progress')
+  assert.match(duplicate.notes.join(' '), /幂等重放/)
+
+  const appended = await publisher.tools.get('guild_append').execute({
+    sessionId: published.sessionId, message: 'next round',
+  }, publisher.exec())
+  assert.equal(appended.round, 2, 'the round comes back from the append envelope')
+  assert.equal(appendBody.sessionId, published.sessionId)
+  assert.equal(appendBody.message, 'next round')
+  assert.equal(appendBody.round, 1, 'an in-progress append steers the open round')
+
+  const resumed = await publisher.tools.get('guild_resume').execute({
+    questIds: [published.questId],
+  }, publisher.exec())
+  assert.equal(resumeBody.sessionId, published.sessionId)
+  assert.equal(resumed.resumed[0].restored, false)
+  assert.equal(resumed.resumed[0].delivered, true)
+
+  publisher.services.jobs.kill(published.jobId, 'test cancel')
+  const waitForCancel = async (ms = 2000) => {
+    const start = Date.now()
+    while (cancelBody === undefined && Date.now() - start < ms) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+  await waitForCancel()
+  assert.equal(cancelBody.sessionId, published.sessionId, 'job_kill asks the hub to cancel the contractor turn')
+  assert.equal(paths.includes(`POST /guild-remote/v1/quests/${published.questId}/cancel`), true)
+
+  const spec = join(tmp, 'spec.txt')
+  await writeFile(spec, 'hub-file-bytes')
+  const withFile = await publisher.tools.get('guild_publish_quest').execute({
+    workspace: 'win/winbox/w-video', quest: 'with file', title: 'file', files: [spec],
+  }, publisher.exec())
+  assert.equal(withFile.files[0].name, 'spec.txt')
+  assert.equal(withFile.files[0].bytes, Buffer.byteLength('hub-file-bytes'))
+  assert.equal(withFile.files[0].sha256, blobDigest, 'the blob upload reads digest/bytes from data')
+  assert.equal(blobBytes, Buffer.byteLength('hub-file-bytes'))
+
   const withAcl = await publisher.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video',
+    workspace: 'win/winbox/w-video',
     quest: 'acl',
     title: 'acl',
     group: 'render-team',
@@ -628,9 +750,43 @@ test('a guild-server publish carries client, omits guild, never probes /health, 
   assert.equal(withAcl.group, 'render-team')
   assert.deepEqual(withAcl.access, { owner: 'rwx', group: 'r--', other: '---' })
 
+  missingIds.add(withAcl.questId)
+  const missing = await publisher.tools.get('guild_collect').execute({ questId: withAcl.questId }, publisher.exec())
+  assert.match(missing.quests[0].note, /没有这条委托/)
+  assert.match(missing.quests[0].note, /gone from the hub ledger/)
+
+  const probe = loadOrCreateIdentity({ file: join(tmp, 'probe.pem') })
+  const probePeer = {
+    id: 'win',
+    name: '渲染机',
+    url: `http://127.0.0.1:${server.address().port}`,
+    path: '/guild-remote/v1',
+    timeoutMs: 2000,
+  }
+  const probeAuth = authFor(probe, 'linux')
+  await assert.rejects(
+    () => requestJson(probePeer, { method: 'POST', route: '/missing', body: {}, auth: probeAuth, envelope: true }),
+    error => {
+      assert.equal(error.code, 'not-found')
+      assert.equal(error.wireCode, 'not-found')
+      assert.equal(error.traceId, 'trace-404')
+      assert.match(error.message, /gone/)
+      return true
+    },
+  )
+  await assert.rejects(
+    () => requestJson(probePeer, { method: 'POST', route: '/bad-envelope', body: {}, auth: probeAuth, envelope: true }),
+    /conflict|same content/,
+  )
+  await assert.rejects(
+    () => requestJson(probePeer, { method: 'POST', route: '/legacy', body: {}, auth: probeAuth, envelope: true }),
+    /统一信封/,
+    'a guild-server target never falls back to the legacy ok/protocol shape',
+  )
+
   await assert.rejects(
     () => publisher.tools.get('guild_publish_quest').execute({
-      workspace: 'win/w-video', quest: 'x', title: 'x', provider: 'opencode-go', model: 'deepseek-v4.1-flash',
+      workspace: 'win/winbox/w-video', quest: 'x', title: 'x', provider: 'opencode-go', model: 'deepseek-v4.1-flash',
     }, publisher.exec()),
     /remote quests always use the target deployment default model/,
   )

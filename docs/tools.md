@@ -38,14 +38,16 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 ## `guild_list_workspaces`
 
-- 输入：无。
-- 输出：`{ workspaces: [{ id, title, path, current, peer?, peerName?, ref? }], peers? }`。
+- 输入：可选的 `group`（guild-server 节点组过滤；直连对端没有组，不受影响）。
+- 输出：`{ workspaces: [{ id, title, path, current, peer?, peerName?, nodeId?, nodeName?, nodeGroups?, ref? }], peers? }`。
   未配置 `remote[]`/`guildServer[]` 时与旧版完全一致（只有 `workspaces`）。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
-- 配了 peer 时，远端项带 `peer`/`peerName`/`ref`（`peerId/workspaceId`），可直接作为
-  `guild_publish_quest` 的 `workspace`。单个 peer 失败只出现在 `peers[].ok=false` +
-  `error`，不影响本机和其他 peer。
+- 配了 peer 时，远端项带 `peer`/`peerName`/`ref`（`peerId/workspaceId`）；guild-server
+  的 workspace id 本身是 `nodeId/remoteId`，所以 ref 形如
+  `peerId/nodeId/remoteId`。它可直接作为 `guild_publish_quest` 的 `workspace`。
+  guild-server 节点还会带 `nodeGroups`，`peers[].groups` 是节点组的并集。单个 peer
+  失败只出现在 `peers[].ok=false` + `error`，不影响本机和其他 peer。
 - `workspaceRegistry` 未挂载时：没有 peer 仍然报错；配了 peer 时本机列表为空，并在
   `localError` 中说明，远端发现照常工作。
 

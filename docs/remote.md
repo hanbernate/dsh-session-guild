@@ -105,7 +105,7 @@ Guild Server 配置：
       enabled: true
       nodeId: guild-server
       nodeName: 开发机
-      privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
+      privateKeyFile: $DSH_HOME/session-guild/node-key.pem
       listen: true
       # 暴露给对端的工作区（只有名称，不含路径）。这是暴露范围，不是接收规则：
       # 哪个节点能往哪个工作区发委托，写在本机覆盖的 guild-receive skill 里。
@@ -999,7 +999,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 ### 环境
 
-- DSH 独立 checkout（`/home/liumenghan/deepseek-harness-test`）。
+- DSH 独立测试 checkout（`$DSH_TEST_CHECKOUT`，默认 `~/deepseek-harness-test`）。
 - 两个完全隔离的 `DSH_HOME`：
   - 远端 `win`：`web` profile，端口 **3181**，`receiver.enabled=true`，节点 `win/渲染机`；
   - questClient：`web` profile，端口 **3182**，`remote: [win]`。

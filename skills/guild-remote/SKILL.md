@@ -80,7 +80,7 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
 
 ## 验证链路
 
-1. **本机起到**：`curl -s http://127.0.0.1:3080/guild-remote/v1/identity` 返回
+1. **本机起到**：`curl -s "${DSH_WEB_URL:-http://127.0.0.1:3080}/guild-remote/v1/identity"` 返回
    `{"ok":true,...,"node":{...}}`。
    签名 `GET /health` 只属于**插件直连对端/`guild-doctor`**；Guild Server 没有这个
    协议端点（进程探活走 Spring Actuator），插件连 server 时也不要调用它。文件限额与

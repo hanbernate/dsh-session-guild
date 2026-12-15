@@ -99,7 +99,7 @@ inbound route). The publisher fills `remote[]`; the receiver enables its
       enabled: true
       nodeId: guild-server
       nodeName: dev
-      privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
+      privateKeyFile: $DSH_HOME/session-guild/node-key.pem
       listen: true                                 # the Guild Server also receives the desktop's first commission
     remote:                                        # direct implementation: url to call it, publicKey to trust it inbound
       - id: winbox

@@ -78,7 +78,7 @@
       enabled: true
       nodeId: guild-server
       nodeName: 开发机
-      privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
+      privateKeyFile: $DSH_HOME/session-guild/node-key.pem
       listen: true                                 # Guild Server 也接收桌面端的第一封委托
     remote:                                        # 直连实现：url 出站调用，publicKey 作为入站信任
       - id: winbox

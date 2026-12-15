@@ -2,6 +2,9 @@
 
 `lib/remote/` 实现 direct plugin↔plugin 目标。发起端调用对端 receiver 的路由完成发现、发布、状态、追加、恢复与取消；接收端提供鉴权路由、幂等账本和 SSE 推送。文件字节走 blob 上传/下载，鉴权、TLS、超时与错误类型等共用能力在 `lib/shared/`。
 
+
+本目录的工具实现由 `lib/targets/builtins.js` 注册为内置目标（kind `remote`），通过 `lib/targets/` 的统一契约被入口工具分派。
+
 ## 文件
 
 | 文件 | 用途 |

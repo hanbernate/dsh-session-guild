@@ -64,6 +64,10 @@ rather not follow the design and execution here. The quest opens a sub-session
 beside this one in the same workspace: the plan, the file reads, and the edits
 stay there, and only the goal and the summary stay here.
 
+## Target extensions (0.0.3)
+
+Quest tools dispatch through a target registry. `local`, `remote` and `guild-server` are bundled extensions; another plugin can inject the `sessionGuild` service and call `registerTarget()` to add its own target. Targets are registered by stable `kind` and a model-facing `label`, and target-specific implementations receive a scoped API rather than the plugin's internal runtime. See [docs/targets.md](docs/targets.md).
+
 ## Remote peers (0.0.3)
 
 Install this plugin on both machines and they can publish quests to each other.
@@ -503,6 +507,7 @@ links back to this repository and commit.
 All files under `docs/` are written in Chinese; this English README is the
 default package entry.
 
+- [docs/targets.md](docs/targets.md) — target extension point: registering third-party targets and the built-in local/remote/server extensions
 - [docs/modules/tools.md](docs/modules/tools.md) — tool reference, visibility, registration, and bundled skills
 - [docs/lifecycle.md](docs/lifecycle.md) — quest/session lifecycle, archive, resume
 - [docs/architecture.md](docs/architecture.md) — module map, call graph, and the state model

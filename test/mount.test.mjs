@@ -6,7 +6,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { TARGET_FIELD, targetKindArg } from '../lib/shared/peers.js'
 
 function makeSession(id, cwd) {
   return {
@@ -27,6 +26,7 @@ function makeCtx(services) {
   const tools = new Map()
   const registrations = []
   const listeners = new Map()
+  const provided = new Map()
   const ctx = {
     get: name => name === 'tools' ? ctx.tools : services[name],
     tools: {
@@ -48,9 +48,17 @@ function makeCtx(services) {
       listeners.set(name, [...(listeners.get(name) ?? []), listener])
       return () => {}
     },
+    provide(name, value) {
+      provided.set(name, value)
+      ctx[name] = value
+      return () => {
+        provided.delete(name)
+        delete ctx[name]
+      }
+    },
     logger: { info() {}, warn() {} },
   }
-  return { ctx, tools, registrations, listeners }
+  return { ctx, tools, registrations, listeners, provided }
 }
 
 const PRESET_SPECS = {
@@ -187,14 +195,22 @@ test('a profile without sessionController keeps discovery only', async () => {
   assert.deepEqual([...f.tools.keys()], ['guild_list_workspaces'])
 })
 
-test('the target parameter defaults to local', () => {
-  assert.equal(TARGET_FIELD.default, 'local')
-  assert.deepEqual(TARGET_FIELD.enum, ['local', 'remote', 'guild-server'])
-  assert.equal(targetKindArg(undefined), 'local')
-  assert.equal(targetKindArg('local'), 'local')
-  assert.equal(targetKindArg('remote'), 'remote')
-  assert.equal(targetKindArg('guild-server'), 'server')
-  assert.throws(() => targetKindArg('nope'), /unknown target "nope"/)
+test('the target parameter defaults to local and its enum comes from the registry', () => {
+  const f = fixture()
+  const target = f.tools.get('guild_publish_quest').parameters.properties.target
+  assert.equal(target.default, 'local')
+  assert.deepEqual(target.enum, ['local', 'remote', 'guild-server'])
+})
+
+test('a publish result records targetKind and unknown targets are rejected before side effects', async () => {
+  const f = fixture()
+  const published = await f.tools.get('guild_publish_quest').execute({ workspace: 'beta', quest: 'x' }, f.exec())
+  assert.equal(published.targetKind, 'local')
+  await assert.rejects(
+    () => f.tools.get('guild_publish_quest').execute({ target: 'nope', workspace: 'beta', quest: 'y' }, f.exec()),
+    /unknown target "nope"; use one of: local, remote, guild-server/,
+  )
+  assert.equal(f.created.length, 1, 'an unknown target must not create another session')
 })
 
 test('only guild_publish_quest carries target; the other tools derive it from the cache', async () => {
@@ -220,4 +236,119 @@ test('only guild_publish_quest carries target; the other tools derive it from th
   const contractorExec = () => ({ agent: { session: f.contractor }, signal: new AbortController().signal, callId: 'call-2' })
   assert.equal((await f.tools.get('guild_list_quests').execute({}, f.exec())).quests.length, 1)
   assert.equal((await f.tools.get('guild_report').execute({ summary: 'done' }, contractorExec())).delivered, true)
+})
+
+test('a third-party plugin registers a target through sessionGuild and tools dispatch to it', async () => {
+  const f = fixture()
+  const service = f.provided.get('sessionGuild')
+  assert.equal(service.apiVersion, 1)
+  assert.deepEqual(service.listTargets().map(target => target.label), ['local', 'remote', 'guild-server'])
+  assert.equal(service.registerBuiltin, undefined, 'the public service cannot register or replace built-ins')
+
+  const seen = []
+  let sequence = 0
+  const dispose = service.registerTarget({
+    kind: 'acme',
+    label: 'acme',
+    description: 'Acme cloud',
+    listWorkspaces: async (_request, context) => {
+      assert.equal(context.kind, 'acme')
+      return { workspaces: [{ id: 'w-acme', title: 'Acme', current: false, ref: 'acme-w' }] }
+    },
+    publish: async ({ args, exec }, context) => {
+      seen.push({ kind: context.kind, label: context.label, quest: args.quest })
+      const questId = `q-acme-${++sequence}`
+      const contractorSessionId = sequence === 1 ? 'S2' : `S-acme-${sequence}`
+      await context.quests.add({
+        id: questId,
+        clientSessionId: String(exec.agent.session.id),
+        contractorSessionId,
+        workspace: String(args.workspace),
+        workspacePath: '/acme',
+        sandboxPermission: 'read-only',
+        quest: String(args.quest),
+        label: String(args.title ?? 'acme'),
+        status: 'in_progress',
+        delivery: 'prompt',
+        round: 1,
+      })
+      return {
+        questId,
+        sessionId: contractorSessionId,
+        clientSessionId: String(exec.agent.session.id),
+        workspace: String(args.workspace),
+        path: '/acme',
+        sandboxPermission: 'read-only',
+        status: 'in_progress',
+        round: 1,
+        notes: ['acme target'],
+      }
+    },
+    observe: async () => ({ archived: false, running: false }),
+    refresh: async () => undefined,
+    report: async ({ record, args }, context) => {
+      await context.quests.patch(record.id, {
+        status: 'completed',
+        summary: String(args.summary),
+        round: record.round ?? 1,
+      })
+      return {
+        delivered: false,
+        delivery: 'remote',
+        settled: false,
+        to: '',
+        questId: record.id,
+        round: record.round ?? 1,
+        outcome: 'completed',
+      }
+    },
+  })
+
+  let target = f.tools.get('guild_publish_quest').parameters.properties.target
+  assert.ok(target.enum.includes('acme'), 'registering a target refreshes the publish enum')
+
+  const listed = await f.tools.get('guild_list_workspaces').execute({}, f.exec())
+  assert.equal(listed.workspaces.find(row => row.target === 'acme')?.id, 'w-acme')
+  assert.equal(listed.targets.find(row => row.target === 'acme')?.ok, true)
+
+  const published = await f.tools.get('guild_publish_quest').execute({
+    target: 'acme',
+    workspace: 'w-acme',
+    quest: 'do the thing',
+    title: 'acme quest',
+  }, f.exec())
+  assert.equal(published.targetKind, 'acme')
+  assert.deepEqual(seen, [{ kind: 'acme', label: 'acme', quest: 'do the thing' }])
+
+  const contractorExec = () => ({
+    agent: { session: f.contractor },
+    signal: new AbortController().signal,
+    callId: 'call-contractor',
+  })
+  const reported = await f.tools.get('guild_report').execute({ summary: 'first done' }, contractorExec())
+  assert.equal(reported.outcome, 'completed')
+
+  // A second open quest verifies discovery/refresh after the extension leaves.
+  await f.tools.get('guild_publish_quest').execute({
+    target: 'acme',
+    workspace: 'w-acme',
+    quest: 'second quest',
+    title: 'acme second',
+  }, f.exec())
+  assert.equal(
+    (await f.tools.get('guild_list_quests').execute({}, f.exec())).quests.find(item => item.questId === published.questId)?.status,
+    'completed',
+  )
+
+  dispose()
+  target = f.tools.get('guild_publish_quest').parameters.properties.target
+  assert.equal(target.enum.includes('acme'), false, 'disposing a target removes it from the publish enum')
+
+  const collected = await f.tools.get('guild_collect').execute({}, f.exec())
+  const open = collected.quests.find(item => item.title === 'acme second')
+  assert.match(open.note, /target "acme" is not installed/)
+  await assert.rejects(
+    () => f.tools.get('guild_append').execute({ sessionId: String(published.sessionId), message: 'next' }, f.exec()),
+    /target "acme" is not installed/,
+  )
 })

@@ -6,6 +6,9 @@
 （远端/guild-server 的受托会话在别的节点，不由这里的归档事件处理）。宿主契约
 （`lib/shared/compat.js`，含两个归档事件）只在具体实现里使用，工具层不读取。
 
+
+本目录的工具实现由 `lib/targets/builtins.js` 注册为内置目标（kind `local`），通过 `lib/targets/` 的统一契约被入口工具分派。
+
 ## 文件
 
 | 文件 | 用途 |

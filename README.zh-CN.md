@@ -49,6 +49,10 @@
 任务就在当前工作区，但会话已经很长，或者你不想在这里跟进方案和执行细节。委托会在同一个
 工作区里并列开一个子会话：方案、读过的文件、改动都留在那边，这边只留目标和摘要。
 
+## 目标扩展（0.0.3）
+
+委托工具通过目标注册表分派。`local`、`remote`、`server` 是随插件发布的内置扩展；其他插件可以注入 `sessionGuild` 服务并调用 `registerTarget()` 注册自己的目标。目标用稳定的 `kind` 和模型可见的 `label` 标识，目标实现拿到的是一套受限的上下文 API，而不是插件的内部 runtime。详见 [docs/targets.md](docs/targets.md)。
+
 ## 跨机委托（0.0.3）
 
 目标机器和当前机器都装本插件后，两台 DSH 可以**相互**发布委托。远端新建的仍是普通会话：
@@ -408,6 +412,7 @@ provenance，发布版本会链接回本仓库和提交。
 
 ## 文档
 
+- [docs/targets.md](docs/targets.md) — 目标扩展点：注册第三方目标，以及插件自带的 local / remote / server 扩展
 - [docs/modules/tools.md](docs/modules/tools.md) — 工具参考、可见性、注册与随包技能
 - [docs/lifecycle.md](docs/lifecycle.md) — 委托/会话生命周期、归档、恢复
 - [docs/architecture.md](docs/architecture.md) — 模块总览、调用关系与状态模型

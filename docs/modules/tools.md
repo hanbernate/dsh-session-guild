@@ -18,12 +18,12 @@
 `guild_list_workspaces` 是唯一在 Session 服务挂载前就注册的工具；没有
 `sessionController` 的 profile 上，它也是唯一注册的工具。
 
-只有 `guild_publish_quest` 带 `target`（`local` / `remote` / `guild-server`，**默认 `local`**）：
-省略时只在本机创建会话，绝不会路由到远端；`remote` / `guild-server` 必须显式指定。
-其余工具不接受 `target`：委托一旦创建，目标模块就由缓存记录决定——
-`guild_append` / `guild_resume` / `guild_report` 按记录的 `remote.role` 与对端配置分派，
+只有 `guild_publish_quest` 带 `target`（**默认 `local`**）。`target` 的枚举在工具注册时从目标注册表现有扩展生成：内置的 `local` / `remote` / `guild-server` 与第三方注册的 label 都在其中；没有 `publish` 能力的扩展不会出现在枚举里。省略时只使用 `local`，绝不会路由到远端；`remote` / `guild-server` 以及其他目标都必须显式指定。
+其余工具不接受 `target`：委托一旦创建，目标就由记录里的 `targetKind` 决定——
+`guild_append` / `guild_resume` / `guild_report` 按记录的 `targetKind` 分派，
 `guild_list_quests` / `guild_collect` 对全部记录按各自目标观测/刷新；
-`guild_list_workspaces` 没有缓存上下文，始终合并本机与已配置 peer 的列表。
+`guild_list_workspaces` 没有缓存上下文，执行时合并所有提供 `listWorkspaces` 的目标结果，并在每行标上来源 `target`。
+扩展点、操作契约与上下文见 [目标扩展](../targets.md)。
 
 ## 可见性
 
@@ -35,8 +35,8 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 ## `guild_list_workspaces`
 
 - 输入：可选的 `group`（guild-server 节点组过滤；直连对端没有组，不受影响）。
-- 输出：`{ workspaces: [{ id, title, path, current, peer?, peerName?, nodeId?, nodeName?, nodeGroups?, ref? }], peers? }`。
-  未配置 `remote[]`/`guildServer[]` 时与旧版完全一致（只有 `workspaces`）。
+- 输出：`{ workspaces: [{ id, title, path, current, target, peer?, peerName?, nodeId?, nodeName?, nodeGroups?, ref? }], peers?, targets?, localError? }`。
+  `target` 是产生该行的扩展 label；`targets` 按目标汇总 `ok` / `workspaceCount` / `error`；`peers` 仍是内置 remote/server 的节点行。未配置任何扩展目标时，与旧版相比只多出 `target`/`targets` 这两个附加字段。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
 - 配了 peer 时，远端项带 `peer`/`peerName`/`ref`（`peerId/workspaceId`）；guild-server
@@ -49,7 +49,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 
 ## `guild_publish_quest`
 
-- 输入：`target`（可选，本地/远端模块，默认 `local`）、`workspace`（必填）、`quest`（必填）、`title`（必填）、`sandboxPermission`（可选）、
+- 输入：`target`（可选，已安装目标的 label，默认 `local`；内置值为 `local` / `remote` / `guild-server`）、`workspace`（必填）、`quest`（必填）、`title`（必填）、`sandboxPermission`（可选）、
   `provider` / `model` / `reasoningEffort`（可选，仅本地委托的模型选择）、`files`
   （可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）、`group`
   （可选 ACL 组）、`access`（可选 ACL 位）。`quest` 是
@@ -63,7 +63,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 - 工作区解析顺序：精确 id、大小写不敏感的标题、路径 basename、symlink 感知的
   绝对路径。找不到时错误信息会列出可用工作区。
 - **跨机目标**：`target` 默认 `local`；要跨机必须显式 `target: "remote"` 或
-  `"guild-server"`，此时 `workspace` 可写 `peerId/workspaceId` 或该模块内唯一的裸名字。
+  `"guild-server"`（或第三方目标的 label），此时 `workspace` 可写该目标接受的工作区 ref。
   远端权限语义见下一条和 [docs/remote.md](../remote.md)。
 - 允许当前工作区：目标就是调用方所在工作区时，在同一个工作区里新开一个与调用方并列的
   子会话，用来承接长任务、让主会话只留下目标和结果。子会话共用同一份 checkout，插件
@@ -273,25 +273,26 @@ skill registry 时只打一条警告，工具仍照常工作。
 ## 工具实现
 
 `lib/tools/` 是入口层：公开定义（`name` / `description` / `parameters`）、参数与
-记录校验、按目标类型（local / remote / guild-server）分派，以及 `output.render`。
-本层不直接访问宿主服务，实际工作由 `runtime` 与目标实现完成，工具之间不互相
-import；各目标的实现分别在 [local.md](local.md)、
-[remote.md](remote.md)、[guild-server.md](guild-server.md)。
+记录校验、按 `lib/targets/` 注册表分派，以及 `output.render`。本层不直接访问宿主
+服务，实际工作由 `runtime` 与目标扩展完成，工具之间不互相 import；内置目标的实现
+分别在 [local.md](local.md)、[remote.md](remote.md)、
+[guild-server.md](guild-server.md)，它们由 `lib/targets/builtins.js` 注册，注册契约见
+[targets.md](../targets.md)。
 
 文案约定：每个工具文件的静态文案集中在模块级 `PARAMETER_DESCRIPTION` 常量（`'...' + '...'` 拼接，
 便于 review 与 diff），schema 只保留结构；依赖运行时目录的文案保留为计算字段
-（如 `sandboxPermissionField`），跨工具共享的 schema 片段用常量（如 `TARGET_FIELD`）。
+（如 `sandboxPermissionField`）；`target` 枚举由 `publishTargetField(registry)` 按当前注册表生成。
 
 | 文件 | 用途 |
 |---|---|
 | `lib/tools/register.js` | 工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 订阅，注册时机见上节。 |
-| `lib/tools/list-workspaces.js` | 入口定义与渲染；分别调用 local/direct/guild-server 的发现实现并合并，`group` 只传给 guild-server。 |
-| `lib/tools/publish-quest.js` | 入口定义与渲染；解析 `workspace` 后按 `local` / `remote` / `server` 分派；`cascadeArchive` 随该工具归档委托人的受托会话。 |
-| `lib/tools/list-quests.js` | 入口定义与渲染；按记录归属调用 local/remote/guild-server 的 `observe`，合并链状态与 note。 |
-| `lib/tools/collect.js` | 入口定义与渲染；按记录归属调用 local/remote/guild-server 的 `refresh`，再投影成本会话的 quest 列表。 |
-| `lib/tools/append.js` | 入口参数/记录归属校验；按目标类型分派到 local/remote/guild-server 的 append 实现。 |
-| `lib/tools/resume.js` | 入口选择记录（省略 `questIds` 只取 `in_progress`，显式点名也接受 `completed`）；按目标类型分派并汇总 resumed 行。 |
-| `lib/tools/report.js` | 入口参数/记录校验与渲染；按 `targetKindOfContractor` 分派到 local/remote/guild-server 的 report 实现。 |
+| `lib/tools/list-workspaces.js` | 入口定义与渲染；调用所有实现 `listWorkspaces` 的目标并合并，`group` 只传给处理它的目标（内置中是 guild-server）。 |
+| `lib/tools/publish-quest.js` | 入口定义与渲染；按 `target` label 解析扩展并调用其 `publish`；`cascadeArchive` 随该工具归档委托人的受托会话。 |
+| `lib/tools/list-quests.js` | 入口定义与渲染；按记录的 `targetKind` 调用对应扩展的 `observe`，合并链状态与 note。 |
+| `lib/tools/collect.js` | 入口定义与渲染；按记录的 `targetKind` 调用对应扩展的 `refresh`，再投影成本会话的 quest 列表。 |
+| `lib/tools/append.js` | 入口参数/记录归属校验；按记录的 `targetKind` 分派到对应扩展的 `append`。 |
+| `lib/tools/resume.js` | 入口选择记录（省略 `questIds` 只取 `in_progress`，显式点名也接受 `completed`）；按记录的 `targetKind` 分派并汇总 resumed 行。 |
+| `lib/tools/report.js` | 入口参数/记录校验与渲染；按受托记录的 `targetKind` 分派到对应扩展的 `report`。 |
 
 委托/会话状态转换见 [lifecycle.md](../lifecycle.md)；模块划分与状态模型见
 [architecture.md](../architecture.md)。

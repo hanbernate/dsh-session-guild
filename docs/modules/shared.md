@@ -22,7 +22,7 @@
 | `lib/shared/files.js` | 文件源解析（attachments / fs / fileUploads）、限额、读取与 staging。 |
 | `lib/shared/signals.js` | 两个信号工厂：`commitSignal()` 返回全新、永不中止的 AbortSignal，给已产生副作用的投递/回报/观测；`turnSignal(exec)` 返回调用方 turn 的 `exec.signal`，给审批、追加、继续与请求前上传。 |
 | `lib/shared/client.js` | 发起端 HTTP + SSE + raw blob 传输（`node:http` / `node:https`，无信封知识）。 |
-| `lib/shared/peers.js` | 目标注册表（remote + guildServer 合并）、目标解析（含工具 `target` 参数的标签与校验、按 kind 限定解析）、记录归属；从两个目标目录取目标操作实现。 |
+| `lib/shared/peers.js` | 内置 peer 配置表（remote + guildServer 合并）、内置目标的解析（按 kind 限定解析）、旧记录的兜底归属；从两个目标目录取直连/guild-server 操作实现。工具层的目标注册与分派已移到 `lib/targets/`；本文件不再是目标扩展点。 |
 | `lib/shared/link.js` | 单个 peer 的 SSE 链路与重连状态。 |
 | `lib/shared/inbox.js` | 链路管理、事件应用、重连对账；status/reconcile 由 index 注入。 |
 | `lib/shared/apply.js` | 把 peer 状态写进 cache / 结算 job。 |

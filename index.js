@@ -7,7 +7,7 @@
  * - `createHost` exposes the optional Cordis services lazily.
  * - `createRuntime` wires the shared helpers once per plugin instance.
  * - `lib/tools/*.js` holds the public entry tool definitions; each one dispatches
- *   to `lib/local`, `lib/remote` or `lib/guild-server` by target kind.
+ *   through the target registry in `lib/targets/`.
  * - `lib/shared/*` holds the dependencies those implementations share.
  * - `lib/tools/register.js` owns the tool set and its registration lifecycle.
  * - `lib/shared/skills.js` owns the bundled skills (`guild-workflow`, `guild-remote`,
@@ -16,10 +16,12 @@
  *   and disabling it removes the guidance again.
  * - `lib/shared/models.js` owns per-quest model selection (Agent-level first, the
  *   deployment-default-rewriting `selectModel` only as a reported fallback).
+ * - `lib/targets/` owns target registration, dispatch lookup and the public
+ *   `sessionGuild` service; `local`, `remote` and `server` are the three
+ *   bundled extensions registered there.
  * - `lib/remote/*` is the direct plugin↔plugin target (routes, ledger,
- *   receiver); `lib/guild-server/*` is the guild-api target; the target
- *   registry, HTTP/SSE transport, push inbox and auth/policy live in
- *   `lib/shared/*`.
+ *   receiver); `lib/guild-server/*` is the guild-api target; HTTP/SSE
+ *   transport, push inbox and auth/policy live in `lib/shared/*`.
  * - `lib/tools/register.js` owns the tool set and the mount/event subscriptions.
  *
  * State model (see docs/architecture.md):
@@ -29,7 +31,7 @@
  *   (`$DSH_HOME/session-guild/blobs`) carries file bytes between the two
  *   requests a peer transfer needs. The Session's derived messages remain the
  *   source of truth: the `guild_publish_quest` / `guild_append` results
- *   carry structured `guild.quest` blocks (with `round`, `jobId`, `delivery`,
+ *   carry structured `guild.quest` blocks (with `targetKind`, `round`, `jobId`, `delivery`,
  *   and `selection` when a local quest named a model), `guild_report` carries a
  *   `guild.report` block with the round and summary, and only a legacy
  *   `prompt`-delivered report is also a `report:<questId>` (or `:r<n>`) user
@@ -78,6 +80,8 @@ import { createQuestJobs } from './lib/shared/quest-jobs.js'
 import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
 import { createWorkspaces } from './lib/shared/workspaces.js'
 import { commitSignal } from './lib/shared/signals.js'
+import { createTargetRegistry, createTargetService } from './lib/targets/registry.js'
+import { registerBuiltinTargets } from './lib/targets/builtins.js'
 
 export const name = 'session-guild'
 
@@ -301,6 +305,19 @@ export function apply(ctx, config = {}) {
     for (const message of settings[section] ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
   }
   const runtime = createRuntime(ctx, settings)
+  // Target extensions are registered before the tools mount. The public
+  // service only exposes registration and metadata; dispatch stays internal.
+  const targets = createTargetRegistry({ logger: ctx.logger })
+  runtime.targets = targets
+  const disposeBuiltins = registerBuiltinTargets({ registry: targets, runtime })
+  ctx.effect(() => disposeBuiltins)
+  const targetService = createTargetService(targets)
+  if (typeof ctx.provide === 'function') {
+    ctx.provide('sessionGuild', targetService)
+  } else {
+    // Plain test/mock contexts may not implement Cordis provisioning.
+    ctx.sessionGuild = targetService
+  }
   // Bundled guidance follows the plugin's own lifecycle: registering the
   // provider is enough, nothing is copied into a skills directory. A profile
   // without the skill registry keeps working (the mount only warns).

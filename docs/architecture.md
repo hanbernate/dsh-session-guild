@@ -21,10 +21,11 @@
 | 模块 | 目录 | 职责 | 模块文档 |
 |---|---|---|---|
 | `shared` | `lib/shared/` | 跨目标复用的基础能力：宿主契约（只由目标实现使用）、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、peer 注册表、SSE 链路与 inbox、渲染与重试 | [modules/shared.md](modules/shared.md) |
-| `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_quest` 带 `target`（默认 `local`，远端/guild-server 显式指定），其余按缓存记录推导；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
+| `targets` | `lib/targets/` | 目标注册表与 `sessionGuild` 服务、扩展执行上下文、三个内置目标的适配注册；工具入口通过它分派，不直接引用目标实现 | [targets.md](targets.md) |
+| `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_quest` 带动态生成的 `target`（默认 `local`），其余按记录的 `targetKind` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
 | `local` | `lib/local/` | 本机工作区委托的工具实现与生命周期（会话归档级联）：创建普通会话、权限/模型、文件、回报任务与归档恢复 | [modules/local.md](modules/local.md) |
-| `remote` | `lib/remote/` | 直连插件↔插件目标：receiver 路由、幂等账本、SSE 链路、出站传输与工具实现 | [modules/remote.md](modules/remote.md) |
-| `guild-server` | `lib/guild-server/` | guild server 目标：v1 客户端、出站文件上传与工具实现；信封与 Hub 生成的 `questId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
+| `remote` | `lib/remote/` | 直连插件↔插件目标的实现与基础设施：receiver 路由、幂等账本、SSE 链路、出站传输与工具实现 | [modules/remote.md](modules/remote.md) |
+| `guild-server` | `lib/guild-server/` | guild server 目标的实现：v1 客户端、出站文件上传与工具实现；信封与 Hub 生成的 `questId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
 
 `index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。工具接收
 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的文件清单、职责与
@@ -57,12 +58,15 @@ apply(ctx, config)
   │    ├─ createQuestCache
   │    └─ observeContractor（内联）
   ├─ mountGuildSkills（随包 skill 注册到 ctx.skills）
+  ├─ createTargetRegistry，注册 local / remote / server 三个内置目标
+  ├─ ctx.provide('sessionGuild', 目标注册服务)
   ├─ createRegistration
   ├─ ctx.effect(() => register(guild_list_workspaces))
   ├─ ctx.inject(['sessionController'], scope =>
        mountQuestTools
          ├─ registration.register()
          ├─ on('permission-presets/catalog-changed', 重注册)
+         ├─ targets.onChange → 重注册（target 枚举随扩展变化）
          └─ mountLocalLifecycle（local：订阅归档事件 → cascadeArchive）
   ├─ ctx.effect(() => inbox.start(); dispose => inbox.close())
   └─ receiver.enabled 时 ctx.inject(['webServer'], mountRemoteControl)
@@ -77,7 +81,7 @@ apply(ctx, config)
 
 | 事实 | 来源 |
 |---|---|
-| 委托元数据 | client 会话中 `guild_publish_quest` / `guild_append` 结果的第二个文本块（`{"kind":"guild.quest",…}`）：quest id、受托会话、工作区、路径、权限、ACL `group`/`access`、`round`、`jobId`/`delivery`，本地委托带模型时还有 `selection`；`quest` / `label` 来自同一消息里 assistant 的 tool-call 参数（`label` 取 `title`，旧调用取 `description`，都没有时取 `quest` 首行前 40 字符） |
+| 委托元数据 | client 会话中 `guild_publish_quest` / `guild_append` 结果的第二个文本块（`{"kind":"guild.quest",…}`）：quest id、`targetKind`、受托会话、工作区、路径、权限、ACL `group`/`access`、`round`、`jobId`/`delivery`，本地委托带模型时还有 `selection`；`quest` / `label` 来自同一消息里 assistant 的 tool-call 参数（`label` 取 `title`，旧调用取 `description`，都没有时取 `quest` 首行前 40 字符） |
 | 轮次 | `guild.quest` 块的 `round`（publish 为 1，append 重开时递增）；`guild.report` 块带同一 `round`，重建时按消息顺序折叠 |
 | 完成 | 进程内 `guild_report` 直接 patch cache；重启后由受托会话工具结果里的 `guild.report` 块（含 `summary`）重建，或由冷读历史页恢复。`prompt` 投递的旧委托仍以 client 会话中的 `report:<questId>` 用户消息为证据 |
 | 汇报载体 | 当前轮 `guild.quest` 块里的 `jobId` / `delivery`；`guild-quest` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |

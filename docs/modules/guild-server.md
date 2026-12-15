@@ -2,6 +2,9 @@
 
 `lib/guild-server/` 实现 guild server 目标。server 从不反向调用本节点，所以这一侧只说 guild-server 契约：`POST /availableNodes` 发现、`POST /workspaces` 发布本节点可路由工作区、`POST /quests/publish` 发布、`POST /quests` 追加/状态、接收方 `POST /quests/{questId}/report` 回报。统一信封与 Hub 生成的 `questId` 只在这一层。
 
+
+本目录的工具实现由 `lib/targets/builtins.js` 注册为内置目标（kind `server`），通过 `lib/targets/` 的统一契约被入口工具分派。
+
 ## 文件
 
 | 文件 | 用途 |

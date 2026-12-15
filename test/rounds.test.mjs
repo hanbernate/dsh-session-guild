@@ -474,7 +474,7 @@ function questBlock({ questId = 'q-1', round, jobId, delivery = 'job', client = 
     contractorSessionId: contractor,
     workspace: 'beta',
     workspacePath: '/ws/beta',
-    permission: 'read-only',
+    sandboxPermission: 'read-only',
     delivery,
     ...(jobId === undefined ? {} : { jobId }),
     ...(round === undefined ? {} : { round }),

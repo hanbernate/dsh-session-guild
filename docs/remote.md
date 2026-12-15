@@ -39,7 +39,7 @@ GuildEndpoint {
 - 本期实现 `DirectEndpoint`：打在对端 `ctx.webServer` 上的一条 receiver 路由；桌面版对端则用插件自己的 `receiver.listen` 监听器（见 2.4）。
 - 未来实现 `ServiceEndpoint`：节点主动外连服务并注册；服务负责中继、发现、离线暂存。
   工具层不感知两者差异。
-- 鉴权与权限判定已经从传输里剥离（见第 4 节），因此接入 DSH 0.2.3 的远程鉴权时只需
+- 鉴权与权限判定已经从传输里剥离（见第 4 节），因此接入官方远程鉴权时只需
   新增一个 `AuthProvider`，不改工具、HTTP 路由和记录模型。
 
 ## 2. 配置
@@ -180,8 +180,8 @@ Hub 配置：
 wire 上没有 `capabilities` 对象，也不通过它判断对端能力。
 
 > 本页说“没有 capabilities”指**远端 wire** 没有这个字段。`lib/shared/compat.js` 里的
-> `detectCapabilities` / `selectAdapter` 探测的是本机 DSH 宿主服务（sessionController、
-> tools.when 等），属于本地适配器选择，与远端协议无关，也不随本协议改名或删除。
+> 宿主契约辅助函数探测的是本机 DSH 宿主服务（sessionController、permissionPresets、
+> workingDirectory 等），与远端协议无关，也不随本协议改名或删除。
 
 ### 2.1 文件限额：只读本机 `receiver` 配置
 
@@ -329,7 +329,7 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 
 1. 校验协议版本、`questId`、workspace 是否存在、本机有可选权限目录、body 大小；
 2. 用 `sessionController.create({ workspaceId })` 创建**普通会话**；
-3. 写入**本机默认权限**；发起端的 `permission` 只作为需求声明写进投递文案；
+3. 写入**本机默认权限**；发起端的 `sandboxPermission` 只作为需求声明写进投递文案；
 4. 重命名为 `📜 <title> (from <来源>)`；
 5. 把需求原文、远端执行规则和 `guild.quest` 块投递进去；
 6. 把 `questId → sessionId` 写入幂等账本后返回。
@@ -341,7 +341,7 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 
 | 场景 | 结果 |
 |---|---|
-| 发起端显式 `permission` | 只是**需求声明**，不是授权：写进投递文案，由接收侧判断 |
+| 发起端显式 `sandboxPermission` | 只是**需求声明**，不是授权：写进投递文案，由接收侧判断 |
 | 受托会话实际权限 | 一律用**接收端**的 `defaultPermissionPreset`（`null` 时回落 `read-only`）；需要更高权限时由该会话里的人放行 |
 | 发起端会话权限 | **永不继承**；远端没有调用方会话可读，也不会读发起端的权限 |
 | `receiver.allowedWorkspaces` | 本机**暴露**给对端的工作区（只有名称，不含路径），是配置项；它不是接收规则，publish 本身不被拒 |
@@ -438,9 +438,9 @@ X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<公钥 fingerprint>.<�
 声明权限上限（旧 `allowedPermissions` 已删除），权限判断随投递文案交给接收会话。
 节点 × 工作区的对应关系在本机的 `guild-receive` skill 里。它与 HTTP、鉴权完全解耦，可单独测试。
 
-### 接入 DSH 0.2.3 的远程鉴权
+### 接入官方远程鉴权
 
-0.2.3 的远程资料到位后：
+官方远程鉴权资料到位后：
 
 1. 新增 `DshRemoteAuth`（或服务签发的 `ServiceAuth`）实现 `AuthProvider`；
 2. 它产出的 `GuildPrincipal` 继续交给同一个 `RemoteCatalogPolicy`（或服务的
@@ -622,7 +622,7 @@ plugin↔plugin（`GET /workspaces`、`POST /quests`、`GET /quests/{id}?session
   "title": "渲染预告片",
   "quest": "……",
   "questValue": 1000,
-  "permission": "workspace-write",
+  "sandboxPermission": "workspace-write",
   "group": "render-team",
   "access": { "owner": "rwx", "group": "r-x", "other": "---" },
   "client": {
@@ -639,7 +639,7 @@ plugin↔plugin（`GET /workspaces`、`POST /quests`、`GET /quests/{id}?session
 - 没有 `protocol`；版本由路径前缀携带。
 - 没有 `questId`：由 Hub 生成并在响应里返回，后续 `append`/`resume`/`report`/查询都用它。
 - 没有 `guild`：`guild` 是 Hub 自己，由 Hub 在转发时用自己的节点身份填入，客户端不能指定。
-- `questValue` 可省略（默认 0）；`permission` 只是需求提示，目标节点决定实际授予的 preset。
+- `questValue` 可省略（默认 0）；`sandboxPermission` 只是需求提示，目标节点决定实际授予的 preset。
 
 响应 `data`：
 
@@ -652,11 +652,11 @@ plugin↔plugin（`GET /workspaces`、`POST /quests`、`GET /quests/{id}?session
 }
 ```
 
-- 响应不复述入参：`title`、`workspace`、`files`、`group`、`access`、`permission` 都不在
+- 响应不复述入参：`title`、`workspace`、`files`、`group`、`access`、`sandboxPermission` 都不在
   `data` 里重复。有效 group / ACL 从 `POST /quests` 的 `Quest.group`、`Quest.access` 读取。
 - `data` 里没有 `sessionId`：`questId` 是唯一标识，各侧自己维护 `questId → 会话` 映射。
   `relay` 里也没有 `targetSessionId`。
-- “实际授予的 permission”wire 上没有出口，插件不再读取它，也不再把它展示成已授予值；
+- “实际授予的 sandboxPermission”wire 上没有出口，插件不再读取它，也不再把它展示成已授予值；
   本地只保留请求提示，并标注实际值由目标节点决定。
 - 幂等键是 **origin + 请求内容哈希**：同内容重放返回第一次的结果并置 `duplicate: true`；
   内容不同就是一条新委托。`questId` 由服务端生成，客户端不能拿它做重试去重。
@@ -682,7 +682,7 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `que
 
 `access` 是 ACL 三主体 × 三动作（r 读正文/状态/报告/事件；w 追加/steer；x
 领取/执行/提交完成或拒绝），默认 **750**：owner `rwx` / 有效 group `r-x` / other
-`---`。它与 `permission`（目标 Session 的 sandbox preset）是**两套概念**，不要混用。
+`---`。它与 `sandboxPermission`（目标 Session 的 sandbox preset）是**两套概念**，不要混用。
 `Quest.access` 是读取它的唯一出口。
 
 `files` 省略时是纯文本委托；给了 `files` 时，字节先经 `POST /blobs` 上传，JSON 只带
@@ -980,8 +980,8 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`**：`dsh web` 可复用 web server；桌面版必须配 `receiver.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。
 - **发起端需要 `sessionController`**：只有发现工具在没有 Session 服务的宿主上可用；
   headless profile 默认不挂载该服务，不能作为发起端（见 E2E 记录）。
-- **DSH 0.2.3 远程鉴权适配未实现**：当前实现 `SignedRequestAuth`（Ed25519/RSA-PSS 签名请求）；`DshRemoteAuth` 的插槽与
-  契约已独立（顶层 `auth`）。
+- **官方远程鉴权未接入**：当前实现 `SignedRequestAuth`（Ed25519/RSA-PSS 签名请求）；`DshRemoteAuth` 的插槽与
+  契约已独立（顶层 `auth`），接入时替换 `AuthProvider`。
 - **公会服务/价格/评价未实现**：插件只预留 `requirements/reward` 的扩展位置；
   中继、撮合、托管、评价属于服务侧。
 - **SSE 使用签名头**：浏览器原生 `EventSource` 不能带自定义头，本插件的链路是 Node 端
@@ -999,7 +999,7 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
 
 ### 环境
 
-- DSH `0.2.2-rc.5`（`/home/liumenghan/deepseek-harness-test` 的独立 checkout）。
+- DSH 独立 checkout（`/home/liumenghan/deepseek-harness-test`）。
 - 两个完全隔离的 `DSH_HOME`：
   - 远端 `win`：`web` profile，端口 **3181**，`receiver.enabled=true`，节点 `win/渲染机`；
   - 发起端：`web` profile，端口 **3182**，`remote: [win]`。
@@ -1032,7 +1032,7 @@ data: {"type":"quest.reported","questId":"q-…","round":1,"status":"completed",
      "sessionId": "session-05511fed-db31-4cf3-856a-a9a28ef94196",
      "workspace": "remote-e2e",
      "path": "…/remote-workdir",
-     "permission": "workspace-write",
+     "sandboxPermission": "workspace-write",
      "status": "in_progress",
      "peer": "win",
      "peerName": "渲染机",
@@ -1166,7 +1166,7 @@ worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链�
 | | Hub `开发机` | 桌面 `winbox` |
 |---|---|---|
 | 机器 | `liumenghan@192.168.0.52`（Linux） | `LIUMENGHAN-ASRO` / `LiuMenghan-ASROCK-X670E`（Windows 10.19045） |
-| 形态 | `dsh web`，profile `web` | DSH 0.2.2-rc.5 桌面版，profile `desktop` |
+| 形态 | `dsh web`，profile `web` | DSH 桌面版，profile `desktop` |
 | 监听 | 插件自开 `192.168.0.52:3080`（GUI 只在 `127.0.0.1:3080`） | `receiver.listen` 自开 `192.168.0.16:3080` |
 | `auth` | `ed25519` | `ed25519` |
 | 对方公钥 | winbox `MCow…w3V5_5lmD2SW…` | Hub `MCow…UtY3pgN2oU9x…` |

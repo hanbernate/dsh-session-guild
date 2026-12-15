@@ -33,7 +33,7 @@ whenToUse: 要串起发布、等待、收集、续轮、恢复，规划并行委
   agent、会话里的人，或两者协作来完成任务。它只看到投递过去的委托正文（回报要求也写在
   正文里），
   看不到发起端的对话、文件或会话状态。
-- 每个 quest 有一份记录：`questId`、`workspace`、`permission`、`round`、状态；直连/本机
+- 每个 quest 有一份记录：`questId`、`workspace`、`sandboxPermission`、`round`、状态；直连/本机
   记录还带受托会话 `sessionId`，guild-server 记录没有（wire 上以 `questId` 为唯一标识）。
   状态只有两种：`in_progress`（还没有回报）和 `completed`（已回报）。
 - **quest 状态与受托会话自身的状态解耦**：会话 idle、等审批、被中断、甚至被归档，quest 仍是
@@ -88,7 +88,7 @@ whenToUse: 要串起发布、等待、收集、续轮、恢复，规划并行委
 `workspace` 写 `peerId/workspaceId`——选它是因为只有那台机器上的人和 agent 能接触到所需资源。
 差异只有三点，配置与排错见 `guild-remote` skill：
 
-- 受托方在**另一台机器**上，权限由那台机器的策略核定，`permission` 省略时用它的默认值。
+- 受托方在**另一台机器**上，权限由那台机器的策略核定，`sandboxPermission` 省略时用它的默认值。
 - 报告经发起端维持的 SSE 链路推回；对端离线时 quest 保持 `in_progress` 并附说明，**不会自动判失败**。
 - `artifacts` 默认只有绝对路径、存在性和大小；把路径放进 `files` 才会传输文件本体
   （直连走对端 blob 路由；guild-server 先上传 Hub，发起方再拉取）。

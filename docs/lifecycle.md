@@ -20,7 +20,7 @@
 
 | 观测 | 数据来源 | 对委托的影响 |
 |---|---|---|
-| `running` / `active` | `sessionController.state`（0.2.2+） | 无 |
+| `running` / `active` | `sessionController.state` | 无 |
 | `archived` | `workspaceRegistry.archivedSessionIds` | 无 |
 | `live` | sessions/agents 服务 | 无 |
 
@@ -36,7 +36,7 @@
 3. 可选地请求审批（`requireApproval: true`）。
 4. 在受托工作区创建普通会话。
 5. 等待会话 live，写入权限。
-6. 可选（仅本地委托）：把发布时指定的 `provider` / `model` / `reasoning_effort` 只写到该会话
+6. 可选（仅本地委托）：把发布时指定的 `provider` / `model` / `reasoningEffort` 只写到该会话
    （`agents.get(sessionId).model.select`）。可用性在这之前确认，不可用就在投递前
    失败；宿主没有 Agent 级选择时才退回 `sessionController.selectModel`（会改写部署
    默认模型，`notes` 里明说）。
@@ -103,15 +103,11 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
   `in_progress`。
 - **DSH 重启。** 插件启动时不扫描、不唤醒、不重放任何东西。委托保持
   `in_progress`；用户明确要求后，`guild_resume` 才逐个恢复。
-- **委托人会话被归档。** 插件订阅当前代际的归档事件，把该委托人的受托会话一起归档：
-  - 0.2.2+：`workspace/session-archived` 和 `workspace/session-stop`；
-  - 0.1.7 – 0.2.1：只有 `workspace/session-stop`；
-  - 0.1.2 – 0.1.5：没有归档事件，因此不级联。
-  宿主接受时（0.1.7+）用 `{ stopActivity: true }` 归档受托会话；0.1.2 – 0.1.5
-  只接受 id。
+- **委托人会话被归档。** 插件订阅两个归档事件（`workspace/session-archived` 与
+  `workspace/session-stop`），把该委托人的受托会话用 `{ stopActivity: true }`
+  一起归档。
 - **受托会话被归档。** `guild_resume` 用 `unarchiveSession` 恢复原会话并唤醒，
-  绝不新建替代会话。0.1.5 没有取消归档的 API：受托会话原地唤醒，但仍留在归档
-  列表里。
+  绝不新建替代会话。
 - **已结委托的受托会话被归档。** `guild_append` 会拒绝并给出可执行路径：
   `guild_resume` 带上该委托的 `questIds` 可以恢复它——`completed` 的记录只有被
   显式点名时才会被 resume，且只做恢复与唤醒（唤醒消息注明等待下一轮追加），状态、
@@ -131,12 +127,14 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
 - 默认 `read-only`：执行计划由受托会话负责；需要写权限时由用户在那个会话里放权。
 - `defaultPermissionPreset: null` 恢复“继承调用方权限”。
 - 权限只在创建时写入一次；插件之后不会监控或回滚你的修改。
-- 权限目录的形状随宿主代际变化；`lib/shared/compat.js` 统一成
+- 权限目录由 `permissionPresets.catalog()` 读出；`lib/shared/compat.js` 统一成
   `{ value, name, sandbox, approval }`。
 
 ## 状态与缓存
 
-- 插件不写任何持久化存储；Session log 是唯一事实来源。
+- 插件不写委托状态存储；插件侧以 Session log 为事实来源。guild server 目标下，
+  Hub 另持久化一份委托状态；接收端的幂等账本与 blob 缓存只是传输缓存（见
+  [architecture.md](architecture.md)）。
 - client 会话保存 `guild_publish_quest` / `guild_append` 结果里的 `guild.quest` 块
   （含 `round`、`jobId`、`delivery`，本地委托带模型时还有 `selection`），以及旧式 prompt
   投递产生的 `report:<questId>`（或 `:r<n>`）+ `guild.report` 用户消息；contractor
@@ -153,5 +151,5 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
   重启后拒绝加载（`unknown event type ... refusing to interpret the log`）。
 - 改名前的 `dsh-workspace-guild@0.0.2` 及更早版本写下的 `presentationMeta` 不再被读取，那些旧委托无法重建。
 
-代码文件用途和模块划分见 [architecture.md](architecture.md)；每个工具的具体
-行为见 [tools.md](tools.md)。
+模块划分与状态模型见 [architecture.md](architecture.md)，各模块的代码文件清单
+见其模块文档；每个工具的具体行为见 [modules/tools.md](modules/tools.md)。

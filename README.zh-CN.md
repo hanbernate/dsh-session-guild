@@ -119,7 +119,7 @@ SSE `ready`、publish 的 `client` 块）带
 自由文本 `description`（`receiver.description`，省略时等于 `nodeName`），没有
 `capabilities` 对象。插件不发 `guild`：直连目标回退到认证的 `X-Guild-Node` 作为
 报告/blob 命名空间；经 guild server 时由 server 转发时自己补 `guild`。
-`lib/shared/compat.js` 里的宿主能力探测只服务于本地适配器选择，与远端协议无关。
+`lib/shared/compat.js` 里的宿主契约辅助函数只服务于本机宿主探测，与远端协议无关。
 直连目标用 `GET /workspaces`、`POST /quests`、`GET /quests/{id}`、`POST /quests/status`；
 guild server 目标用 server 契约的 10 个端点：`POST /availableNodes`、`POST /workspaces`、
 `POST /quests/publish`、jsonbom `POST /quests` 查询、append/resume、接收方上行
@@ -140,7 +140,7 @@ append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`
 `guild_publish_quest` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
 解析为发布者主 group，有效值从 `POST /quests` 的 `Quest.group` / `Quest.access` 读取，
 不再从 publish 响应回显；`access` 默认 750（owner `rwx` / 有效 group `r-x` / other
-`---`）。这套 ACL 与 sandbox `permission` 是两套概念；实际授予的 permission 没有 wire
+`---`）。这套 ACL 与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire
 出口，插件只保留请求提示并明确标注。
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
@@ -153,7 +153,7 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`，
 且只有名称——对端看不到本机路径，也只能看到本机暴露的工作区），
 `guild_publish_quest` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承发起端
-权限：受托会话一律用**远端**默认权限启动，显式 `permission` 只是需求声明，真正需要更高
+权限：受托会话一律用**远端**默认权限启动，显式 `sandboxPermission` 只是需求声明，真正需要更高
 权限时由那个会话里的人放行。`receiver.allowedWorkspaces` 只是**暴露**范围；“哪个信任节点
 能往哪个工作区发委托”写在那台机器的 `guild-receive` skill 里（在
 `<项目>/.dsh/skills/` 或 `~/.dsh/skills/` 覆盖它），由接收侧判断，传输层不据此拒绝。
@@ -175,7 +175,7 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 
 ## 要求与说明
 
-- 要求 **DSH ≥ 0.1.5-rc.1**；本包 **0.0.3** 在本地按委托选模型、追加轮次、按字节预算的委托标题之外，新增跨机委托与文件传输（本机附件 staging、跨机 blob 传输、报告文件回传）
+- 要求 **DSH ≥ 0.3.0-rc.1**（Node.js ≥ 24.22.3）；本包 **0.0.3** 在本地按委托选模型、追加轮次、按字节预算的委托标题之外，新增跨机委托与文件传输（本机附件 staging、跨机 blob 传输、报告文件回传）
 - 当前没有运行时 npm 依赖；依赖引入遵循与 DSH 官方一致的政策（维护良好的包能真正删掉自有代码与测试时优先引入，见 [docs/architecture.md](docs/architecture.md#依赖政策)）
 - 需要 DSH 的 `permission-presets` 插件（`ctx.permissionPresets`）
 - 跨机接收端需要 `ctx.webServer` **或** `receiver.listen`：`dsh web` 复用 web server；桌面版用插件自己的固定 LAN 监听器；两者都没有的 headless/纯 `file://` 不能作为接收端
@@ -236,14 +236,14 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 
 0.0.2 起，委托可以只在**这一条委托**上指定模型：
 
-- `guild_publish_quest` 接受可选的 `provider` / `model` / `reasoning_effort`。
+- `guild_publish_quest` 接受可选的 `provider` / `model` / `reasoningEffort`。
   受托会话的第一个模型步就用该模型，**部署默认模型不变**（插件用 Agent 级选择，
   不调用会改写默认模型的接口）。
 - 模型不可用时，发布在投递前失败，错误里带 session id：不会出现"跑错模型"的委托。
 - 宿主没有 Agent 级选择时才会退回 `sessionController.selectModel`，此时结果里的
   `notes` 会明说部署默认模型被一并改写；两种能力都没有时带模型的发布直接失败。
 - 模型选择仅限**本地委托**；远端 publish 会拒绝 `provider` / `model` /
-  `reasoning_effort`，固定使用目标节点的部署默认模型，wire 上不带 `selection`。
+  `reasoningEffort`，固定使用目标节点的部署默认模型，wire 上不带 `selection`。
 
 补问/复评用 `guild_append`：
 
@@ -320,7 +320,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - **对等直连需要网络可达。** 发起端只做出站连接，因此发起端在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
   `ctx.webServer` 或 `receiver.listen`；发起端需要 `sessionController`。
-- **DSH 0.2.3 的远程鉴权适配尚未实现。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
+- **官方远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
   签名请求，私钥不出本机、对端只存公钥）；鉴权/权限契约已独立在
   `lib/shared/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
 - **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <peer>` 的 `<peer>` 取
@@ -342,27 +342,18 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   退回 `sessionController.selectModel` 时才会改写它（`notes` 会说明）。宿主没有模型
   目录时无法在投递前预检，会在 `notes` 里注明；所有选择能力都没有时，带模型的发布
   直接失败，不会静默跑默认模型。
-- **旧版 DSH 会降级。** 0.2.1 及更早没有实时 `running` 状态，委托列表里看不出
-  受托会话是否正在执行；0.2.1 及更早助手在所有会话里都能看到委托操作，即使当前
-  会话用不上（有一点上下文成本）；0.1.5 上归档的受托会话可以被唤醒但不能取消归档，
-  归档委托人会话也不会级联。
-- **0.1.2-rc.1 本身无法完成委托。** 该版本创建会话时会挂载 `standard` preset
-  失败，这是宿主 bug，不是插件问题；请使用 0.1.5-rc.1 或更新版本。
 - **没有插件层的长度上限。** 委托文本和回报摘要的长度由模型自行决定；宿主自身的
   工具输出策略仍会限制单次工具结果展示给模型的大小。
 
-逐版本细节见 [docs/limitations.md](docs/limitations.md)。
+详细限制见 [docs/limitations.md](docs/limitations.md)。
 
 ## 兼容性
 
 | DSH 范围 | 可用能力 |
 |---|---|
-| 0.2.2-rc.1+ | 完整：委托操作只在需要时出现、受托会话实时状态、归档恢复、归档级联 |
-| 0.1.7-rc.1 – 0.2.1 | 完整委托链路；无受托会话实时状态，委托操作常驻，0.2.1 起有 `workingDirectory` |
-| 0.1.2-rc.1 – 0.1.5 | 从 0.1.5-rc.1 起委托与回报可用；继续操作原地唤醒归档受托会话但不能取消归档；不级联。0.1.2-rc.1 创建会话会因宿主 bug 失败。 |
-| < 0.1.2 | 只提供工作区发现；插件会告警，不假装能发起委托 |
+| 0.3.0-rc.1+ | 完整：工具常驻 + 归属检查、受托会话实时状态、归档恢复、归档级联 |
 
-插件按运行时能力探测选择适配器，不读版本号。详见
+插件按运行时能力探测使用宿主契约，不读版本号。详见
 [docs/compatibility.md](docs/compatibility.md) 和实测矩阵
 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
@@ -395,9 +386,9 @@ npm run check
 代码按职责拆分，便于逐个 review：
 
 - `index.js` — 入口、宿主门面与 runtime 组装
-- `lib/tools/register.js` — 工具集合、注册生命周期、适配器挂载、事件订阅
+- `lib/tools/register.js` — 工具集合、注册生命周期、挂载；归档级联由 `lib/local/lifecycle.js` 订阅
 - `lib/tools/` — 每个工具一个文件
-- `lib/shared/compat.js` — 宿主代际适配器
+- `lib/shared/compat.js` — 宿主契约辅助函数
 - `lib/shared/models.js` — 本地发布时的模型选择与预检（远端委托不使用）
 
 ## 发布
@@ -417,9 +408,10 @@ provenance，发布版本会链接回本仓库和提交。
 
 ## 文档
 
-- [docs/tools.md](docs/tools.md) — 工具参考与可见性
+- [docs/modules/tools.md](docs/modules/tools.md) — 工具参考、可见性、注册与随包技能
 - [docs/lifecycle.md](docs/lifecycle.md) — 委托/会话生命周期、归档、恢复
-- [docs/architecture.md](docs/architecture.md) — 各代码文件的用途与状态模型
-- [docs/compatibility.md](docs/compatibility.md) — 适配器矩阵与降级行为
+- [docs/architecture.md](docs/architecture.md) — 模块总览、调用关系与状态模型
+- [docs/modules/](docs/modules/) — 各一级目录的模块文档：shared、tools、local、remote、guild-server
+- [docs/compatibility.md](docs/compatibility.md) — 宿主契约、能力探测与降级行为
 - [docs/limitations.md](docs/limitations.md) — 详细限制
 - [docs/remote.md](docs/remote.md) — 跨机委托：配置、协议、安全、网络条件、链路自检与真实 E2E

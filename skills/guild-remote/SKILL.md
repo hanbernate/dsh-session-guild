@@ -30,7 +30,7 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
 
 ## 首次配对清单
 
-两端都需安装并启用 `dsh-session-guild`（远端链路在 DSH 0.2.2-rc.5 上验证通过）。
+两端都需安装并启用 `dsh-session-guild`（远端链路在 DSH 0.3.0-rc.1+ 上验证通过）。
 
 **接收端**（被投递的一方）：
 
@@ -101,7 +101,7 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
   “本节点能发”——对方按它 `guild-receive` skill 里的「节点 × 工作区」对应关系判断，
   不对应就会 `declined`。没暴露的工作区在工具层解析不到 ref，不要凭空猜 id。
 - **权限由接收端决定，不由发起端指定**：受托会话一律用接收端的 `defaultPermissionPreset`
-  启动（插件默认 `read-only`），**永不继承**发起端会话的权限；投递里的 `permission` 只是
+  启动（插件默认 `read-only`），**永不继承**发起端会话的权限；投递里的 `sandboxPermission` 只是
   需求声明，需要更高权限时由那个会话里的人放行。
 - `receiver.allowedWorkspaces` 是接收端的**暴露**声明，会写进投递文案，由接收侧判断是否接；
   本机不再声明权限上限（旧 `allowedPermissions` 已删除），也不在传输层拒绝，不会返回 403。

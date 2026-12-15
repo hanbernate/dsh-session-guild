@@ -48,14 +48,14 @@
  * `permissionPresets`, `sessionTitle`, `approval`, `workingDirectory`,
  * `sandboxPolicy`, `sessions`, `agents`, `jobs`, `llm`.
  *
- * Every rc-generation difference (permission catalog shape, working directory,
- * live state, archive restore, archive events, per-step tool visibility) lives
- * in `./lib/shared/compat.js`; the runtime and tools only call the selected adapter.
+ * The host contract (permission catalog, working directory, live state, archive
+ * restore, archive events) lives in `./lib/shared/compat.js`; the runtime and
+ * tools call those helpers directly.
  *
  * @module dsh-session-guild
  */
 
-import { detectCapabilities, selectAdapter } from './lib/shared/compat.js'
+import { sessionState } from './lib/shared/compat.js'
 import { normalizeConfig } from './lib/shared/config.js'
 import { createModels } from './lib/shared/models.js'
 import { createPermissions } from './lib/shared/permissions.js'
@@ -91,35 +91,14 @@ export const inject = ['tools', 'permissionPresets']
  * Build the host facade shared by every tool and helper.
  *
  * Only `tools` is a hard dependency, so every other service is looked up at
- * call time. Adapter selection is deferred until `sessionController` is
- * mounted; until then `adapter()` keeps probing and returns the degraded
- * read-only adapter without pinning the plugin to it.
+ * call time. The host contract itself (catalog, directory, state, archive) is
+ * provided by `lib/shared/compat.js`, which degrades instead of throwing when a
+ * profile composes only some services.
  * @param {import('@deepseek-ai/cordis').Context} ctx - Host plugin context.
  */
 function createHost(ctx) {
-  /** Selected once the Session services are live. */
-  let adapter
-
   return {
     ctx,
-
-    /**
-     * The selected adapter. Retries selection until `sessionController` is
-     * mounted; the read-only fallback is never cached, so a late mount can
-     * still upgrade the plugin.
-     */
-    adapter() {
-      if (adapter !== undefined) return adapter
-      const selected = selectAdapter(detectCapabilities(ctx))
-      if (selected.available) adapter = selected
-      return selected
-    },
-
-    /** Pin the adapter chosen by the lifecycle mount. */
-    pin(selected) {
-      adapter = selected
-    },
-
     registry: () => ctx.get('workspaceRegistry'),
     controller: () => ctx.get('sessionController'),
     presets: () => ctx.get('permissionPresets'),
@@ -283,7 +262,7 @@ function createRuntime(ctx, settings) {
   /** Observation only; it never changes quest state. */
   const observeContractor = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)
-    const state = await host.adapter().state(host.controller(), sessionId, commitSignal())
+    const state = await sessionState(host.controller(), sessionId, commitSignal())
     const live = await sessions.liveSession(sessionId)
     return { archived, running: state?.running === true, active: state?.active === true, live: live !== undefined }
   }
@@ -326,11 +305,9 @@ export function apply(ctx, config = {}) {
   // provider is enough, nothing is copied into a skills directory. A profile
   // without the skill registry keeps working (the mount only warns).
   mountGuildSkills(ctx)
-  // `tools` is the plugin's only hard dependency; per-step visibility is a
-  // property of the tools service alone (0.2.2-rc.1+), so it can be decided
-  // before the optional Session services mount.
-  const perStepVisibility = detectCapabilities(ctx).toolWhen
-  const registration = createRegistration({ ctx, runtime, perStepVisibility })
+  // `tools` is the plugin's only hard dependency; the Session-backed tools are
+  // registered later, once `sessionController` is composed.
+  const registration = createRegistration({ ctx, runtime })
 
   // The peer event links run for the plugin's lifetime. They are what turns a
   // reported quest into a job settlement without polling.
@@ -353,17 +330,15 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  // Discovery is always available, including on hosts older than 0.1.2.
-  // `guild_list_workspaces` is registered once at apply time; the Session-backed
-  // tools are registered by the registration mount below.
+  // Discovery is always available. `guild_list_workspaces` is registered once
+  // at apply time; the Session-backed tools are registered by the mount below.
   ctx.effect(() => {
     const dispose = ctx.tools.register(createListWorkspacesTool(runtime))
     return () => dispose()
   })
 
-  // The quest tools need the Session services. Waiting for them here (rather
-  // than selecting an adapter during apply) keeps a slow service from pinning
-  // the plugin to the read-only fallback, and leaves < 0.1.2 with discovery.
+  // The quest tools need the Session services. Waiting for them here keeps a
+  // slow service from being probed before it is composed.
   // Only the Session controller is required to mount the quest tools: a
   // headless/remote-only publisher may compose no local workspace registry, and
   // remote publishing must still work. A local publish then fails inside its

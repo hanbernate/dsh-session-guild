@@ -69,7 +69,7 @@ function makeJobs() {
   }
 }
 
-function makeCtx(services) {
+function makeCtx(services, defaultTarget) {
   const tools = new Map()
   const registrations = []
   const listeners = new Map()
@@ -77,8 +77,15 @@ function makeCtx(services) {
     get: name => name === 'tools' ? ctx.tools : services[name],
     tools: {
       register(definition, options) {
+        // These suites drive one transport; the tool `target` defaults to
+        // local, so the fixture names the module under test unless the call
+        // names its own.
+        const wired = defaultTarget === undefined || definition.name !== 'guild_publish_quest' ? definition : {
+          ...definition,
+          execute: (args, exec) => definition.execute({ target: defaultTarget, ...args }, exec),
+        }
         registrations.push({ name: definition.name, options })
-        tools.set(definition.name, definition)
+        tools.set(definition.name, wired)
         return () => { tools.delete(definition.name) }
       },
     },
@@ -235,7 +242,10 @@ function makeFixture({
       : {}),
   }
 
-  const built = makeCtx(services)
+  const defaultTarget = config.guildServer?.length > 0
+    ? 'guild-server'
+    : config.remote?.length > 0 ? 'remote' : undefined
+  const built = makeCtx(services, defaultTarget)
   apply(built.ctx, config)
   const exec = (sessionId = 'S1') => ({
     agent: { session: sessions.get(sessionId) },
@@ -676,7 +686,7 @@ test('a guild-server publish reads the envelope and server questId, filters by g
   }, publisher.exec())
   assert.equal(published.questId, 'q-hub-1', 'the server-generated quest id is used')
   assert.equal(published.sessionId, undefined, 'the wire carries no contractor session id')
-  assert.equal(published.permissionKnown, false, 'the granted permission has no wire outlet')
+  assert.equal(published.sandboxPermissionKnown, false, 'the granted permission has no wire outlet')
   assert.equal(published.peer, 'win')
   assert.equal(published.group, 'primary-group', 'the server-resolved effective group is stored')
   assert.deepEqual(published.access, { owner: 'rwx', group: 'r-x', other: '---' })
@@ -823,7 +833,7 @@ test('publish creates a peer session and the pushed report settles the local job
     workspace: 'win/w-video',
     quest: '渲染预告片',
     title: '渲染预告片',
-    permission: 'workspace-write',
+    sandboxPermission: 'workspace-write',
   }, publisher.exec())
   assert.equal(published.peer, 'win')
   assert.equal(published.peerName, '渲染机')
@@ -1013,7 +1023,7 @@ test('a guild-server downlink creates the contractor session and reports over HT
     questValue: 10,
     group: 'render-team',
     access: { owner: 'rwx', group: 'r-x', other: '---' },
-    permission: 'workspace-write',
+    sandboxPermission: 'workspace-write',
     client: { nodeId: 'linux', nodeName: '开发机', description: '发起端', sessionId: 'C1', title: '主会话' },
     guild: { nodeId: 'hub', nodeName: 'Hub', description: '社区 hub' },
     files: [],
@@ -1137,22 +1147,22 @@ test('a remote quest starts at the peer default; the requested permission is onl
   const inherited = await publisher.tools.get('guild_publish_quest').execute({
     workspace: 'win/w-video', quest: 'x', title: 'x',
   }, publisher.exec())
-  assert.equal(inherited.permission, 'read-only', 'the peer has no caller permission to inherit')
+  assert.equal(inherited.sandboxPermission, 'read-only', 'the peer has no caller permission to inherit')
   assert.equal(receiver.sessions.get(inherited.sessionId).preset, 'read-only')
 
   const explicit = await publisher.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: 'x', title: 'x', permission: 'workspace-write',
+    workspace: 'win/w-video', quest: 'x', title: 'x', sandboxPermission: 'workspace-write',
   }, publisher.exec())
-  assert.equal(explicit.permission, 'read-only', 'the peer default is applied, not the request')
+  assert.equal(explicit.sandboxPermission, 'read-only', 'the peer default is applied, not the request')
   assert.equal(receiver.sessions.get(explicit.sessionId).preset, 'read-only')
   const note = String(receiver.prompts.at(-1).content[0].text)
   assert.match(note, /发起端请求权限 "workspace-write"/, 'the requirement reaches the receiving session as context')
   assert.doesNotMatch(note, /本机声明的权限上限/, 'allowedPermissions was removed; no declared ceiling is sent')
 
   const beyond = await publisher.tools.get('guild_publish_quest').execute({
-    workspace: 'win/w-video', quest: 'x', title: 'x', permission: 'danger-full-access',
+    workspace: 'win/w-video', quest: 'x', title: 'x', sandboxPermission: 'danger-full-access',
   }, publisher.exec())
-  assert.equal(beyond.permission, 'read-only', 'no request can raise the starting permission')
+  assert.equal(beyond.sandboxPermission, 'read-only', 'no request can raise the starting permission')
   assert.equal(receiver.sessions.get(beyond.sessionId).preset, 'read-only')
 })
 
@@ -1183,7 +1193,7 @@ test('the same quest id is idempotent on the peer', async t => {
     workspace: 'w-video',
     title: '幂等',
     quest: '只创建一个会话',
-    permission: 'read-only',
+    sandboxPermission: 'read-only',
     client: { nodeId: 'linux', nodeName: '开发机', description: '开发机', sessionId: 'S1', title: 'client' },
     guild: {
       nodeId: 'linux',
@@ -1317,7 +1327,7 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
         contractorSessionId: 'R9',
         workspace: 'video',
         workspacePath: '/ws/video',
-        permission: 'read-only',
+        sandboxPermission: 'read-only',
         round: 1,
         delivery: 'job',
         jobId: 'j-old',

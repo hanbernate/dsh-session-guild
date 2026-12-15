@@ -7,7 +7,7 @@
  * is delivered, so no quest ever runs on the wrong model.
  *
  * The contracts pinned here:
- * - `provider` + `model` (and optional `reasoning_effort`) are applied with
+ * - `provider` + `model` (and optional `reasoningEffort`) are applied with
  *   `agents.get(sessionId).model.select`, i.e. to that Session only;
  * - `sessionController.selectModel` is only the degraded path, and its
  *   deployment-default side effect is stated in the notes;
@@ -194,7 +194,7 @@ test('G1: a publish selection applies to the contractor session before its first
     ...base,
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
-    reasoning_effort: 'high',
+    reasoningEffort: 'high',
   }, f.clientExec())
 
   assert.deepEqual(published.selection, {
@@ -247,7 +247,7 @@ test('G2: an unknown model and an unsupported effort fail before delivery', asyn
   const unknownEffort = fixture()
   await assert.rejects(
     () => unknownEffort.tools.get('guild_publish_quest').execute(
-      { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoning_effort: 'ultra' },
+      { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'ultra' },
       unknownEffort.clientExec(),
     ),
     error => /session S2/.test(error.message) && /reasoning effort "ultra" is not supported/.test(error.message),
@@ -258,7 +258,7 @@ test('G2: an unknown model and an unsupported effort fail before delivery', asyn
   const noReasoning = fixture()
   await assert.rejects(
     () => noReasoning.tools.get('guild_publish_quest').execute(
-      { ...base, provider: 'opencode-go', model: 'mimo-v2.6-flash', reasoning_effort: 'high' },
+      { ...base, provider: 'opencode-go', model: 'mimo-v2.6-flash', reasoningEffort: 'high' },
       noReasoning.clientExec(),
     ),
     /advertises no reasoning effort/,
@@ -277,8 +277,8 @@ test('provider and model must be given together, before anything is created', as
     /provider and model must be given together/,
   )
   await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute({ ...base, reasoning_effort: 'high' }, f.clientExec()),
-    /reasoning_effort requires provider and model/,
+    () => f.tools.get('guild_publish_quest').execute({ ...base, reasoningEffort: 'high' }, f.clientExec()),
+    /reasoningEffort requires provider and model/,
   )
   assert.equal(f.created.length, 0, 'a precondition failure creates no Session')
   assert.equal(f.prompts.length, 0)
@@ -290,7 +290,7 @@ test('a host without Agent-level selection falls back to selectModel and says th
     ...base,
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
-    reasoning_effort: 'low',
+    reasoningEffort: 'low',
   }, f.clientExec())
 
   assert.deepEqual(f.selectModelCalls, [{

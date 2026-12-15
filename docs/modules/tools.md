@@ -1,7 +1,7 @@
 # 工具参考
 
 本页面向维护者，以及想确切知道“助手到底能做什么”的用户。包 README 只描述
-工作方式，不罗列工具名。
+工作方式，不罗列工具名。要求 DSH 0.3.0-rc.1+。
 
 ## 工具集合
 
@@ -15,26 +15,22 @@
 | `guild_resume` | 委托人 | Session 服务就绪后 | 用户要求后恢复/唤醒受托会话（本机或远端；显式指定 questIds 时含已结委托，供追加） |
 | `guild_report` | 被委托人 | Session 服务就绪后 | 回报本轮摘要/拒绝与产物：结算该轮的后台任务或写入远端报告，并把该轮置为 completed/declined |
 
-`guild_list_workspaces` 是唯一在 Session 服务挂载前就可用的工具；0.1.2 之前的宿主
-上，它也是唯一注册的工具。
+`guild_list_workspaces` 是唯一在 Session 服务挂载前就注册的工具；没有
+`sessionController` 的 profile 上，它也是唯一注册的工具。
+
+只有 `guild_publish_quest` 带 `target`（`local` / `remote` / `guild-server`，**默认 `local`**）：
+省略时只在本机创建会话，绝不会路由到远端；`remote` / `guild-server` 必须显式指定。
+其余工具不接受 `target`：委托一旦创建，目标模块就由缓存记录决定——
+`guild_append` / `guild_resume` / `guild_report` 按记录的 `remote.role` 与对端配置分派，
+`guild_list_quests` / `guild_collect` 对全部记录按各自目标观测/刷新；
+`guild_list_workspaces` 没有缓存上下文，始终合并本机与已配置 peer 的列表。
 
 ## 可见性
 
-`guild_list_workspaces` 和 `guild_publish_quest` 在每个会话都可见。
-
-其余四个工具在 DSH 0.2.2-rc.1+ 上按 step 准入，使用
-`ToolRegistrationOptions.when`，由从 `Session.deriveMessages()` 重建的内存 cache 决定：
-
-- 发布过委托的会话能看到 `guild_list_quests`、`guild_collect`、`guild_append`、`guild_resume`；
-- 收到过委托的会话能看到 `guild_report`。投递的 `guild.quest` 块随需求进入消息，
-  所以受托会话从第一步就能看到它。
-
-Session log 只追加、不删除，cache 重建后工具仍然可见。这里没有角色层；cache 是
-内存的，可随时从派生消息重建。工具从隐藏变为可见时，Host 会用 `tool-addition`
-开发者消息告知模型。
-
-0.2.1 及更早没有 `when`，七个 Session 相关工具在每个会话都注册。每个 `execute()` 内的归属检查
-仍然生效，误用会被拒绝，只是省不下提示词。
+DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后**始终可见**，
+不再按 step 或按“是否发布/收到委托”隐藏。省下的提示词成本用归属检查兜底：每个
+`execute()` 都会校验当前会话是否真的拥有对应委托，误用会被拒绝（例如对没有收到
+委托的会话执行 `guild_report`）。
 
 ## `guild_list_workspaces`
 
@@ -53,8 +49,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 ## `guild_publish_quest`
 
-- 输入：`workspace`（必填）、`quest`（必填）、`title`（必填）、`permission`（可选）、
-  `provider` / `model` / `reasoning_effort`（可选，仅本地委托的模型选择）、`files`
+- 输入：`target`（可选，本地/远端模块，默认 `local`）、`workspace`（必填）、`quest`（必填）、`title`（必填）、`sandboxPermission`（可选）、
+  `provider` / `model` / `reasoningEffort`（可选，仅本地委托的模型选择）、`files`
   （可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）、`group`
   （可选 ACL 组）、`access`（可选 ACL 位）。`quest` 是
   目标与验收标准，不应包含执行计划；回报纪律需要时直接写进 `quest`，插件不追加。
@@ -66,9 +62,9 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   标题本身最后才截，截断处补 `…`。
 - 工作区解析顺序：精确 id、大小写不敏感的标题、路径 basename、symlink 感知的
   绝对路径。找不到时错误信息会列出可用工作区。
-- **跨机目标**：`workspace` 可写 `peerId/workspaceId`（或 peer 显示名），此时在远端
-  创建普通会话；裸名字先按本机规则匹配，失败后再在所有在线 peer 中找唯一匹配，多个
-  匹配会报歧义并列出 `ref`。远端权限语义见下一条和 [docs/remote.md](remote.md)。
+- **跨机目标**：`target` 默认 `local`；要跨机必须显式 `target: "remote"` 或
+  `"guild-server"`，此时 `workspace` 可写 `peerId/workspaceId` 或该模块内唯一的裸名字。
+  远端权限语义见下一条和 [docs/remote.md](../remote.md)。
 - 允许当前工作区：目标就是调用方所在工作区时，在同一个工作区里新开一个与调用方并列的
   子会话，用来承接长任务、让主会话只留下目标和结果。子会话共用同一份 checkout，插件
   不做文件级冲突检测。
@@ -76,17 +72,17 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 - **ACL 与 sandbox 权限是两套概念。** `group` 是接收 ACL 组（可省略；server 解析为
   owner 主 group，响应/状态返回有效值；owner 无主 group 或歧义时由 server 要求显式
   指定）。`access` 默认 750（owner rwx / 有效 group r-x / other ---）；直连没有 group，
-  group bits 为空。`permission` 仍是目标会话的 sandbox preset，不受 `access` 影响。
+  group bits 为空。`sandboxPermission` 仍是目标会话的 sandbox preset，不受 `access` 影响。
 - **没有回报模式参数。** 投递的需求正文就是 `quest` 原文；需要「先确认再回报」这类
   纪律时，由调用方写进 `quest`。
 - 本机权限解析顺序：
-  1. 显式 `permission` 参数，并按宿主权限目录校验；
+  1. 显式 `sandboxPermission` 参数，并按宿主权限目录校验；
   2. `defaultPermissionPreset`（配置值不存在时退回 `read-only` 或目录第一项）；
   3. `null` 表示继承调用方当前权限，包括自定义的沙箱/审批策略。
 - **远端权限解析顺序**（与上面不同，且永不继承）：
   1. 受托会话一律用**远端**的 `defaultPermissionPreset` 启动；远端为 `null` 时回落
      `read-only`（没有调用方会话可继承）；
-  2. 显式 `permission` 只是**需求声明**：写进投递文案，由接收会话按 `guild-receive` 判断；
+  2. 显式 `sandboxPermission` 只是**需求声明**：写进投递文案，由接收会话按 `guild-receive` 判断；
       它不改变起始权限，也不会被某个“声明的权限上限”拒绝（本机已不再声明权限上限，
       旧 `allowedPermissions` 配置键已删除，接收侧按 `guild-receive` skill 判断）；
   3. 远端 sandbox/approval 策略照常生效，需要更高权限时由那个会话里的人放行。
@@ -101,8 +97,8 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
   `guild_collect` 会点名该任务并给出释放名额的 `job_kill` 动作。
 - 模型选择（可选）：
   - 仅适用于**本地委托**。远端目标会直接拒绝 `provider` / `model` /
-    `reasoning_effort`，固定使用目标节点的部署默认模型，wire 上不带 `selection`。
-  - `provider` 与 `model` 必须同时给出或同时省略；`reasoning_effort` 需要两者。
+    `reasoningEffort`，固定使用目标节点的部署默认模型，wire 上不带 `selection`。
+  - `provider` 与 `model` 必须同时给出或同时省略；`reasoningEffort` 需要两者。
     只给一半会在创建会话之前失败，避免静默退回部署默认模型。
   - 顺序固定：创建会话 → 等 live → 写权限 → **选模型** → 重命名 → 登记回报任务 →
     投递。因此受托会话的第一个模型步就用该模型。
@@ -160,7 +156,7 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 - 只有该委托的委托人会话可以发送。
 - 受托会话已归档时拒绝，错误信息给出可执行路径：
   `call guild_resume with questIds ["<questId>"] to restore it, then append again`
-  （0.1.5 等没有 `unarchiveSession` 的宿主会另外说明该路径不通，只能原地唤醒）。
+  （没有 `unarchiveSession` 的 profile 会另外说明该路径不通，只能原地唤醒）。
 - `approveAppend: true` 时，投递前先请求审批。
 - 追加消息作为用户消息投递，并在受托会话里开始一轮。
 - `in_progress`：只投递（steering），不新开任务、轮次不变；受托会话这一轮的回报照旧
@@ -181,12 +177,12 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 - 显式给出 `questIds` 时，`completed` 的委托也接受：只做归档恢复与唤醒（唤醒消息
   注明「等待 `guild_append` 追加下一轮、不要主动回报」），**不改状态、不开轮次、
   不登记回报任务**——轮次与回报任务仍由随后的 `guild_append` 决定。省略 `questIds`
-  永远不碰 `completed` 的委托，行为与旧版一致。这条路径解决了
+  永远不碰 `completed` 的委托。这条路径解决了
   「append 要求先 resume、resume 只认未结轮次、未结轮次只能由 append 打开」的循环依赖。
 - 受托会话已归档且宿主支持时，用 `workspaceRegistry.unarchiveSession` 恢复原会话，
   再投递“继续”消息。绝不会新建会话。
 - 唤醒语只要求接着上一轮继续；是否回报、何时回报由委托正文决定，插件不注入模式文案。
-- 0.1.5 没有 `unarchiveSession`：适配器原地唤醒受托会话，并在结果里注明它仍在
+- 没有 `unarchiveSession` 的 profile：原地唤醒受托会话，并在结果里注明它仍在
   归档列表中。
 - 已在执行的受托会话会被跳过，避免重复投递。
 - 成功唤醒会更新 `resumedAt` 并递增 `resumeCount`（`completed` 记录同样只追加这两个
@@ -252,11 +248,50 @@ Session log 只追加、不删除，cache 重建后工具仍然可见。这里�
 
 - `guild_list_workspaces` 在 `apply` 里用 `ctx.effect` 注册，随插件一起释放。
 - `permissionPresets` 由插件级 `inject` 保证；六个 Session 相关工具再等待
-  `sessionController` 就绪后注册（`workspaceRegistry` 不再是硬依赖：headless/远端
+  `sessionController` 就绪后注册（`workspaceRegistry` 不是硬依赖：headless/远端
   发起端可以没有本机 registry，本机发布时会给出明确错误）。
 - `permission-presets/catalog-changed` 事件会触发重新注册，让
   `guild_publish_quest` 的权限 enum 与实时目录一致。
+- 两个归档事件（`workspace/session-archived`、`workspace/session-stop`）都会触发
+  `cascadeArchive`：随发布工具归档委托人的受托会话。
 - 注销只释放最近一次注册创建的定义。
 
-委托/会话状态转换见 [lifecycle.md](lifecycle.md)；代码文件用途见
-[architecture.md](architecture.md)。
+## 随包技能
+
+插件的 `apply` 在挂载工具之前还会挂载随包 skill：[lib/shared/skills.js](../../lib/shared/skills.js)
+的 `mountGuildSkills(ctx)` 通过 `ctx.inject(['skills'])` 等技能服务就绪后注册一个
+provider，三个 `SKILL.md`（`guild-workflow`、`guild-remote`、`guild-receive`）
+随包发布、不复制到 skills 目录；插件禁用时 provider 一并移除，profile 没有
+skill registry 时只打一条警告，工具仍照常工作。
+
+- `guild-workflow`：工具之间的配合（publish → report → collect → append → resume）。
+- `guild-remote`：两台 DSH 的配对、身份密钥、receiver 路由与 401/403/超时排查。
+- `guild-receive`：受托节点接收远端委托前的接受策略。
+
+工具定义只描述单个工具，跨工具的工作流与远端约定放在这三个 skill 里。
+
+## 工具实现
+
+`lib/tools/` 是入口层：公开定义（`name` / `description` / `parameters`）、参数与
+记录校验、按目标类型（local / remote / guild-server）分派，以及 `output.render`。
+本层不直接访问宿主服务，实际工作由 `runtime` 与目标实现完成，工具之间不互相
+import；各目标的实现分别在 [local.md](local.md)、
+[remote.md](remote.md)、[guild-server.md](guild-server.md)。
+
+文案约定：每个工具文件的静态文案集中在模块级 `PARAMETER_DESCRIPTION` 常量（`'...' + '...'` 拼接，
+便于 review 与 diff），schema 只保留结构；依赖运行时目录的文案保留为计算字段
+（如 `sandboxPermissionField`），跨工具共享的 schema 片段用常量（如 `TARGET_FIELD`）。
+
+| 文件 | 用途 |
+|---|---|
+| `lib/tools/register.js` | 工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 订阅，注册时机见上节。 |
+| `lib/tools/list-workspaces.js` | 入口定义与渲染；分别调用 local/direct/guild-server 的发现实现并合并，`group` 只传给 guild-server。 |
+| `lib/tools/publish-quest.js` | 入口定义与渲染；解析 `workspace` 后按 `local` / `remote` / `server` 分派；`cascadeArchive` 随该工具归档委托人的受托会话。 |
+| `lib/tools/list-quests.js` | 入口定义与渲染；按记录归属调用 local/remote/guild-server 的 `observe`，合并链状态与 note。 |
+| `lib/tools/collect.js` | 入口定义与渲染；按记录归属调用 local/remote/guild-server 的 `refresh`，再投影成本会话的 quest 列表。 |
+| `lib/tools/append.js` | 入口参数/记录归属校验；按目标类型分派到 local/remote/guild-server 的 append 实现。 |
+| `lib/tools/resume.js` | 入口选择记录（省略 `questIds` 只取 `in_progress`，显式点名也接受 `completed`）；按目标类型分派并汇总 resumed 行。 |
+| `lib/tools/report.js` | 入口参数/记录校验与渲染；按 `targetKindOfContractor` 分派到 local/remote/guild-server 的 report 实现。 |
+
+委托/会话状态转换见 [lifecycle.md](../lifecycle.md)；模块划分与状态模型见
+[architecture.md](../architecture.md)。

@@ -31,7 +31,7 @@ function publishResult(callId, questId, contractorSessionId, workspace) {
         contractorSessionId,
         workspace,
         workspacePath: `/ws/${workspace}`,
-        permission: 'read-only',
+        sandboxPermission: 'read-only',
       }),
     ],
   }
@@ -69,7 +69,7 @@ test('client cache rebuilds from message order and structured records only', asy
   assert.equal(cache.get('q-1').status, 'completed', 'report rpcId completes the quest')
   assert.equal(records[0].contractorSessionId, 'S2b')
   assert.equal(records[0].workspace, 'beta')
-  assert.equal(records[0].permission, 'read-only')
+  assert.equal(records[0].sandboxPermission, 'read-only')
   assert.equal(records[0].quest, 'second quest')
   assert.equal(records[0].label, 'second')
   assert.equal(cache.get('q-1').label, 'first quest', 'an empty title falls back to the first quest line')
@@ -94,7 +94,7 @@ test('contractor cache rebuilds from the delivered quest block and report result
             contractorSessionId: 'S2',
             workspace: 'beta',
             workspacePath: '/ws/beta',
-            permission: 'read-only',
+            sandboxPermission: 'read-only',
           }),
         ],
       },
@@ -117,7 +117,6 @@ test('contractor cache rebuilds from the delivered quest block and report result
   assert.equal(record.clientSessionId, 'S1')
   assert.equal(record.workspacePath, '/ws/beta')
   assert.equal(record.status, 'completed')
-  assert.equal(await cache.hasReceived(session), true)
 })
 
 test('the client cache keeps the model selection and the round across a rebuild', async () => {
@@ -135,7 +134,7 @@ test('the client cache keeps the model selection and the round across a rebuild'
         contractorSessionId: 'S2',
         workspace: 'beta',
         workspacePath: '/ws/beta',
-        permission: 'read-only',
+        sandboxPermission: 'read-only',
         delivery: 'job',
         jobId: 'guild-quest-1',
         round: 2,

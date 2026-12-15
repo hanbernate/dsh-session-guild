@@ -12,6 +12,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 
+const ROOT = Symbol.for('cordis.root')
+
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
   'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
@@ -81,10 +83,10 @@ function makeCtx(services, root) {
     },
     logger: { info() {}, warn() {} },
   }
-  // The app-lifetime scope the receiver registry lives on. A real host
-  // inherits it from the cordis root context; the fixture hands the same
-  // object to every instance so a reload can be simulated by applying again.
-  ctx.root = root ?? ctx
+  // The app-lifetime scope the receiver registry lives on. Cordis 4 exposes it
+  // as `ctx[Context.root]`; the fixture hands the same object to every instance
+  // so a reload can be simulated by applying again.
+  ctx[ROOT] = root ?? ctx
   return { ctx, tools }
 }
 
@@ -367,7 +369,7 @@ test('an HMR reload keeps the settlement path: the new instance settles the job 
   // The reload: the Loader re-applies the entry over the same host services
   // (same job registry) and the same root context — new instance, new
   // in-memory cache, and (before the fix) a new empty receiver map.
-  const reloaded = makeCtx(f.services, f.ctx.root)
+  const reloaded = makeCtx(f.services, f.ctx[ROOT])
   apply(reloaded.ctx, {})
 
   const reported = await reloaded.tools.get('guild_report').execute({ summary: '热重载后的回报' }, f.contractorExec())

@@ -148,8 +148,8 @@ publish `client` block) carry a free-text `description`
 (`receiver.description`, defaulting to `nodeName`); there is no `capabilities`
 object. The plugin never sends a `guild` block: a direct target falls back to
 the authenticated `X-Guild-Node` for the report/blob namespace, while a guild
-server adds its own `guild` when it forwards the request. The host-capability
-detection in `lib/shared/compat.js` is local adapter selection, unrelated to the
+server adds its own `guild` when it forwards the request. The host contract
+helpers in `lib/shared/compat.js` are local host probing, unrelated to the
 remote wire.
 Direct targets use `GET /workspaces`, `POST /quests`, `GET /quests/{id}` and
 `POST /quests/status`. A guild-server target uses the server contract's ten
@@ -178,7 +178,7 @@ The server resolves an omitted group to the publisher's primary group; the
 effective values are read back from `POST /quests` (`Quest.group`,
 `Quest.access`), not from the publish response. `access` defaults to 750 (owner
 `rwx`, effective group `r-x`, other `---`). This ACL is separate from the
-sandbox `permission`; the granted preset has no wire outlet, so the plugin keeps
+sandbox `sandboxPermission`; the granted preset has no wire outlet, so the plugin keeps
 the request hint and labels it as such.
 
 `listen.host` may be omitted (the plugin picks the first non-loopback IPv4,
@@ -196,7 +196,7 @@ sees this machine's filesystem paths, and only the workspaces its
 declared scopes expose), and `guild_publish_quest` accepts
 `workspace: "winbox/<workspaceId>"`. The receiver never inherits the
 publisher's permission: the contractor session always starts at the
-**receiver's** default, and an explicit `permission` is only a statement of what
+**receiver's** default, and an explicit `sandboxPermission` is only a statement of what
 the work needs — the person there escalates when it is actually required. The
 `receiver.allowedWorkspaces` is only the **exposure** list; which
 trusted node may publish into which workspace is written in that machine's
@@ -227,7 +227,7 @@ two-instance end-to-end record.
 
 ## Requirements
 
-- Requires **DSH ≥ 0.1.5-rc.1**; this package **0.0.3** adds remote peers and file transfer on top of local per-quest model selection, follow-up rounds, and byte-budgeted quest titles
+- Requires **DSH ≥ 0.3.0-rc.1** (Node.js ≥ 24.22.3); this package **0.0.3** adds remote peers and file transfer on top of local per-quest model selection, follow-up rounds, and byte-budgeted quest titles
 - No runtime npm dependencies today; dependency adoption follows DSH's policy — prefer a maintained package over hand-rolled infrastructure when it genuinely removes owned code and tests (see [docs/architecture.md](docs/architecture.md#依赖政策))
 - Requires the DSH `permission-presets` plugin (`ctx.permissionPresets`)
 - Reports travel through the DSH background-job plugins (`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`);
@@ -289,7 +289,7 @@ and state; contractors are independent of each other.
 
 Since 0.0.2 a quest can name the model the contractor must use:
 
-- `guild_publish_quest` takes optional `provider`, `model`, and `reasoning_effort`.
+- `guild_publish_quest` takes optional `provider`, `model`, and `reasoningEffort`.
   The contractor's first model step uses that route, and the **deployment default
   model is not changed** (the plugin selects at Agent level, not through the
   call that saves a new default).
@@ -300,7 +300,7 @@ Since 0.0.2 a quest can name the model the contractor must use:
   stated in the returned `notes`; a host with neither capability refuses a
   publish that names a model.
 - Model selection is **local-only**. A remote publish rejects
-  `provider`/`model`/`reasoning_effort` and always uses the target node's
+  `provider`/`model`/`reasoningEffort` and always uses the target node's
   deployment default; the remote wire carries no `selection`.
 
 `guild_append` is how you ask for more:
@@ -426,32 +426,19 @@ Read these before relying on the plugin in production.
   host with no model directory cannot pre-check a route and says so in the
   notes; a host with no selection capability at all refuses a publish that
   names a model instead of silently running the default.
-- **Older DSH versions degrade.** On 0.2.1 and earlier there is no live
-  `running` state, so the quest list cannot show that a contractor is
-  executing. On 0.2.1 and earlier the assistant always sees the quest
-  actions, even in sessions where they do not apply (a small context cost). On
-  0.1.5 an archived contractor can be woken but not un-archived, and archiving a
-  client does not cascade.
-- **0.1.2-rc.1 itself is unusable for publishing quests.** That release fails to
-  mount the `standard` preset when creating a session; this is a host bug, not a
-  plugin bug. Use 0.1.5-rc.1 or newer.
 - **No plugin-side length caps.** Quest text and report summaries are as long as
   the model makes them; the host's own tool-output policy still bounds what a
   single tool result shows to the model.
 
-See [docs/limitations.md](docs/limitations.md) for the version-by-version
-details.
+See [docs/limitations.md](docs/limitations.md) for the detailed limitations.
 
 ## Compatibility
 
 | DSH range | What works |
 |---|---|
-| 0.2.2-rc.1+ | Full: quest actions appear only where they apply, live contractor status, archive restore, archive cascade |
-| 0.1.7-rc.1 – 0.2.1 | Full quest lifecycle; no live contractor status, quest actions always listed, `workingDirectory` only from 0.2.1 |
-| 0.1.2-rc.1 – 0.1.5 | Questing and reporting work from 0.1.5-rc.1; resume wakes an archived contractor in place but cannot un-archive it; no cascade. 0.1.2-rc.1 cannot create sessions (host bug). |
-| < 0.1.2 | Workspace discovery only; the plugin warns instead of pretending to quest |
+| 0.3.0-rc.1+ | Full: tools always available with per-`execute()` ownership checks, live contractor status, archive restore, archive cascade |
 
-The plugin chooses its compatibility adapter by probing live services, not by
+The plugin probes live host services for the 0.3.0-rc.1+ contract instead of
 reading a version string. See [docs/compatibility.md](docs/compatibility.md) and
 the measured [COMPATIBILITY.md](COMPATIBILITY.md) matrix.
 
@@ -487,9 +474,9 @@ npm run check
 The code is split so each tool can be reviewed on its own:
 
 - `index.js` — entry point, host facade, and runtime assembly
-- `lib/tools/register.js` — tool set, registration lifecycle, adapter mount, event subscriptions
+- `lib/tools/register.js` — tool set, registration lifecycle, mount; the archive cascade is subscribed by `lib/local/lifecycle.js`
 - `lib/tools/` — one file per tool
-- `lib/shared/compat.js` — host-generation adapters
+- `lib/shared/compat.js` — host contract helpers
 
 ## Releasing
 
@@ -516,9 +503,10 @@ links back to this repository and commit.
 All files under `docs/` are written in Chinese; this English README is the
 default package entry.
 
-- [docs/tools.md](docs/tools.md) — tool reference and visibility rules
+- [docs/modules/tools.md](docs/modules/tools.md) — tool reference, visibility, registration, and bundled skills
 - [docs/lifecycle.md](docs/lifecycle.md) — quest/session lifecycle, archive, resume
-- [docs/architecture.md](docs/architecture.md) — purpose of every code file and the state model
-- [docs/compatibility.md](docs/compatibility.md) — adapter matrix and degraded behavior
+- [docs/architecture.md](docs/architecture.md) — module map, call graph, and the state model
+- [docs/modules/](docs/modules/) — per-directory file inventories: shared, tools, local, remote, guild-server
+- [docs/compatibility.md](docs/compatibility.md) — host contract, capability probing, and degraded behavior
 - [docs/remote.md](docs/remote.md) — remote quests: config, protocol, security, network conditions, and the two-instance E2E record
 - [docs/limitations.md](docs/limitations.md) — detailed limitations

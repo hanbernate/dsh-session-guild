@@ -1,7 +1,7 @@
 # 限制
 
-README 汇总了用户在生产环境依赖本插件前必须知道的限制；本页保留逐版本的详细
-清单。
+README 汇总了用户在生产环境依赖本插件前必须知道的限制；本页保留与版本无关的详细
+限制。
 
 ## 委托状态
 
@@ -44,7 +44,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 模型选择
 
-- `guild_publish_quest` 的 `provider` / `model` / `reasoning_effort` 只作用于受托会话：
+- `guild_publish_quest` 的 `provider` / `model` / `reasoningEffort` 只作用于受托会话：
   优先 `agents.get(sessionId).model.select`，不改部署默认模型。
 - 模型参数只适用于**本地委托**；远端 publish 会拒绝它们，固定使用目标节点的部署默认
   模型，wire 上不带 `selection`。
@@ -55,45 +55,39 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   可用；两者都没有的宿主无法预检，会记录"无法确认可用性"的 `note` 后继续。
 - 宿主既没有 `model.select` 也没有 `selectModel` 时，带模型的发布**直接失败**（错误带
   session id，需求不投递），不会静默跑默认模型。
-- `reasoning_effort` 必须在该模型广告的 effort 列表里；模型不广告 reasoning 时不能
+- `reasoningEffort` 必须在该模型广告的 effort 列表里；模型不广告 reasoning 时不能
   指定 effort。
 
 ## 消息与可见性
 
 - 回报文本刻意使用纯文本。`dsh-session:` URI 是会话引用：裸 id 会让接收 turn
   解析失败，规范化 URI 会让受托会话的 surface 被反复注入委托人会话的后续 turn。
-- 0.2.2-rc.1+ 上，追加类工具只在适用的会话出现；0.2.1 及更早，七个 Session
-  相关工具在每个会话都出现，即使当前会话用不上，也会增加提示词成本。
-- 0.2.1 及更早没有实时状态，`running` 恒为 `false`，委托列表无法显示受托会话
-  正在执行。
+- 7 个工具在所有会话都出现，即使当前会话用不上，也会增加提示词
+  成本；每个 `execute()` 内的归属检查会拒绝误用。
 
 ## 权限与审批
 
 - 受托会话默认只读。需要写文件的工作要等用户在受托会话里切换权限。
-- `defaultPermissionPreset` 和显式 `permission` 参数只在创建时写入一次；插件
+- `defaultPermissionPreset` 和显式 `sandboxPermission` 参数只在创建时写入一次；插件
   不会监控或回滚之后的权限变更。
 - 默认不弹确认卡，也没有按工作区的白名单。任何已注册工作区都可以作为目标，除非
   部署显式设置 `requireApproval: true`。
 - `requireApproval: true` 时，委托人会话的审批策略为 `never` 会拒绝委托（无法弹
   卡）。请为该 profile 设置 `requireApproval: false`，或把会话切到 `ask`。
-- 0.1.7-rc.1 的确认卡忽略 `displayReason`，只显示英文 `reason`。
 - 插件不会绕过沙箱或审批策略。它只写入初始权限，其余交给 Host。
 
 ## 归档与恢复
 
 - 启动时不扫描、不唤醒、不重放。用户必须明确要求继续未完成的委托。
-- 0.1.7+ 上归档委托人会话会级联归档它的受托会话；0.1.2 – 0.1.5 没有归档事件，不级联。
-- 级联在 0.1.7+ 上用 `{ stopActivity: true }` 归档受托会话；0.1.2 – 0.1.5 只传
-  id。
-- 0.1.5 没有 `unarchiveSession`：继续操作原地唤醒原会话，它仍留在归档列表里。
-  插件绝不会新建替代会话。
+- 归档委托人会话会级联归档它的受托会话：插件订阅 `workspace/session-archived` 与
+  `workspace/session-stop`，并用 `{ stopActivity: true }` 归档受托会话。
+- `guild_resume` 用 `unarchiveSession` 取消归档并唤醒原会话；插件绝不会新建替代会话。
 - `guild_append` 拒绝已归档的受托会话，并提示改用 `guild_resume`（带 `questIds`）。
 - `guild_resume` 默认只恢复 `in_progress` 的委托；**显式传 `questIds` 时也接受
   `completed` 的委托**：只做归档恢复与唤醒（唤醒消息注明等待下一轮追加），不改状态、
   不开轮次、不登记回报任务。这打通了「completed + 归档 → append 开下一轮」的路径——
   append 要求先 resume，而 resume 此前只认未结轮次、未结轮次又只能由 append 打开，
-  形成循环依赖。0.1.5 没有 `unarchiveSession` 时该路径仍然不通（会话只能原地唤醒、
-  仍留在归档列表里，append 会继续拒绝）。
+  形成循环依赖。
 - `guild_resume` 跳过已在执行的受托会话，避免排队重复的继续消息。
 - 停止委托人 turn 不会停止受托会话。投递和回报使用不可取消信号；追加指令和继续操作
   使用工具调用自己的信号。
@@ -114,10 +108,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`。** `dsh web` 复用它的 HTTP 监听器；
   桌面版宿主自带的 web server 只在 loopback，必须配 `receiver.listen` 让插件新开一个固定
   LAN 端口；两者都没有的 headless/纯 `file://` 组合会记录不可用并禁用接收端。
-- **发起端需要 `sessionController`。** 没有 Session 服务的宿主只注册
-  `guild_list_workspaces`；shipped `headless` profile 默认不挂载该服务，因此不能作为
-  发起端（发现仍可用）。本机没有 `workspaceRegistry` 时，远端发布照常工作，本机发布
-  会给出明确错误。
+- **发起端需要 `sessionController`。** 没有 Session 服务的宿主不能发起或接收委托
+  （发现仍可用）；shipped `headless` profile 默认不挂载该服务，因此不能作为发起端。
+  本机没有 `workspaceRegistry` 时，远端发布照常工作，本机发布会给出明确错误。
 - **离线不自动判失败。** 链路断开期间委托保持 `in_progress` 并带“远端离线/重连中”
   的 note；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
   如果用户希望主动放弃，`job_kill` 会尽力通知远端取消当前 turn；远端不可达时本地仍
@@ -128,9 +121,10 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - **签名不加密正文。** 签名（Ed25519/RSA）只保证身份/完整性；委托正文、报告仍依赖
   TLS/VPN。端到端 payload 加密未实现。
 - **时钟偏差 > 5 分钟会拒绝签名。** 需要 NTP；错误会指出 timestamp。
-- **DSH 0.2.3 远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（ed25519/rsa）；顶层
+- **官方远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（ed25519/rsa）；顶层
   `auth` 配其他值会明确报错并禁用远端功能。鉴权/权限契约已在
-  `lib/shared/contracts.js` 独立，接入官方实现不需要改工具或协议。
+  `lib/shared/contracts.js` 独立，接入官方实现时替换 `AuthProvider` 即可，
+  不需要改工具或协议。
 - **SSE 使用签名头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
   端发起；未来 Web 客户端需要服务端短期凭据或 WebSocket 载体。
 - **公会服务、价格、能力评价未实现。** 插件只预留 `requirements/reward` 的扩展位置；
@@ -138,14 +132,10 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 宿主与部署
 
-- 跨会话委托需要 `sessionController`、`permissionPresets`、`workspaceRegistry`。
-  `permissionPresets` 是硬依赖；没有它插件不会挂载。headless 或最小化部署若缺少
-  其余服务，则只剩工作区发现。
-- 0.1.2-rc.1 无法完成委托：Host 在创建会话时挂载 `standard` preset 失败
-  （`Cannot read properties of undefined (reading 'parent')`）。这是宿主 bug；
-  插件本身能加载。
-- 0.1.0 / 0.1.1 没有 `sessionController`，只注册工作区发现。
-- `engines.dsh` 定为 `>=0.1.5-rc.1`，因为这是第一个能完成文档所述生命周期的版本。
+- 跨会话委托依赖 `sessionController` 与 `permissionPresets`；本机发布还需要
+  `workspaceRegistry`。`permissionPresets` 是硬依赖；没有它插件不会挂载。缺少
+  `sessionController` 时委托工具会明确报错（发现仍可用）；缺少本机
+  `workspaceRegistry` 时远端发布照常，本机发布会报错。
 
 ## 数据与打包
 

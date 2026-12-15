@@ -68,7 +68,12 @@ function makeCtx(services) {
     get: name => name === 'tools' ? ctx.tools : services[name],
     tools: {
       register(definition) {
-        tools.set(definition.name, definition)
+        // This suite drives the guild-server module; the tool `target` defaults
+        // to local, so every call names the module under test.
+        tools.set(definition.name, definition.name !== 'guild_publish_quest' ? definition : {
+          ...definition,
+          execute: (args, exec) => definition.execute({ target: 'guild-server', ...args }, exec),
+        })
         return () => { tools.delete(definition.name) }
       },
     },

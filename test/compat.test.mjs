@@ -1,191 +1,77 @@
-/**
- * Unit tests for the DSH host compatibility adapters.
- *
- * The adapter layer is the only place that knows a host generation's API
- * differences; these tests pin the selection rules and every degraded return.
- */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  ARCHIVED_EVENT,
-  ADAPTERS,
-  STOP_EVENT,
-  archivePlain,
-  archiveWithStop,
+  ARCHIVE_EVENTS,
+  archiveSession,
   catalogPresetOptions,
-  detectCapabilities,
-  directoryFromHeader,
-  directoryViaService,
-  latestAdapter,
-  namesPresetOptions,
-  noSessionState,
-  noUnarchive,
-  selectAdapter,
+  directoryOf,
+  serviceOf,
   sessionState,
   unarchiveSession,
-  v0Adapter,
-  v1Adapter,
-  v2Adapter,
 } from '../lib/shared/compat.js'
 
-const CONTROLLER = {
-  create: async () => ({ sessionId: 'S' }),
-  prompt: async () => ({ accepted: true }),
-  state: async () => ({ running: true, active: true }),
-  modelCatalog: async () => ({ default: {}, routableProviders: [], groups: [], failures: [] }),
-  selectModel: async () => ({ selected: {} }),
+const PRESET_SPECS = {
+  'read-only': { sandbox: 'read-only', approval: 'ask' },
+  'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+  'danger-full-access': { sandbox: 'danger-full-access', approval: 'ask' },
 }
 
-const PRESETS = {
-  names: ['read-only', 'workspace-write'],
-  catalog: () => ({
-    options: [
-      { value: 'read-only', name: 'Read only' },
-      { value: 'workspace-write', name: 'Workspace write' },
-      { value: 'auto', name: 'Auto' },
-    ],
-    defaultOptions: [
-      { value: 'read-only', name: 'Read only' },
-      { value: 'workspace-write', name: 'Workspace write' },
-    ],
-  }),
-  optionOf: value => ({ value, name: value === 'read-only' ? 'Read only' : value }),
-  resolve: value => {
-    if (value === 'auto') throw new Error('not switchable')
-    return {
-      'read-only': { sandbox: 'read-only', approval: 'ask' },
-      'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
-    }[value]
-  },
-  current: () => 'read-only',
-  set: () => {},
-}
+test('the host contract cascades on both archive events', () => {
+  assert.deepEqual(ARCHIVE_EVENTS, ['workspace/session-archived', 'workspace/session-stop'])
+  assert.equal(Object.isFrozen(ARCHIVE_EVENTS), true)
+})
 
-const REGISTRY = {
-  list: () => [],
-  archiveSession: () => {},
-  unarchiveSession: () => {},
-}
-
-function fakeCtx(overrides = {}) {
-  const services = {
-    sessionController: CONTROLLER,
-    permissionPresets: PRESETS,
-    workspaceRegistry: REGISTRY,
-    workingDirectory: { get: () => '/w' },
-    tools: {
-      register: () => () => {},
-      resolve: async () => ({ definitions: [], schemas: [] }),
-      executable: () => undefined,
-    },
-    ...overrides,
+test('catalogPresetOptions normalizes the catalog and skips unresolvable entries', () => {
+  const presets = {
+    catalog: () => ({
+      defaultOptions: [
+        { value: 'read-only', name: '只读' },
+        { value: 'auto' },
+        { value: '' },
+      ],
+    }),
+    resolve: value => value === 'auto' ? undefined : PRESET_SPECS[value],
   }
-  return { get: name => services[name] }
-}
-
-const capabilities = overrides => ({
-  sessionController: true,
-  controllerState: true,
-  modelCatalog: true,
-  selectModel: true,
-  presetCatalog: true,
-  presetNames: true,
-  workingDirectory: true,
-  unarchive: true,
-  toolWhen: true,
-  ...overrides,
-})
-
-test('detectCapabilities probes services and the tools API, not a version string', () => {
-  assert.deepEqual(detectCapabilities(fakeCtx()), capabilities())
-
-  const legacy = detectCapabilities(fakeCtx({
-    sessionController: { create: CONTROLLER.create, prompt: CONTROLLER.prompt },
-    permissionPresets: { optionOf: PRESETS.optionOf, resolve: PRESETS.resolve, current: PRESETS.current, set: PRESETS.set, names: PRESETS.names },
-    workspaceRegistry: { list: REGISTRY.list, archiveSession: REGISTRY.archiveSession },
-    workingDirectory: undefined,
-    tools: { register: () => () => {} },
-  }))
-  assert.deepEqual(legacy, capabilities({
-    controllerState: false,
-    modelCatalog: false,
-    selectModel: false,
-    presetCatalog: false,
-    workingDirectory: false,
-    unarchive: false,
-    toolWhen: false,
-  }))
-})
-
-test('selectAdapter follows the generation order and falls back to v0', () => {
-  assert.equal(selectAdapter(capabilities()), latestAdapter)
-  assert.equal(selectAdapter(capabilities({ controllerState: false, toolWhen: false })), v2Adapter)
-  assert.equal(selectAdapter(capabilities({ controllerState: false, toolWhen: false, presetCatalog: false, unarchive: false })), v1Adapter)
-  assert.equal(selectAdapter(capabilities({ sessionController: false })), v0Adapter)
-  assert.equal(v0Adapter.available, false)
-  assert.equal(ADAPTERS.at(-1), v0Adapter)
-})
-
-test('latest and v2 adapters know their archive events and restore support', () => {
-  assert.deepEqual([...latestAdapter.archiveEvents], [ARCHIVED_EVENT, STOP_EVENT])
-  assert.deepEqual([...v2Adapter.archiveEvents], [STOP_EVENT])
-  assert.deepEqual([...v1Adapter.archiveEvents], [])
-  assert.equal(latestAdapter.toolWhen, true)
-  assert.equal(v2Adapter.toolWhen, false)
-  assert.equal(v1Adapter.canUnarchive, false)
-  assert.equal(v2Adapter.canUnarchive, true)
-})
-
-test('catalogPresetOptions reads defaultOptions and drops advertised-but-unresolvable presets', () => {
-  const options = catalogPresetOptions(PRESETS)
-  assert.deepEqual(options.map(option => option.value), ['read-only', 'workspace-write'])
-  assert.deepEqual(options[1], { value: 'workspace-write', name: 'Workspace write', sandbox: 'workspace-write', approval: 'ask' })
+  assert.deepEqual(catalogPresetOptions(presets), [
+    { value: 'read-only', name: '只读', sandbox: 'read-only', approval: 'ask' },
+  ])
   assert.deepEqual(catalogPresetOptions(undefined), [])
-  assert.deepEqual(catalogPresetOptions({ catalog: () => { throw new Error('not ready') } }), [])
+  assert.deepEqual(catalogPresetOptions({ catalog: () => { throw new Error('nope') } }), [])
 })
 
-test('namesPresetOptions synthesizes the catalog on 0.1.2–0.1.5', () => {
-  const options = namesPresetOptions(PRESETS)
-  assert.deepEqual(options.map(option => option.value), ['read-only', 'workspace-write'])
-  assert.deepEqual(options[0], { value: 'read-only', name: 'Read only', sandbox: 'read-only', approval: 'ask' })
-
-  // No `names` getter: probe the documented built-in names through resolve().
-  const bare = {
-    optionOf: value => ({ value, name: value }),
-    resolve: value => value === 'read-only' ? { sandbox: 'read-only', approval: 'ask' } : undefined,
-  }
-  assert.deepEqual(namesPresetOptions(bare).map(option => option.value), ['read-only'])
+test('directoryOf prefers workingDirectory.get and falls back to the durable header', () => {
+  const session = { header: { cwd: '/header' } }
+  assert.equal(directoryOf({ get: () => '/service' }, { session }), '/service')
+  assert.equal(directoryOf({ get: () => undefined }, { session }), '/header')
+  assert.equal(directoryOf({ get: () => { throw new Error('gone') } }, { session }), '/header')
+  assert.equal(directoryOf(undefined, { session }), '/header')
+  assert.equal(directoryOf(undefined, undefined), undefined)
 })
 
-test('directory adapters prefer workingDirectory.get and fall back to the durable header', () => {
-  const agent = { session: { header: { cwd: '/header' } } }
-  assert.equal(directoryViaService({ get: () => '/service' }, agent), '/service')
-  assert.equal(directoryViaService({ get: () => { throw new Error('not ready') } }, agent), '/header')
-  assert.equal(directoryViaService(undefined, agent), '/header')
-  assert.equal(directoryFromHeader({ get: () => '/service' }, agent), '/header')
-  assert.equal(directoryViaService({ get: () => '/service' }, undefined), undefined)
+test('sessionState reports live flags and degrades to undefined', async () => {
+  const controller = { state: async () => ({ running: true, active: false }) }
+  assert.deepEqual(await sessionState(controller, 'S2', new AbortController().signal), { running: true, active: false })
+  assert.equal(await sessionState({}, 'S2'), undefined)
+  assert.equal(await sessionState({ state: async () => { throw new Error('gone') } }, 'S2'), undefined)
 })
 
-test('sessionState returns live state only when the host exposes state()', async () => {
-  const signal = new AbortController().signal
-  assert.deepEqual(await sessionState(CONTROLLER, 'S', signal), { running: true, active: true })
-  assert.equal(await sessionState({}, 'S', signal), undefined)
-  assert.equal(await sessionState({ state: async () => { throw new Error('gone') } }, 'S', signal), undefined)
-  assert.equal(await noSessionState(), undefined)
+test('unarchiveSession wakes the contractor and propagates host failures', async () => {
+  let called
+  assert.equal(await unarchiveSession({ unarchiveSession: id => { called = id } }, 'S2'), true)
+  assert.equal(called, 'S2')
+  await assert.rejects(
+    () => unarchiveSession({ unarchiveSession: async () => { throw new Error('no') } }, 'S2'),
+    /no/,
+  )
 })
 
-test('unarchive adapters report whether the contractor became visible again', async () => {
+test('archiveSession asks the host to stop activity', async () => {
   const calls = []
-  const registry = { unarchiveSession: async id => { calls.push(id) } }
-  assert.equal(await unarchiveSession(registry, 'S'), true)
-  assert.deepEqual(calls, ['S'])
-  assert.equal(await noUnarchive(), false)
+  await archiveSession({ archiveSession: (...args) => { calls.push(args) } }, 'S2')
+  assert.deepEqual(calls, [['S2', { stopActivity: true }]])
 })
 
-test('archive adapters call the host signature each generation accepts', () => {
-  const calls = []
-  const registry = { archiveSession: (...args) => { calls.push(args) } }
-  archiveWithStop(registry, 'A')
-  archivePlain(registry, 'B')
-  assert.deepEqual(calls, [['A', { stopActivity: true }], ['B']])
+test('serviceOf returns the service or undefined, never throwing', () => {
+  assert.equal(serviceOf({ get: () => 'tools' }, 'tools'), 'tools')
+  assert.equal(serviceOf({ get: () => { throw new Error('not composed') } }, 'sessionController'), undefined)
 })

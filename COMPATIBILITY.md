@@ -7,11 +7,13 @@
 
 ## 结论
 
-- **0.3.0-rc.1 / rc.2：修复后兼容。** Cordis 升级到 4.0.0-rc.12 后根上下文改为 `ctx[Context.root]` 符号，
-  普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；修复前 `lib/shared/commission-jobs.js` 的
-  `receiversOf()` 读该属性，整个插件条目 `did not activate`、7 个工具一个都不注册。现已改为只读
-  `ctx[Context.root]` 符号（测试替身也按同一符号挂根），并在真实 rc.1 宿主上验证：条目正常激活、
-  7 个工具全部注册。0.3.0 删除了 `tools.resolve/executable` 与按 step 的工具可见性，因此工具不再
+- **0.3.0-rc.1 / rc.2：兼容。** Cordis 升级到 4.0.0-rc.12 后根上下文改为 `ctx[Context.root]` 符号，
+  普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；当时
+  `lib/shared/commission-jobs.js` 的 `receiversOf()` 读该属性，整个插件条目 `did not activate`、
+  7 个工具一个都不注册。rc.1 的修复是改读该符号，并在真实 rc.1 宿主上验证：条目正常激活、
+  7 个工具全部注册。**该根解析后来已整体移除**：HMR 跨实例结算能力被放弃后，receiver map
+  改为实例本地 `Map`，插件当前不读取 `ctx[Context.root]`，也不依赖任何应用根上下文。
+  0.3.0 删除了 `tools.resolve/executable` 与按 step 的工具可见性，因此工具不再
   按 step 隐藏，其余 `state`、
   归档恢复与双归档事件级联均保留。契约面本身无破坏：`sessionController.create/prompt/state/selectModel`、
   `permissionPresets.catalog`、`workingDirectory.get`、`archiveSession/unarchiveSession`、两个归档事件均保留。
@@ -115,15 +117,20 @@ function rootScopeOf(ctx) {
 }
 ```
 
+**后续变更（本分支当前状态）**：上述 `rootScopeOf` 与 `Symbol.for('cordis.root')` 槽位已在后续
+重构中移除；`lib/shared/commission-jobs.js` 现在只用实例本地的 receiver `Map`，HMR 重载会丢掉
+旧实例的结算句柄。下面的验证记录描述的是 0.3.0-rc.1 当时的修复，不代表当前实现。
+
 **宿主变化**：0.3.0-rc.1 删除了 `tools.resolve/executable` 与按 step 的工具可见性。
 `guild_list_workspaces` 在 `apply` 时注册，其余六个在 `sessionController` 就绪后注册并常驻；
 每个 `execute()` 内的归属检查仍然生效。`state`、归档恢复与双归档事件级联保留。
 `modelCatalog` 在 rc.1 被删除，但插件已回退到 `llm.resolveCallConfig`
 （仍在），无行为变化。
 
-**验证状态**：修复已落到本仓库工作区（`lib/shared/commission-jobs.js` 的根解析），并在真实
-`0.3.0-rc.1` 隔离宿主上验证：条目正常激活、无 `did not activate`、7 个工具全部注册。
-`node --check` 与相关单测通过；0.3.0-rc.2 回归复核通过（见上表）。
+**验证状态**：rc.1 的根解析修复当时已落到本仓库工作区，并在真实 `0.3.0-rc.1` 隔离宿主上验证：
+条目正常激活、无 `did not activate`、7 个工具全部注册。`node --check` 与相关单测通过；
+0.3.0-rc.2 回归复核通过（见上表）。该根解析随后被移除（见上），当前实现改用实例本地 map，
+激活与工具注册不受影响。
 
 ## 术语与协议改名（commission / questClient / questAgent / commissionSession）
 

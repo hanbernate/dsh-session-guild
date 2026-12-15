@@ -27,9 +27,12 @@
 | `remote` | `lib/remote/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、SSE 链路、出站传输与工具实现 | [modules/remote.md](modules/remote.md) |
 | `guild-server` | `lib/guild-server/` | Guild Server 实现：v1 客户端、出站文件上传与工具实现；信封与 Guild Server 生成的 `commissionId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
 
-`index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。工具接收
-runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的文件清单、职责与
-边界见上表的模块文档。
+`index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。`runtime` 初始化时
+创建 `host` 门面：`logger` 在初始化时捕获，其余宿主服务以 getter 形式在调用时查找；之后
+各模块只使用 `runtime.host`。旧实现为 HMR 跨实例结算而做的根上下文
+（`Symbol.for('cordis.root')`）共享已移除：插件实例之间不共享状态，重载会重建 runtime
+与内存态。工具接收 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的
+文件清单、职责与边界见上表的模块文档。
 
 ## 根入口与仓库资产
 

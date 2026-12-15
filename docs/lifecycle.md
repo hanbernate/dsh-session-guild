@@ -62,13 +62,13 @@ publish 立即返回，turn 正常结束；结果就绪时 Host 投递一条 not
 唤醒会话，模型用 `job_output` 读到工具结果。若模型当时正 `job_output(wait)`，
 Host 会跳过 notice，结果由那次工具调用返回。
 
-接收任务找不到结算句柄时（重启、owner 释放、被终止、或热重载前的版本留下的丢失
-句柄），第一步退化为"只记录"：状态与摘要写进 cache 和 commissionSession 工具结果里的
-`guild.report` 块，不推送任何消息；questClient 之后用 `guild_collect` 读取（live 会话走
-派生消息，冷会话走历史页）。工具结果的 `note` 会区分「任务仍在运行、只是句柄丢了」
-（名额仍被占用，可 `job_kill` 释放）与「任务已不存在/已终止」。插件代码的 HMR
-热重载不会走到这一步：结算句柄存放在应用根上下文上，跨插件实例存活，重载后的
-新实例照样结算重载前登记的任务。
+接收任务找不到结算句柄时（重启、owner 释放、被终止、插件热重载，或宿主 `jobs` 服务
+被替换），第一步退化为"只记录"：状态与摘要写进 cache 和
+commissionSession 工具结果里的 `guild.report` 块，不推送任何消息；questClient 之后用
+`guild_collect` 读取（live 会话走派生消息，冷会话走历史页）。工具结果的 `note` 会区分
+「任务仍在运行、只是句柄丢了」（名额仍被占用，可 `job_kill` 释放）与「任务已不存在/
+已终止」。HMR 热重载会重建插件实例，receiver map 只存在于实例内存，重载后的新实例
+无法结算重载前登记的任务——这类委托同样走上面的“只记录 + `guild_collect` 补读”路径。
 
 `reportDelivery: "prompt"` 保留旧行为：摘要作为 queue 模式的用户消息投递到 questClient
 会话，请求身份是 `report:<commissionId>`（第 1 轮）或 `report:<commissionId>:r<n>`（第 n 轮），

@@ -96,6 +96,7 @@ npm test
 ```
 
 - 改插件代码后在独立测试 checkout（`/home/liumenghan/deepseek-harness-test`）的隔离 `DSH_HOME`、非 3080 端口启动实例验证；不要直接改生产 checkout 或生产 profile。
+- 改动涉及插件热加载 / 热重载（HMR，例如 `lib/` 被 watch 后重载条目）时，必须先在 `/home/liumenghan/deepseek-harness-test` 的独立实例上验证热加载后插件仍能激活、工具仍注册；不要在 3080 生产服务上直接触发热加载验证。热加载失败时先在该测试 checkout 复现和修复，确认后再合回。
 - 用真实宿主验证至少覆盖：插件激活、`GET /guild-remote/v1/identity`、签名 `GET /guild-remote/v1/health`。
 - 验证通过并得到用户确认后，再由 `plugin_manager` 重新启用 `include:session-guild` 让当前服务加载新插件；不要重启生产服务进程。
 - 每次验证的临时实例、端口、`tmp/compat/<run>` 与 `.script/<run>` 在收尾时停止/删除。

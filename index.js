@@ -101,8 +101,9 @@ export const inject = ['tools', 'permissionPresets']
  * @param {import('@deepseek-ai/cordis').Context} ctx - Host plugin context.
  */
 function createHost(ctx) {
+  const logger = ctx.logger
   return {
-    ctx,
+    logger,
     registry: () => ctx.get('workspaceRegistry'),
     controller: () => ctx.get('sessionController'),
     presets: () => ctx.get('permissionPresets'),
@@ -110,6 +111,7 @@ function createHost(ctx) {
     approvals: () => ctx.get('approval'),
     workingDirectory: () => ctx.get('workingDirectory'),
     sandboxPolicy: () => ctx.get('sandboxPolicy'),
+    webServer: () => ctx.get('webServer'),
     sessions: () => ctx.get('sessions'),
     agents: () => ctx.get('agents'),
     jobs: () => ctx.get('jobs'),
@@ -129,8 +131,8 @@ function createRuntime(ctx, settings) {
   const host = createHost(ctx)
   const workspaces = createWorkspaces({ host })
   const sessions = createSessions({ host })
-  const permissions = createPermissions({ ctx, settings, host })
-  const models = createModels({ host, ctx })
+  const permissions = createPermissions({ settings, host })
+  const models = createModels({ host })
   const cache = createCommissionCache()
   const bus = createEventBus()
   const receiver = settings.receiver
@@ -147,7 +149,7 @@ function createRuntime(ctx, settings) {
       const key = loadOrCreateIdentity({
         file: receiver.privateKeyFile,
         algorithm: settings.auth,
-        logger: ctx.logger,
+        logger: host.logger,
       })
       identity = {
         algorithm: key.algorithm,
@@ -158,7 +160,7 @@ function createRuntime(ctx, settings) {
         fingerprint: key.fingerprint,
       }
     } catch (error) {
-      ctx.logger?.warn?.(`session-guild: signing identity is unavailable; remote commissions are disabled: ${String(error)}`)
+      host.logger?.warn?.(`session-guild: signing identity is unavailable; remote commissions are disabled: ${String(error)}`)
     }
   }
   const peers = createPeers({ settings, workspaces, identity })
@@ -173,7 +175,7 @@ function createRuntime(ctx, settings) {
         ttlMs: receiver.blobTtlMs,
         maxFileBytes: receiver.maxFileBytes,
         maxBytesPerPeer: receiver.maxBlobBytesPerPeer,
-        logger: ctx.logger,
+        logger: host.logger,
       })
     : undefined
   if (blobs !== undefined) {
@@ -190,7 +192,7 @@ function createRuntime(ctx, settings) {
     ? new RemoteQuestLedger({
         file: receiver.ledgerFile ?? defaultLedgerFile(),
         ttlMs: receiver.ledgerTtlMs,
-        logger: ctx.logger,
+        logger: host.logger,
       })
     : undefined
   let auth
@@ -198,7 +200,7 @@ function createRuntime(ctx, settings) {
     try {
       auth = createAuthProvider(settings)
     } catch (error) {
-      ctx.logger?.warn?.(`session-guild: request auth is unavailable; the receiver route stays disabled: ${String(error)}`)
+      host.logger?.warn?.(`session-guild: request auth is unavailable; the receiver route stays disabled: ${String(error)}`)
     }
   }
   const policy = receiver?.enabled === true
@@ -212,7 +214,6 @@ function createRuntime(ctx, settings) {
   // outbound event link and this control applies it locally.
   const serverControl = receiver?.enabled === true && auth !== undefined && ledger !== undefined && policy !== undefined
     ? createRemoteControl({
-        ctx,
         settings,
         host,
         workspaces,
@@ -228,7 +229,6 @@ function createRuntime(ctx, settings) {
       })
     : undefined
   const commissionJobs = createQuestJobs({
-    ctx,
     host,
     settings,
     cache,
@@ -244,7 +244,6 @@ function createRuntime(ctx, settings) {
     },
   })
   const inbox = createPeerInbox({
-    ctx,
     settings,
     peers,
     cache,
@@ -272,7 +271,6 @@ function createRuntime(ctx, settings) {
   }
 
   return {
-    ctx,
     settings,
     host,
     workspaces,

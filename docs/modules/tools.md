@@ -106,9 +106,10 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   服务就用一个归属于调用方会话的后台任务（`guild-commission`），否则退回消息投递；
   `job` 强制后台任务（宿主不支持时发布失败），`prompt` 强制旧的消息投递。
 - 工具结果带 `jobId`：结果就绪后由 `job_output` 读取，`guild_report` 不会往 questClient
-  会话投递用户消息，也不会因为等待委托而占用 questClient 会话的 turn。回报对插件代码的
-  HMR 热重载免疫（结算句柄跨实例存活）；万一 completed 的委托其任务从未结算，
-  `guild_collect` 会点名该任务并给出释放名额的 `job_kill` 动作。
+  会话投递用户消息，也不会因为等待委托而占用 questClient 会话的 turn。结算句柄只存在于
+  当前插件实例，HMR 热重载会重建实例并丢掉旧句柄：重载前登记的任务无法再结算，但回报
+  仍会被记录；`guild_collect` 会点名仍处 `running` 的僵尸任务并给出释放名额的
+  `job_kill` 动作。
 - 模型选择（可选）：
   - 仅适用于**本地委托**。远端实现会直接拒绝 `provider` / `model` /
     `reasoningEffort`，固定使用目标节点的部署默认模型，wire 上不带 `selection`。
@@ -223,9 +224,10 @@ questClient/commissionSession id、工作区、路径、权限、轮次、回报
   `user/message`，questClient 会话不会因为等待而处于 running。
 - 接收任务找不到结算句柄时只记录状态与摘要，不投递消息；questClient 之后用
   `guild_collect` 读取。工具结果会带一条 `note` 区分两种情况：任务仍 `running`
-  只是句柄丢了（插件热重载会重建实例；名额仍被占用，questClient 可 `job_kill` 释放），
-  或任务已不存在/已终止（重启、owner 释放、被终止）。工具描述要求 commissionSession 把这类
-  警告一并写进摘要，questClient 从回执里就能看到。旧的 `prompt` 委托保持原来的消息投递。
+  只是句柄丢了（插件热重载或替换 `jobs` 服务会重建实例、丢掉旧句柄；名额仍被占用，
+  questClient 可 `job_kill` 释放），或任务已不存在/已终止（重启、owner 释放、被终止）。
+  工具描述要求 commissionSession 把这类警告一并写进摘要，questClient 从回执里就能看到。
+  旧的 `prompt` 委托保持原来的消息投递。
 - 回报文本（仅 `prompt` 模式）是纯文本，刻意避免 Host 的 `dsh-session:` 引用形式：
   裸 id 会让接收 turn 解析失败，而规范化 URI 会让 commissionSession 的 surface 被反复注入
   questClient 会话的后续 turn。
@@ -250,7 +252,7 @@ questClient/commissionSession id、工作区、路径、权限、轮次、回报
   `completed`，而是返回说明性 `note`。
 - 摘要来源按顺序：内存 cache（`guild_report` 写入）→ live commissionSession 的派生消息 →
   冷读 commissionSession 的历史页（`sessionController.events`，找 `guild.report` 块）。
-- 记录已 `completed` 但本轮回报任务仍处 `running`（结算句柄因热重载丢失的僵尸任务）
+- 记录已 `completed` 但本轮回报任务仍处 `running`（HMR 热重载或替换 `jobs` 服务后丢失结算句柄的僵尸任务）
   时，`note` 会点名该任务并给出清理动作：`job_kill` 释放名额——它只结算任务本身，
   不会改动这条已完成的委托记录。
 - 解释性 `note` 会说明 commissionSession 未加载、历史读取失败等无法确认的情况。

@@ -12,8 +12,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 
-const ROOT = Symbol.for('cordis.root')
-
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
   'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
@@ -59,7 +57,7 @@ function makeJobs() {
   }
 }
 
-function makeCtx(services, root) {
+function makeCtx(services) {
   const tools = new Map()
   const cleanups = []
   const ctx = {
@@ -83,10 +81,6 @@ function makeCtx(services, root) {
     },
     logger: { info() {}, warn() {} },
   }
-  // The app-lifetime scope the receiver registry lives on. Cordis 4 exposes it
-  // as `ctx[Context.root]`; the fixture hands the same object to every instance
-  // so a reload can be simulated by applying again.
-  ctx[ROOT] = root ?? ctx
   return { ctx, tools }
 }
 
@@ -356,7 +350,7 @@ test('reportDelivery: job refuses to publish without a jobs service', async () =
 
 /* ----------------------- instance reload (HMR) ----------------------- */
 
-test('an HMR reload keeps the settlement path: the new instance settles the job its predecessor registered', async () => {
+test('an HMR reload loses the settlement handle: the report is recorded and collect flags the zombie job', async () => {
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   const delivered = f.prompts.at(-1)
@@ -367,26 +361,29 @@ test('an HMR reload keeps the settlement path: the new instance settles the job 
   f.client.deriveMessages = () => [{ role: 'tool', toolCallId: 'call-1', content: delivered.content }]
 
   // The reload: the Loader re-applies the entry over the same host services
-  // (same job registry) and the same root context — new instance, new
-  // in-memory cache, and (before the fix) a new empty receiver map.
-  const reloaded = makeCtx(f.services, f.ctx[ROOT])
+  // (same job registry) but a fresh plugin instance. The receiver map is
+  // instance-local, so the settlement handle for the predecessor's job is gone.
+  const reloaded = makeCtx(f.services)
   apply(reloaded.ctx, {})
 
   const reported = await reloaded.tools.get('guild_report').execute({ summary: '热重载后的回报' }, f.agentExec())
-  assert.equal(reported.settled, true, 'the receiver registered before the reload still settles')
-  assert.equal(reported.delivered, true)
-  assert.equal(reported.jobId, published.jobId)
-  assert.equal(reported.note, undefined, 'a settled report needs no degradation note')
-  assert.deepEqual(await f.services.jobs.settled(published.jobId), {
-    status: 'completed',
-    result: '热重载后的回报',
-    detail: 'reported by S2',
-  })
+  assert.equal(reported.settled, false, 'the new instance has no handle for the old job')
+  assert.equal(reported.delivered, false, 'nothing reached the task the predecessor registered')
+  assert.equal(reported.jobId, undefined, 'the result names only a job this instance settled')
+  assert.match(reported.note, /仍在运行/)
+  assert.match(reported.note, /job_kill/)
+  assert.equal(f.prompts.length, 1, 'a lost handle never falls back to a client prompt')
+  assert.equal(f.services.jobs.get(published.jobId).status, 'running', 'the job keeps its slot')
 
+  // The report is still recorded durably. The client's pull path carries the
+  // signal the lost notice could not settle: completed record + still-running
+  // job + the action that frees the slot without touching the record.
   const collected = await reloaded.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.commissions.length, 1)
   assert.equal(collected.commissions[0].status, 'completed')
   assert.equal(collected.commissions[0].summary, '热重载后的回报')
-  assert.equal(collected.commissions[0].note, undefined, 'a settled job needs no cleanup note')
+  assert.match(collected.commissions[0].note, new RegExp(published.jobId))
+  assert.match(collected.commissions[0].note, /job_kill/)
 })
 
 test('a report whose settlement handle was lost is flagged by guild_collect with the cleanup action', async () => {
@@ -400,9 +397,9 @@ test('a report whose settlement handle was lost is flagged by guild_collect with
   const log = [{ role: 'user', content: delivered.content }]
   f.agent.deriveMessages = () => [...log]
 
-  // A receiver registered on a different root models the pre-fix loss: the
-  // report finds no handle, the job keeps running, and no notice ever fires.
-  const stray = makeCtx(f.services, {})
+  // A fresh instance has its own empty receiver map: the report finds no
+  // handle, the job keeps running, and no notice ever fires.
+  const stray = makeCtx(f.services)
   apply(stray.ctx, {})
   const reported = await stray.tools.get('guild_report').execute({ summary: '句柄丢失的回报' }, f.agentExec())
   assert.equal(reported.settled, false)

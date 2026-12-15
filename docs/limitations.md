@@ -25,10 +25,11 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - 任务归属于 questClient 会话，因此：该会话必须存活才能登记任务；会话被释放或宿主重启会
   取消任务（回报改走 `guild_collect`）；任务计入该会话的后台任务并发上限（默认
   10 个，与 bash 后台任务共用）；有未结算任务时该会话不可归档（Host 的归档准入）。
-- 插件代码经 HMR 热重载（`hmr.root` 指向本插件 `lib/`）不影响回报结算：结算句柄存放在
-  应用根上下文上、跨插件实例存活，重载后的新实例照样能结算重载前登记的任务。受此
-  修复之前的版本热重载过、或宿主 `jobs` 服务被替换，会留下**僵尸任务**——委托已
-  `completed`、任务却仍 `running`：结算从未发生，因此完成通知也从未发出。
+- 插件代码经 HMR 热重载（`hmr.root` 指向本插件 `lib/`）会重建插件实例；结算句柄
+  （receiver map）只存在于实例内存，重载后新实例无法结算重载前登记的任务。回报仍会
+  被记录，`guild_collect` 仍能读到摘要，但旧任务会停在 `running`，形成**僵尸任务**——
+  委托已 `completed`、任务却仍 `running`：结算从未发生，因此完成通知也从未发出。
+  宿主 `jobs` 服务被替换时同理。
   识别：`guild_collect` 会在这种记录的 `note` 里点名仍处 `running` 的任务；
   清理：questClient `job_kill` 该任务是安全的——结算只向 questClient 会话日志写 `job/settled`
   事件，不会改动决定 `completed` 的 `guild.commission` / `guild.report` 块（cancel 回调

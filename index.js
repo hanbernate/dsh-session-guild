@@ -204,22 +204,39 @@ function createRuntime(ctx, settings) {
   }
 
   return {
+    // Cordis 插件上下文本身，供需要原始 ctx 的挂载/注入逻辑使用。
     ctx,
+    // 归一化后的插件配置（默认值 + 校验 + 错误列表），各组件据此调整行为。
     settings,
+    // 宿主门面：懒加载可选 Cordis 服务并按能力选择代际适配器，工具不直接访问 ctx.get。
     host,
+    // 工作区辅助：发现工作区、匹配目标、解析当前目录与归档 id。
     workspaces,
+    // 会话辅助：查找 live 会话、等待会话就绪、读写/生成会话标题。
     sessions,
+    // 权限辅助：依赖 permissionPresets，提供权限目录、解析、写入与审批确认。
     permissions,
+    // 模型选择辅助：发布时预检模型可用性、只作用于目标会话的选择与降级路径。
     models,
+    // 内存委托 cache：按需从 Session.deriveMessages() 的结构化块重建，不持久化。
     cache,
+    // 后台任务桥：登记/结算 guild-quest 任务，并把结算句柄放在应用根上下文以承受 HMR。
     questJobs,
+    // 发起端 peer 注册表：发现合并、目标解析，以及远程发布/状态/追加/恢复/取消。
     peers,
+    // 跨机收件箱：维护每个 peer 的常驻 SSE、重连、事件应用与对账。
     inbox,
+    // 本机出站身份：Ed25519 私钥/公钥指纹，或静态 token 回退；仅发起端也需要的身份信息。
     identity,
+    // 接收端幂等账本（questId → sessionId，磁盘持久化）；接收端未启用时为 undefined。
     ledger,
+    // 接收端鉴权提供者（验证入站签名/token）；接收端未启用或无有效配置时为 undefined。
     auth,
+    // 接收端权限策略：远端目录、默认权限、上限与 workspace 白名单；接收端未启用时为 undefined。
     policy,
+    // 报告事件总线：把 guild_report 推送给本机 SSE 订阅者（跨机回报）。
     bus,
+    // 只读观测函数：汇总受托会话的归档/运行/活跃/live 状态，不改变委托状态。
     observeContractor,
   }
 }

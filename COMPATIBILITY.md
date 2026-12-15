@@ -8,7 +8,7 @@
 ## 结论
 
 - **0.3.0-rc.1 / rc.2：修复后兼容。** Cordis 升级到 4.0.0-rc.12 后根上下文改为 `ctx[Context.root]` 符号，
-  普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；修复前 `lib/shared/quest-jobs.js` 的
+  普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；修复前 `lib/shared/commission-jobs.js` 的
   `receiversOf()` 读该属性，整个插件条目 `did not activate`、7 个工具一个都不注册。现已改为只读
   `ctx[Context.root]` 符号（测试替身也按同一符号挂根），并在真实 rc.1 宿主上验证：条目正常激活、
   7 个工具全部注册。0.3.0 删除了 `tools.resolve/executable` 与按 step 的工具可见性，因此工具不再
@@ -24,14 +24,14 @@
 | 能力 | 作用 | 缺失时 |
 |---|---|---|
 | `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）**或** `receiver.listen` | 接收端注册 `/guild-remote/v1` 入站路由（复用 web server 或插件自开固定端口） | `receiver.enabled` 记录“不可用”，接收端禁用；桌面版必须配 `receiver.listen` |
-| `sessionController.create/prompt` | 发起端创建并投递受托会话；接收端创建受托会话 | 不能创建/投递受托会话，不假装能委托（发现仍可用） |
-| `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是发起端硬依赖**：配置了 `remote[]` / `guildServer[]` 时远端发现/发布照常；本机发布报明确错误 |
+| `sessionController.create/prompt` | questClient 创建并投递 commissionSession；接收端创建 commissionSession | 不能创建/投递 commissionSession，不假装能委托（发现仍可用） |
+| `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是 questClient 硬依赖**：配置了 `remote[]` / `guildServer[]` 时远端发现/发布照常；本机发布报明确错误 |
 | `permissionPresets` | 接收端解析默认权限 preset（`defaultPermissionPreset`） | 接收端无法核定默认权限，publish 返回明确错误 |
-| `jobs` | 发起端回报通知载体 | 远端发布降级为 collect-only（对端已接收，不回滚）；本机保持原有降级 |
+| `jobs` | questClient 回报通知载体 | 远端发布降级为 collect-only（对端已接收，不回滚）；本机保持原有降级 |
 | `ctx.skills` 注册表 | 随包注册 `guild-workflow` / `guild-remote` / `guild-receive`，正文来自包内 `skills/` | 只打印一条警告，插件其余功能与工具说明不变 |
-| Node `node:http`/`node:https` | 发起端 unary + SSE、接收端 HTTP handler | 无（Node 内置） |
+| Node `node:http`/`node:https` | questClient unary + SSE、接收端 HTTP handler | 无（Node 内置） |
 
-远端链路不读取发起端 session 的权限，也不把 DSH 的浏览器 owner Cookie 发给 peer；
+远端链路不读取 questClient session 的权限，也不把 DSH 的浏览器 owner Cookie 发给 peer；
 控制面只接受请求签名（Ed25519 或 RSA，按对端公钥自己的类型分派；`X-Guild-Node` +
 `X-Guild-Auth`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
 验签不需要 wire 上带算法字段。
@@ -39,33 +39,33 @@
 远端 wire 的节点信息只带自由文本 `description`，没有 `capabilities` 对象；本页与
 `docs/compatibility.md` 讨论的是**本机宿主服务**探测，与远端协议无关。
 直连插件↔插件保持对称：两边在 `remote[]` 里配置对方 `publicKey`，插件 `/identity` 与
-双向验签都在；guild server 目标写在 `guildServer[]`（`url` 必填、不接受公钥，原
+双向验签都在；Guild Server 实现写在 `guildServer[]`（`url` 必填、不接受公钥，原
 `server: true` 的推断已改为由所在表决定），直连条目的 `publicKey` / `publicKeyFile`
 可省略（省略时该条目只能出站调用）。publish wire 用
-`client` 表示原始委托人，插件不发 `guild`：直连目标回退到认证 principal 作为
-报告/blob 命名空间，经 guild server 时由 server 转发时自己补 `guild`，目标用
+`client` 表示原始 questClient，插件不发 `guild`：直连实现回退到认证 principal 作为
+报告/blob 命名空间，经 Guild Server 时由 server 转发时自己补 `guild`，实现用
 `guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
 `X-Guild-Node` + `X-Guild-Auth`；远端 wire 不带 `mode` / `selection`。
-直连对端使用 `GET /workspaces`、`POST /quests`、`POST /quests/status`；server-mode 使用
-guild-api v1 的 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /quests/publish`、
-jsonbom `POST /quests` 查询、append/resume、接收方上行
-`POST /quests/{questId}/report`、`GET /events`、`POST /blobs`、
-`GET /quests/{questId}/blobs/{digest}`；不请求 `/quests/status`、`/health` 或 cancel。
+直连对端使用 `GET /workspaces`、`POST /commissions`、`POST /commissions/status`；server-mode 使用
+guild-api v1 的 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /commissions/publish`、
+jsonbom `POST /commissions` 查询、append/resume、接收方上行
+`POST /commissions/{commissionId}/report`、`GET /events`、`POST /blobs`、
+`GET /commissions/{commissionId}/blobs/{digest}`；不请求 `/commissions/status`、`/health` 或 cancel。
 guild-server 响应统一为
 `{code, error, traceId, data}` 信封（成功 `code: ""`），请求不带 `protocol`、客户端
-`questId`（由 Hub 生成）或受托会话 `sessionId`，幂等键是 origin + 请求内容哈希；
+`commissionId`（由 Guild Server 生成）或 commissionSession `sessionId`，幂等键是 origin + 请求内容哈希；
 `availableNodes` 支持 `group` 过滤并返回节点的 `groups`，workspace 只有 `{id, title}`。
-链路每次 `ready`（含重连）先向 Hub `POST /workspaces` 全量上报本机可接单工作区（来源与
+链路每次 `ready`（含重连）先向 Guild Server `POST /workspaces` 全量上报本机可接单工作区（来源与
 直连 `GET /workspaces` 一致：`registry.list()` 按 `receiver.allowedWorkspaces` 过滤，
-只发 `id`/`title`，空数组表示不暴露；上限 500；旧 Hub 404 只记日志），再做一次
-`POST /quests` 对账。工作区注册表没有变更事件可订阅，所以目前只在 `ready` 上报。
-接收方通过 `GET /events` 处理 `quest.assigned` / `quest.appended` / `quest.resumed` /
-`blob.uploaded`，发起方在同一流上收 `quest.reported`。**文本/摘要/产物位置走 SSE，
-附件字节不走 SSE**：接收方按 `quest.assigned.files` / `quest.appended.files` 从
-`GET /quests/{questId}/blobs/{digest}` 拉取并校验后落进本机 blob store；发起方收到
-`quest.reported.files` 同样拉取后再 staging 到客户端会话。`blob.uploaded` 只是通知，
-不触发下载。ACL 的 `group` 可省略（server 解析 owner 主 group，有效值从 `POST /quests`
-的 `Quest.group` / `Quest.access` 读取）；`access` 默认 750（owner rwx / 有效 group
+只发 `id`/`title`，空数组表示不暴露；上限 500；旧 Guild Server 404 只记日志），再做一次
+`POST /commissions` 对账。工作区注册表没有变更事件可订阅，所以目前只在 `ready` 上报。
+接收方通过 `GET /events` 处理 `commission.assigned` / `commission.appended` / `commission.resumed` /
+`blob.uploaded`，发起方在同一流上收 `commission.reported`。**文本/摘要/产物位置走 SSE，
+附件字节不走 SSE**：接收方按 `commission.assigned.files` / `commission.appended.files` 从
+`GET /commissions/{commissionId}/blobs/{digest}` 拉取并校验后落进本机 blob store；发起方收到
+`commission.reported.files` 同样拉取后再 staging 到客户端会话。`blob.uploaded` 只是通知，
+不触发下载。ACL 的 `group` 可省略（server 解析 owner 主 group，有效值从 `POST /commissions`
+的 `Commission.group` / `Commission.access` 读取）；`access` 默认 750（owner rwx / 有效 group
 r-x / other ---），与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire
 出口。
 
@@ -73,15 +73,15 @@ r-x / other ---），与 `sandboxPermission` 是两套概念；实际授予的 s
 
 | 能力 | 作用 | 缺失时 |
 |---|---|---|
-| `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进目标会话 | 本机：降级为只读路径清单 + note；远端接收端：带文件的发布在创建会话前明确拒绝 |
+| `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进 commissionSession | 本机：降级为只读路径清单 + note；远端接收端：带文件的发布在创建会话前明确拒绝 |
 | `ctx.attachments.readFileStream` / `ctx.fs` | 读取触发消息里的附件或显式路径 | 附件读取失败或路径不可读时，整个调用失败，不产生半成品 |
-| 对端 blob 路由（本插件同版本） | 跨机传输文件字节；guild server 走 `POST /blobs` 上传 + `GET /quests/{questId}/blobs/{digest}` 拉取 | 对端 `/blobs`、`/quests` 或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
+| 对端 blob 路由（本插件同版本） | 跨机传输文件字节；Guild Server 走 `POST /blobs` 上传 + `GET /commissions/{commissionId}/blobs/{digest}` 拉取 | 对端 `/blobs`、`/commissions` 或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
 | `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.blobTtlMs` | 接收端开关、限额与 blob 保留 | `receiver.acceptFiles: false` 视为不支持文件 |
 
 `fileUploads`/`attachments` 属于 DSH 0.3.0 宿主契约；
 跨机文件要求两端插件都包含 blob 路由；限额只来自各自本机的 `receiver` 配置——发送端
 预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测对端。插件自己的 `/health`
-只用于直连插件与 `guild-doctor`；guild server 没有协议 `/health`（进程探活走 Spring
+只用于直连插件与 `guild-doctor`；Guild Server 没有协议 `/health`（进程探活走 Spring
 Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路断开。
 
 
@@ -89,19 +89,20 @@ Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路�
 
 每个 rc 版本都是全新 `DSH_HOME` + 私有 pnpm/npm store + 私有端口，插件以 `link` 方式装进 `web` profile，并跑完整生命周期。
 
-| 版本 | 安装/加载 | 工具注册 | 委托 | 回报 | 归档后恢复 | 委托人会话归档级联 | 备注 |
+| 版本 | 安装/加载 | 工具注册 | 委托 | 回报 | 归档后恢复 | questClient 会话归档级联 | 备注 |
 |---|---|---|---|---|---|---|---|
-| 0.3.0-rc.1 | ✅（修复后） | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_quests, guild_list_workspaces, guild_publish_quest, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 修复前 `did not activate`（`ctx.root`），修复后无告警。工具常驻（宿主删除按 step 可见性）；`state`、双归档事件保留 |
+| 0.3.0-rc.1 | ✅（修复后） | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_commissions, guild_list_workspaces, guild_publish_commission, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 修复前 `did not activate`（`ctx.root`），修复后无告警。工具常驻（宿主删除按 step 可见性）；`state`、双归档事件保留 |
 | 0.3.0-rc.2 | ✅ | ✅ 7/7（真实宿主探针，含工具计数同步） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | rc.1→rc.2 仅 `agents` 旧配置启动修复与 CUA/UI 改动，插件调用面零变化；带 legacy `agents` overlay 启动也正常 |
+| 0.3.0-rc.2（commission 改名后） | ✅ | ✅（receiver 激活即 apply 已运行；`identity`/`health` 探针 200） | 真机 publish 需工作区未走；端到端由单元套件（真实 node:http 双端）覆盖 | ✅（签名 `/health` 200） | 未重跑 | 未重跑 | 术语统一 + v1 资源改名后的复核：隔离 `DSH_HOME`、3093/3094 端口，`GET /guild-remote/v1/identity`、签名 `/health` 全通过；报告见当次 tmp/compat 运行目录 |
 
 ### <a id="030rc1"></a>0.3.0-rc.1 阻断与修复
 
 **现象**：`dsh web` 启动日志 `warning: 1 entry did not activate`，`session-guild (dsh-session-guild):
-Error: cannot get property "root" without inject`，调用栈指向 `lib/shared/quest-jobs.js` 的 `receiversOf()`。
+Error: cannot get property "root" without inject`，调用栈指向 `lib/shared/commission-jobs.js` 的 `receiversOf()`。
 整个条目激活失败，7 个工具全部未注册（宿主没有 HTTP tool-list 端点，用诊断副本打印 `ctx.tools.getAll()` 确认）。
 
 **根因**：0.3.0-rc.1 把 vendored Cordis 升到 4.0.0-rc.12，根上下文只经 `ctx[Context.root]`（`Symbol.for('cordis.root')`）暴露，
-普通属性 `ctx.root` 被移除且读取时按“未 inject 的服务访问”抛错。插件全仓只有一处读取：`lib/shared/quest-jobs.js:53`
+普通属性 `ctx.root` 被移除且读取时按“未 inject 的服务访问”抛错。插件全仓只有一处读取：`lib/shared/commission-jobs.js:53`
 `const scope = ctx?.root ?? ctx`。
 
 **最小修复**（不引入新包，只读 Cordis 4 的根符号）：
@@ -120,9 +121,28 @@ function rootScopeOf(ctx) {
 `modelCatalog` 在 rc.1 被删除，但插件已回退到 `llm.resolveCallConfig`
 （仍在），无行为变化。
 
-**验证状态**：修复已落到本仓库工作区（`lib/shared/quest-jobs.js` 的根解析），并在真实
+**验证状态**：修复已落到本仓库工作区（`lib/shared/commission-jobs.js` 的根解析），并在真实
 `0.3.0-rc.1` 隔离宿主上验证：条目正常激活、无 `did not activate`、7 个工具全部注册。
 `node --check` 与相关单测通过；0.3.0-rc.2 回归复核通过（见上表）。
+
+## 术语与协议改名（commission / questClient / questAgent / commissionSession）
+
+0.0.x 开发版把委托术语统一为：委托 = **commission**，委托方 = **questClient**（简称
+client），处理方 = **questAgent**（简称 agent），承接会话 = **commissionSession**。
+插件仍处公测期，**协议版本保持 `/guild-remote/v1` 不变，旧格式直接废弃、不做兼容**：
+
+- 工具 `guild_publish_quest` → `guild_publish_commission`，`guild_list_quests` →
+  `guild_list_commissions`；参数 `quest` → `commission`，`questId` → `commissionId`，
+  `questIds` → `commissionIds`；工具输出的 `sessionId` → `commissionSessionId`。
+- 结构化块 `{"kind":"guild.quest",…}` → `{"kind":"guild.commission",…}`，字段
+  `contractorSessionId` → `commissionSessionId`，`remote.role: "contractor"` → `"agent"`。
+- 直连 wire 资源 `/quests` → `/commissions`（v1 前缀不变），事件 `quest.*` →
+  `commission.*`，后台任务 kind `guild-quest` → `guild-commission`；wire 上 agent 会话
+  id 字段统一为 `commissionSessionId`（`client` 信息里的 questClient 会话 id 仍叫
+  `sessionId`）。
+
+**不做兼容读取**：cache 重建只认新块/新字段/新角色；旧版本节点与本版本互通会在
+`protocol` 校验或路由处明确失败，需两端同版升级。Guild Server 需同步改名。
 
 ## 测试与验证
 

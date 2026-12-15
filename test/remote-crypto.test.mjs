@@ -28,8 +28,8 @@ async function identityFixture(t) {
   return { dir, identity }
 }
 
-const path = '/guild-remote/v1/quests'
-const body = JSON.stringify({ questId: 'q-crypto', quest: 'x' })
+const path = '/guild-remote/v1/commissions'
+const body = JSON.stringify({ commissionId: 'q-crypto', commission: 'x' })
 
 function peerOf(identity) {
   return { publicKey: identity.publicKey, fingerprint: identity.fingerprint }

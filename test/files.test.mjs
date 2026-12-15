@@ -1,5 +1,5 @@
 /**
- * Quest file delivery: local staging, auto-forward, fallback, report files,
+ * Commission file delivery: local staging, auto-forward, fallback, report files,
  * and the content-addressed blob store used by peer transfers.
  */
 import assert from 'node:assert/strict'
@@ -37,7 +37,7 @@ function makeJobs() {
   let seq = 0
   return {
     start(spec) {
-      const id = `guild-quest-${++seq}`
+      const id = `guild-commission-${++seq}`
       const hooks = spec.run({ id, append() {}, updateProgress() {} })
       records.set(id, { id, hooks })
       return id
@@ -82,9 +82,9 @@ function makeCtx(services) {
 
 function fixture({ files = true, attachments = true, config = {} } = {}) {
   const client = makeSession('S1', '/ws/a')
-  const contractor = makeSession('S2', '/ws/b')
-  const sessions = new Map([['S1', client], ['S2', contractor]])
-  const agents = new Map([['S1', { session: client }], ['S2', { session: contractor }]])
+  const agent = makeSession('S2', '/ws/b')
+  const sessions = new Map([['S1', client], ['S2', agent]])
+  const agents = new Map([['S1', { session: client }], ['S2', { session: agent }]])
   const prompts = []
   const staged = []
   const cleanups = []
@@ -173,7 +173,11 @@ function fixture({ files = true, attachments = true, config = {} } = {}) {
 
 /** Record a tool result's rendered blocks as messages, the way the host does. */
 function record(tools, name, args, value, session) {
-  const blocks = tools.get(name).output.render(args, value)
+  const tool = tools.get(name)
+  let blocks = tool.output.render(args, value)
+  if (typeof tool.projectContent === 'function') {
+    blocks = tool.projectContent({ arguments: args }, { isError: false, value, content: blocks }) ?? blocks
+  }
   session.messages.push({ role: 'tool', toolCallId: `${name}-${session.messages.length}`, content: blocks })
   return value
 }
@@ -213,19 +217,21 @@ test('local publish stages explicit files and records their metadata', async () 
   await writeFile(path, 'hello')
   try {
     const f = fixture()
-    const published = await f.tools.get('guild_publish_quest').execute({
-      workspace: 'beta', quest: 'x', files: [path],
+    const published = await f.tools.get('guild_publish_commission').execute({
+      workspace: 'beta', commission: 'x', files: [path],
     }, f.exec())
     assert.equal(published.files.length, 1)
     assert.equal(published.files[0].name, 'spec.txt')
     assert.equal(published.files[0].bytes, 5)
     const request = f.prompts.find(item => item.sessionId === 'S2')
     assert.equal(request.content.filter(block => block.type === 'file').length, 1)
-    const block = blocksOf(request).find(item => item.kind === 'guild.quest')
+    const block = blocksOf(request).find(item => item.kind === 'guild.commission')
     assert.equal(block.files[0].name, 'spec.txt')
     // The tool result carries the same metadata, so a rebuild sees it.
-    const rendered = f.tools.get('guild_publish_quest').output.render({}, published)
-    const durable = blocksOf({ content: rendered }).find(item => item.kind === 'guild.quest')
+    const tool = f.tools.get('guild_publish_commission')
+    const rendered = tool.output.render({}, published)
+    const content = tool.projectContent({}, { isError: false, value: published, content: rendered }) ?? rendered
+    const durable = blocksOf({ content }).find(item => item.kind === 'guild.commission')
     assert.equal(durable.files[0].bytes, 5)
   } finally {
     await rm(tmp, { recursive: true, force: true })
@@ -238,7 +244,7 @@ test('publish auto-forwards the newest user message attachments', async () => {
     role: 'user',
     content: [{ type: 'file', attachment: { attachmentId: 'sha256:aa', name: 'attached.txt', bytes: 8, body: 'attached' } }],
   })
-  const published = await f.tools.get('guild_publish_quest').execute({ workspace: 'beta', quest: 'x' }, f.exec())
+  const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
   assert.equal(published.files[0].name, 'attached.txt')
   assert.equal(published.files[0].bytes, 8)
   assert.equal(f.staged.some(file => file.name === 'attached.txt'), true)
@@ -250,8 +256,8 @@ test('publish without fileUploads falls back to local read-only paths', async ()
   await writeFile(path, 'hello')
   try {
     const f = fixture({ files: false })
-    const published = await f.tools.get('guild_publish_quest').execute({
-      workspace: 'beta', quest: 'x', files: [path],
+    const published = await f.tools.get('guild_publish_commission').execute({
+      workspace: 'beta', commission: 'x', files: [path],
     }, f.exec())
     assert.equal(published.files, undefined)
     const request = f.prompts.find(item => item.sessionId === 'S2')
@@ -269,16 +275,16 @@ test('append stages files for the next instruction', async () => {
   await writeFile(path, 'diff')
   try {
     const f = fixture()
-    const published = await f.tools.get('guild_publish_quest').execute({
-      workspace: 'beta', quest: 'x', title: 'x',
+    const published = await f.tools.get('guild_publish_commission').execute({
+      workspace: 'beta', commission: 'x', title: 'x',
     }, f.exec())
     const appended = await f.tools.get('guild_append').execute({
-      sessionId: published.sessionId, message: 'apply this', files: [path],
+      commissionId: published.commissionId, message: 'apply this', files: [path],
     }, f.exec())
     assert.equal(appended.files[0].name, 'patch.diff')
     const request = f.prompts.at(-1)
     assert.equal(request.content.filter(block => block.type === 'file').length, 1)
-    const block = blocksOf(request).find(item => item.kind === 'guild.quest')
+    const block = blocksOf(request).find(item => item.kind === 'guild.commission')
     assert.equal(block.files[0].name, 'patch.diff')
   } finally {
     await rm(tmp, { recursive: true, force: true })
@@ -291,11 +297,11 @@ test('prompt-delivered reports carry the files on the report message', async () 
   await writeFile(artifact, 'prompt-result')
   try {
     const f = fixture({ config: { reportDelivery: 'prompt' } })
-    const published = await f.tools.get('guild_publish_quest').execute({
-      workspace: 'beta', quest: 'x', title: 'x',
+    const published = await f.tools.get('guild_publish_commission').execute({
+      workspace: 'beta', commission: 'x', title: 'x',
     }, f.exec())
-    const contractor = f.sessions.get('S2')
-    record(f.tools, 'guild_publish_quest', {}, published, contractor)
+    const agent = f.sessions.get('S2')
+    record(f.tools, 'guild_publish_commission', {}, published, agent)
     const reported = await f.tools.get('guild_report').execute({
       summary: 'done', files: [artifact],
     }, f.exec('S2'))
@@ -317,13 +323,13 @@ test('a report with files posts a file message and settles the job', async () =>
   await writeFile(artifact, 'result')
   try {
     const f = fixture()
-    const published = await f.tools.get('guild_publish_quest').execute({
-      workspace: 'beta', quest: 'x', title: 'x',
+    const published = await f.tools.get('guild_publish_commission').execute({
+      workspace: 'beta', commission: 'x', title: 'x',
     }, f.exec())
-    const contractor = f.sessions.get('S2')
-    // The quest was delivered into the contractor; its own tool result records
-    // the quest block so guild_report can find it.
-    record(f.tools, 'guild_publish_quest', {}, published, contractor)
+    const agent = f.sessions.get('S2')
+    // The commission was delivered into the agent; its own tool result records
+    // the commission block so guild_report can find it.
+    record(f.tools, 'guild_publish_commission', {}, published, agent)
 
     const reported = await f.tools.get('guild_report').execute({
       summary: 'done', files: [artifact],

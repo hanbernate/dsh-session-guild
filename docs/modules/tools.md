@@ -8,22 +8,22 @@
 | 工具 | 调用方 | 注册时机 | 作用 |
 |---|---|---|---|
 | `guild_list_workspaces` | 任意会话 | `apply` 时始终注册 | 列出本机与 peer 的工作区，标出当前工作区与远端 `ref` |
-| `guild_publish_quest` | 委托人 | Session 服务就绪后 | 新建本机或远端受托会话、写入初始权限、按需选模型、保存委托、投递任务 |
-| `guild_list_quests` | 委托人 | Session 服务就绪后 | 查看委托状态、peer 与（本机）受托会话实时观测 |
-| `guild_collect` | 委托人 | Session 服务就绪后 | 不等待地读取委托回报（含重启/远端离线后的对账） |
-| `guild_append` | 委托人 | Session 服务就绪后 | 投递追加指令（本机或远端）；已完成时开下一轮并登记新的回报任务 |
-| `guild_resume` | 委托人 | Session 服务就绪后 | 用户要求后恢复/唤醒受托会话（本机或远端；显式指定 questIds 时含已结委托，供追加） |
-| `guild_report` | 被委托人 | Session 服务就绪后 | 回报本轮摘要/拒绝与产物：结算该轮的后台任务或写入远端报告，并把该轮置为 completed/declined |
+| `guild_publish_commission` | questClient | Session 服务就绪后 | 新建本机或远端 commissionSession、写入初始权限、按需选模型、保存委托、投递任务 |
+| `guild_list_commissions` | questClient | Session 服务就绪后 | 查看委托状态、peer 与（本机）commissionSession 实时观测 |
+| `guild_collect` | questClient | Session 服务就绪后 | 不等待地读取委托回报（含重启/远端离线后的对账） |
+| `guild_append` | questClient | Session 服务就绪后 | 投递追加指令（本机或远端）；已完成时开下一轮并登记新的回报任务 |
+| `guild_resume` | questClient | Session 服务就绪后 | 用户要求后恢复/唤醒 commissionSession（本机或远端；显式指定 commissionIds 时含已结委托，供追加） |
+| `guild_report` | questAgent | Session 服务就绪后 | 回报本轮摘要/拒绝与产物：结算该轮的后台任务或写入远端报告，并把该轮置为 completed/declined |
 
 `guild_list_workspaces` 是唯一在 Session 服务挂载前就注册的工具；没有
 `sessionController` 的 profile 上，它也是唯一注册的工具。
 
-只有 `guild_publish_quest` 带 `target`（**默认 `local`**）。`target` 的枚举在工具注册时从目标注册表现有扩展生成：内置的 `local` / `remote` / `guild-server` 与第三方注册的 label 都在其中；没有 `publish` 能力的扩展不会出现在枚举里。省略时只使用 `local`，绝不会路由到远端；`remote` / `guild-server` 以及其他目标都必须显式指定。
-其余工具不接受 `target`：委托一旦创建，目标就由记录里的 `targetKind` 决定——
-`guild_append` / `guild_resume` / `guild_report` 按记录的 `targetKind` 分派，
-`guild_list_quests` / `guild_collect` 对全部记录按各自目标观测/刷新；
-`guild_list_workspaces` 没有缓存上下文，执行时合并所有提供 `listWorkspaces` 的目标结果，并在每行标上来源 `target`。
-扩展点、操作契约与上下文见 [目标扩展](../targets.md)。
+只有 `guild_publish_commission` 带 `implementation`（**默认 `local`**）。`implementation` 的枚举在工具注册时从实现注册表现有实现生成：内置的 `local` / `remote` / `guild-server` 与第三方注册的 label 都在其中；没有 `publish` 能力的实现不会出现在枚举里。省略时只使用 `local`，绝不会路由到远端；`remote` / `guild-server` 以及其他实现都必须显式指定。
+其余工具不接受 `implementation`：委托一旦创建，实现就由记录里的 `implementation` 决定——
+`guild_append` / `guild_resume` / `guild_report` 按记录的 `implementation` 分派，
+`guild_list_commissions` / `guild_collect` 对全部记录按各自实现观测/刷新；
+`guild_list_workspaces` 没有缓存上下文，执行时合并所有提供 `listWorkspaces` 的实现结果，并在每行标上来源 `implementation`。
+扩展点、操作契约与上下文见 [契约与实现](../contracts.md)。
 
 ## 可见性
 
@@ -35,73 +35,87 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 ## `guild_list_workspaces`
 
 - 输入：可选的 `group`（guild-server 节点组过滤；直连对端没有组，不受影响）。
-- 输出：`{ workspaces: [{ id, title, path, current, target, peer?, peerName?, nodeId?, nodeName?, nodeGroups?, ref? }], peers?, targets?, localError? }`。
-  `target` 是产生该行的扩展 label；`targets` 按目标汇总 `ok` / `workspaceCount` / `error`；`peers` 仍是内置 remote/server 的节点行。未配置任何扩展目标时，与旧版相比只多出 `target`/`targets` 这两个附加字段。
+- 输出：`{ workspaces: [{ id, title, path, current, implementation, peer?, peerName?, nodeId?, nodeName?, nodeGroups?, ref? }], peers?, implementations?, localError? }`。
+  `implementation` 是产生该行的实现 label；`implementations` 按实现汇总 `ok` / `workspaceCount` / `error`；`peers` 仍是内置 remote/server 的节点行。未配置任何实现时，与旧版相比只多出 `implementation`/`implementations` 这两个附加字段。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
 - 配了 peer 时，远端项带 `peer`/`peerName`/`ref`（`peerId/workspaceId`）；guild-server
   的 workspace id 本身是 `nodeId/remoteId`，所以 ref 形如
-  `peerId/nodeId/remoteId`。它可直接作为 `guild_publish_quest` 的 `workspace`。
+  `peerId/nodeId/remoteId`。它可直接作为 `guild_publish_commission` 的 `workspace`。
   guild-server 节点还会带 `nodeGroups`，`peers[].groups` 是节点组的并集。单个 peer
   失败只出现在 `peers[].ok=false` + `error`，不影响本机和其他 peer。
 - `workspaceRegistry` 未挂载时：没有 peer 仍然报错；配了 peer 时本机列表为空，并在
   `localError` 中说明，远端发现照常工作。
 
-## `guild_publish_quest`
+## `guild_publish_commission`
 
-- 输入：`target`（可选，已安装目标的 label，默认 `local`；内置值为 `local` / `remote` / `guild-server`）、`workspace`（必填）、`quest`（必填）、`title`（必填）、`sandboxPermission`（可选）、
+- 输入：`implementation`（可选，已安装实现的 label，默认 `local`；内置值为 `local` / `remote` / `guild-server`）、`workspace`（必填）、`commission`（必填）、`title`（必填）、`sandboxPermission`（可选）、
   `provider` / `model` / `reasoningEffort`（可选，仅本地委托的模型选择）、`files`
   （可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）、`group`
-  （可选 ACL 组）、`access`（可选 ACL 位）。`quest` 是
-  目标与验收标准，不应包含执行计划；回报纪律需要时直接写进 `quest`，插件不追加。
-  `title` 是这次委托的名字：受托会话在侧边栏里用它、`guild_list_quests`
+  （可选 ACL 组）、`access`（可选 ACL 位）。`commission` 是
+  目标与验收标准，不应包含执行计划；回报纪律需要时直接写进 `commission`，插件不追加。
+  `title` 是这次委托的名字：commissionSession 在侧边栏里用它、`guild_list_commissions`
   也用它作为条目名，所以写成短标题（几个词，中文约 12 字以内），不要句子、不要复述需求、
-  不带句末标点。旧调用只带 `description` 时仍按标签处理，重启重建也能还原。
+  不带句末标点。`label` 只取 `title`；缺 `title` 时取 `commission` 首行前 40 字符。
 - 标题按 UTF-8 字节预算组装（`titleMaxBytes`，默认 80）：放不下时先截断
   ` (from <来源工作区>)` 这一层——剩余空间够就保留缩短后的工作区名，不够就整个去掉——
   标题本身最后才截，截断处补 `…`。
 - 工作区解析顺序：精确 id、大小写不敏感的标题、路径 basename、symlink 感知的
   绝对路径。找不到时错误信息会列出可用工作区。
-- **跨机目标**：`target` 默认 `local`；要跨机必须显式 `target: "remote"` 或
-  `"guild-server"`（或第三方目标的 label），此时 `workspace` 可写该目标接受的工作区 ref。
+- **跨机实现**：`implementation` 默认 `local`；要跨机必须显式 `implementation: "remote"` 或
+  `"guild-server"`（或第三方实现的 label），此时 `workspace` 可写该实现接受的工作区 ref。
   远端权限语义见下一条和 [docs/remote.md](../remote.md)。
 - 允许当前工作区：目标就是调用方所在工作区时，在同一个工作区里新开一个与调用方并列的
   子会话，用来承接长任务、让主会话只留下目标和结果。子会话共用同一份 checkout，插件
   不做文件级冲突检测。
 - 只拒绝空委托；文本长度不设上限，由模型自行决定。
+- **工具结果（给 questClient）**：`commissionId`、`commissionSessionId`（本机/直连实现有，即
+  commissionSession 的 id）、`workspace`、
+  `notes`、可选的 `files`（仅 `name`/`bytes`）与 `jobId`。各实现特有的返回
+  （`sandboxPermission`、`group`/`access`、`selection`）统一收进可选的 `extra` 对象：
+  `sandboxPermission` 仅在已知实际值时出现（`guild-server` 不返回，避免把请求值当成
+  授予值）。`status`、`round` 不再作为发布结果的字段：发布后状态由 `guild_list_commissions`
+  / `guild_collect` 反映，幂等重放的状态写在 `notes` 里。`clientSessionId`、`path`、
+  `implementation`、`peer`/`peerName`、文件 `digest`/`sha256` 等内部字段也不再出现在输出
+  的 schema 或第一段回执中。questClient = 发起委托的会话（questClient/questAgent 是角色名，
+  简称 client/agent）；承接委托的会话 = commissionSession。
+- **持久化记录**：完整旧字段仍保存在工具结果的第二段 `{"kind":"guild.commission",…}` 文本块。
+  它由工具的 `projectContent` 在回执之后附加，不在 `output.schema` 里；`Session.deriveMessages()`
+  仍从该块重建 cache，因此 `implementation`、`clientSessionId`、`workspacePath`、`round`、
+  `delivery`、`remote` 等内部字段没有真正消失，只是不再作为 questClient 可见的返回字段。
 - **ACL 与 sandbox 权限是两套概念。** `group` 是接收 ACL 组（可省略；server 解析为
   owner 主 group，响应/状态返回有效值；owner 无主 group 或歧义时由 server 要求显式
   指定）。`access` 默认 750（owner rwx / 有效 group r-x / other ---）；直连没有 group，
-  group bits 为空。`sandboxPermission` 仍是目标会话的 sandbox preset，不受 `access` 影响。
-- **没有回报模式参数。** 投递的需求正文就是 `quest` 原文；需要「先确认再回报」这类
-  纪律时，由调用方写进 `quest`。
+  group bits 为空。`sandboxPermission` 仍是 commissionSession 的 sandbox preset，不受 `access` 影响。
+- **没有回报模式参数。** 投递的需求正文就是 `commission` 原文；需要「先确认再回报」这类
+  纪律时，由调用方写进 `commission`。
 - 本机权限解析顺序：
   1. 显式 `sandboxPermission` 参数，并按宿主权限目录校验；
   2. `defaultPermissionPreset`（配置值不存在时退回 `read-only` 或目录第一项）；
   3. `null` 表示继承调用方当前权限，包括自定义的沙箱/审批策略。
 - **远端权限解析顺序**（与上面不同，且永不继承）：
-  1. 受托会话一律用**远端**的 `defaultPermissionPreset` 启动；远端为 `null` 时回落
+  1. commissionSession 一律用**远端**的 `defaultPermissionPreset` 启动；远端为 `null` 时回落
      `read-only`（没有调用方会话可继承）；
   2. 显式 `sandboxPermission` 只是**需求声明**：写进投递文案，由接收会话按 `guild-receive` 判断；
       它不改变起始权限，也不会被某个“声明的权限上限”拒绝（本机已不再声明权限上限，
       旧 `allowedPermissions` 配置键已删除，接收侧按 `guild-receive` skill 判断）；
   3. 远端 sandbox/approval 策略照常生效，需要更高权限时由那个会话里的人放行。
-- `requireApproval: true` 时，在创建任何东西之前先弹确认卡。委托人会话的审批策略
+- `requireApproval: true` 时，在创建任何东西之前先弹确认卡。questClient 会话的审批策略
   为 `never` 时，委托会被拒绝，而不是未经确认就启动。
 - 在投递需求之前登记回报载体：`reportDelivery` 为 `auto`（默认）时，宿主有 `jobs`
-  服务就用一个归属于调用方会话的后台任务（`guild-quest`），否则退回消息投递；
+  服务就用一个归属于调用方会话的后台任务（`guild-commission`），否则退回消息投递；
   `job` 强制后台任务（宿主不支持时发布失败），`prompt` 强制旧的消息投递。
-- 工具结果带 `jobId`：结果就绪后由 `job_output` 读取，`guild_report` 不会往委托人
-  会话投递用户消息，也不会因为等待委托而占用委托人会话的 turn。回报对插件代码的
+- 工具结果带 `jobId`：结果就绪后由 `job_output` 读取，`guild_report` 不会往 questClient
+  会话投递用户消息，也不会因为等待委托而占用 questClient 会话的 turn。回报对插件代码的
   HMR 热重载免疫（结算句柄跨实例存活）；万一 completed 的委托其任务从未结算，
   `guild_collect` 会点名该任务并给出释放名额的 `job_kill` 动作。
 - 模型选择（可选）：
-  - 仅适用于**本地委托**。远端目标会直接拒绝 `provider` / `model` /
+  - 仅适用于**本地委托**。远端实现会直接拒绝 `provider` / `model` /
     `reasoningEffort`，固定使用目标节点的部署默认模型，wire 上不带 `selection`。
   - `provider` 与 `model` 必须同时给出或同时省略；`reasoningEffort` 需要两者。
     只给一半会在创建会话之前失败，避免静默退回部署默认模型。
   - 顺序固定：创建会话 → 等 live → 写权限 → **选模型** → 重命名 → 登记回报任务 →
-    投递。因此受托会话的第一个模型步就用该模型。
+    投递。因此 commissionSession 的第一个模型步就用该模型。
   - 可用性在投递前确认：优先 `sessionController.modelCatalog()`，没有它时用
     `llm.resolveCallConfig()`（`selectModel` 内部做的是同一项校验）。不可用时抛错，
     错误带 session id，需求不会投递，也就不会出现"跑了错误模型"的委托。
@@ -110,81 +124,82 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
     `sessionController.selectModel`，此时 `notes` 会明说该调用同时改写了部署默认模型。
   - 两者都没有时，带模型的发布直接失败（不静默降级）；目录与 `llm` 服务都没有时
     无法预检，会在 `notes` 里注明"无法确认可用性"后继续。
-  - 选择会写进 `guild.quest` 块的 `selection` 字段、工具结果和委托记录；
-    `guild_list_quests` 会显示模型。
-- 本机目标用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
+  - 选择会写进 `guild.commission` 块的 `selection` 字段、结果的 `extra.selection` 和委托记录；
+    `guild_list_commissions` 会显示模型。
+- 本机实现用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
-- 远端目标走 `lib/remote/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由对端创建普通会话并投递；发起端记录
-  `remote: { role: "client", peer, peerName, questId }`，并打开/复用该 peer 的 SSE
-  链路。guild-server 的 `questId` 是唯一标识，wire 上没有受托会话 `sessionId`，因此
-  记录的 `contractorSessionId` 为空，后续用 `questId` 追加/继续。远端回报通过推送或
+- 远端实现走 `lib/remote/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由对端创建普通会话并投递；questClient 记录
+  `remote: { role: "client", peer, peerName, commissionId }`，并打开/复用该 peer 的 SSE
+  链路。guild-server 的 `commissionId` 是唯一标识，wire 上没有 commissionSession `sessionId`，因此
+  记录的 `commissionSessionId` 为空，后续用 `commissionId` 追加/继续。远端回报通过推送或
   `guild_collect` 对账写回；本机没有 `jobs` 时降级为 collect-only（对端已经接收，不能
   回滚发布）。
-- 投递使用全新的、永不中止的信号：停止委托人 turn 不会取消一个已经创建了会话的
+- 投递使用全新的、永不中止的信号：停止 questClient turn 不会取消一个已经创建了会话的
   委托。
 - 投递失败时 cache 记录变为 `failed`（重启后不会重建失败记录），工具抛出带
   session id 的错误，方便手动清理空会话。
-- 归档委托人会话时，`guild_publish_quest` 导出的 `cascadeArchive` 会级联归档该委托人的受托会话。
+- 归档 questClient 会话时，`guild_publish_commission` 导出的 `cascadeArchive` 会级联归档该 questClient 的 commissionSession。
 
-投递的提示词包含任务原文（目标/验收标准）和一个结构化的 `guild.quest` 块（委托 id、
-委托人/受托会话 id、工作区、路径、权限、轮次、回报载体；本地委托带模型时还有
-`selection`）；不包含执行计划、方案或步骤。怎么执行、什么时候回报由委托正文和受托
+投递的提示词包含任务原文（目标/验收标准）和一个结构化的 `guild.commission` 块（委托 id、
+questClient/commissionSession id、工作区、路径、权限、轮次、回报载体；本地委托带模型时还有
+`selection`）；不包含执行计划、方案或步骤。怎么执行、什么时候回报由委托正文和 questAgent
 会话自己决定，插件不再追加回报纪律。
 
-## `guild_list_quests`
+## `guild_list_commissions`
 
 - 输入：无。
-- 输出：`{ quests: [...] }`，包含调用方创建过的每条记录，按消息顺序（委托先后）排列。
+- 输出：`{ commissions: [...] }`，包含调用方创建过的每条记录，按消息顺序（委托先后）排列。
 - `status` 是委托状态：`in_progress`、`completed`、`declined`、`failed` 或 `cancelled`。
   远端记录额外带 `peer`/`peerName`；链路离线/鉴权失败会作为 `note` 出现，不改变状态。重建时 report 用户
-  消息（`report:<questId>` / `report:<questId>:r<n>` / `guild.report` 块）会按轮次把记录置为
+  消息（`report:<commissionId>` / `report:<commissionId>:r<n>` / `guild.report` 块）会按轮次把记录置为
   `completed`。
 - `round` 是当前轮次（publish 为 1，每次重开加 1）；`model` 是发布时指定的模型
   （`provider/model (effort)`），未指定时没有该字段。
-- `group` / `access` 是 ACL 元数据；server-mode 的有效值从 `POST /quests` 的
-  `Quest.group` / `Quest.access` 读取（publish 响应不再回显）。
+- `group` / `access` 是 ACL 元数据；server-mode 的有效值从 `POST /commissions` 的
+  `Commission.group` / `Commission.access` 读取（publish 响应不再回显）。
 - `archived` 和 `running` 只是实时观测。宿主没有 `sessionController.state` 时，
   `running` 恒为 `false`。
 - 投递或权限警告会放在 `note` 里。
 
 ## `guild_append`
 
-- 输入：`message`（必填）、`files`（可选，绝对路径清单；省略时自动转发触发消息里的
-  附件，`[]` 表示不带），以及 `sessionId`（直连/本机委托用）或 `questId`（guild-server
-  委托用）。二者至少给一个；guild-server 的响应不再回传 `sessionId`，请直接用
-  `guild_publish_quest` 返回的 `questId`。
-- 只有该委托的委托人会话可以发送。
-- 受托会话已归档时拒绝，错误信息给出可执行路径：
-  `call guild_resume with questIds ["<questId>"] to restore it, then append again`
+- 输入：`commissionId`（必填，`guild_publish_commission` 返回的委托 id）、`message`（必填）、
+  `files`（可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）。
+  不再接受 `sessionId`：所有实现都用 `commissionId` 定位委托。
+- 只有该委托的 questClient 会话可以发送。
+- commissionSession 已归档时拒绝，错误信息给出可执行路径：
+  `call guild_resume with commissionIds ["<commissionId>"] to restore it, then append again`
   （没有 `unarchiveSession` 的 profile 会另外说明该路径不通，只能原地唤醒）。
 - `approveAppend: true` 时，投递前先请求审批。
-- 追加消息作为用户消息投递，并在受托会话里开始一轮。
-- `in_progress`：只投递（steering），不新开任务、轮次不变；受托会话这一轮的回报照旧
+- 追加消息作为用户消息投递，并在 commissionSession 里开始一轮。
+- `in_progress`：只投递（steering），不新开任务、轮次不变；commissionSession 这一轮的回报照旧
   结算原有的后台任务。
-- `completed`：开第 N+1 轮。**先**登记新的 `guild-quest` 后台任务（owner 仍是委托方），
+- `completed`：开第 N+1 轮。**先**登记新的 `guild-commission` 后台任务（owner 仍是 questClient），
   把记录改回 `in_progress`（带 `round` 与新 `jobId`），**再**投递；投递的消息附
-  `guild.quest` 块（含 `round` / `jobId`）。登记不了新任务时在投递前失败，记录保持
+  `guild.commission` 块（含 `round` / `jobId`）。登记不了新任务时在投递前失败，记录保持
   `completed`；投递失败则回滚到上一轮的 `completed` 状态并结算失败的新任务。
 - `cancelled` / `failed`：拒绝，提示新开一条委托。
-- 追加消息就是调用方给的 `message`；插件不再按模式注入回报句，`guild.quest` 块也不带
+- 追加消息就是调用方给的 `message`；插件不再按模式注入回报句，`guild.commission` 块也不带
   `mode`。
-- 返回 `{ delivered, running, round, jobId? }`；guild-server 目标不返回 `sessionId`，
-  append 响应 `data` 为 `{}`，轮次以本地记录为准。
+- 返回 `{ delivered, running, commissionId, workspace, round }`，可选的 `sessionId`（本机/
+  直连）、`delivery`、`jobId`、`note`、`files`（仅 `name`/`bytes`）与 `extra`
+  （`sandboxPermission` / `group` / `access` / `selection`，各实现特有的返回）。
+  Guild Server 实现不返回 `sessionId`，append 响应 `data` 为 `{}`，轮次以本地记录为准。
 
 ## `guild_resume`
 
-- 输入：可选的 `questIds`；省略表示所有**未完成**（`in_progress`）委托。
-- 显式给出 `questIds` 时，`completed` 的委托也接受：只做归档恢复与唤醒（唤醒消息
+- 输入：可选的 `commissionIds`；省略表示所有**未完成**（`in_progress`）委托。
+- 显式给出 `commissionIds` 时，`completed` 的委托也接受：只做归档恢复与唤醒（唤醒消息
   注明「等待 `guild_append` 追加下一轮、不要主动回报」），**不改状态、不开轮次、
-  不登记回报任务**——轮次与回报任务仍由随后的 `guild_append` 决定。省略 `questIds`
+  不登记回报任务**——轮次与回报任务仍由随后的 `guild_append` 决定。省略 `commissionIds`
   永远不碰 `completed` 的委托。这条路径解决了
   「append 要求先 resume、resume 只认未结轮次、未结轮次只能由 append 打开」的循环依赖。
-- 受托会话已归档且宿主支持时，用 `workspaceRegistry.unarchiveSession` 恢复原会话，
+- commissionSession 已归档且宿主支持时，用 `workspaceRegistry.unarchiveSession` 恢复原会话，
   再投递“继续”消息。绝不会新建会话。
 - 唤醒语只要求接着上一轮继续；是否回报、何时回报由委托正文决定，插件不注入模式文案。
-- 没有 `unarchiveSession` 的 profile：原地唤醒受托会话，并在结果里注明它仍在
+- 没有 `unarchiveSession` 的 profile：原地唤醒 commissionSession，并在结果里注明它仍在
   归档列表中。
-- 已在执行的受托会话会被跳过，避免重复投递。
+- 已在执行的 commissionSession 会被跳过，避免重复投递。
 - 成功唤醒会更新 `resumedAt` 并递增 `resumeCount`（`completed` 记录同样只追加这两个
   元数据字段，状态保持 `completed`）。
 
@@ -194,51 +209,51 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   `completed`）、`artifacts`（可选，`[{ path, description? }]`，路径元数据）、
   `files`（可选，绝对路径清单，传输文件本体）。本机委托作为只读附件 staging；直连
   远端走对端 blob 路由；guild-server 先 `POST /blobs` 上传，report 里带
-  `{digest,name,bytes}`，发起方按 `GET /quests/{questId}/blobs/{digest}` 拉取。
+  `{digest,name,bytes}`，发起方按 `GET /commissions/{commissionId}/blobs/{digest}` 拉取。
   **文本/摘要/产物位置走 SSE，附件字节走拉取**。
-- 只有收到过委托的受托会话可以回报。
+- 只有收到过委托的 commissionSession 可以回报。
 - **一轮一次**：同一轮重复回报会被拒绝。`guild_append` 开的下一轮可以再报一次。
-- **按委托正文的回报要求执行。** 如果 `quest` 要求先给用户确认，就把摘要与待确认事项
-  发在受托会话里，问用户是否发送并等回答，确认后再调用；如果正文没有要求，直接回报。
-  回报结算本轮且不可重发（委托方要 `guild_append` 才开下一轮）：晚报只多一个往返，
+- **按委托正文的回报要求执行。** 如果 `commission` 要求先给用户确认，就把摘要与待确认事项
+  发在 commissionSession 里，问用户是否发送并等回答，确认后再调用；如果正文没有要求，直接回报。
+  回报结算本轮且不可重发（questClient 要 `guild_append` 才开下一轮）：晚报只多一个往返，
   早报不可撤销；用户没回应时本轮保持 `in_progress` 是正常状态，不是失败。
-- 后台任务投递（`delivery: "job"`）：用摘要结算委托人会话的 `guild-quest` 任务
+- 后台任务投递（`delivery: "job"`）：用摘要结算 questClient 会话的 `guild-commission` 任务
   （`JobOutcome.result`），并把记录置为 `completed`。`job_output` 会一次性交出该
   结果；正在 `job_output(wait)` 上的等待者会让 Host 跳过完成通知。整个过程不产生
-  `user/message`，委托人会话不会因为等待而处于 running。
-- 接收任务找不到结算句柄时只记录状态与摘要，不投递消息；委托人之后用
+  `user/message`，questClient 会话不会因为等待而处于 running。
+- 接收任务找不到结算句柄时只记录状态与摘要，不投递消息；questClient 之后用
   `guild_collect` 读取。工具结果会带一条 `note` 区分两种情况：任务仍 `running`
-  只是句柄丢了（插件热重载会重建实例；名额仍被占用，委托方可 `job_kill` 释放），
-  或任务已不存在/已终止（重启、owner 释放、被终止）。工具描述要求受托会话把这类
-  警告一并写进摘要，委托方从回执里就能看到。旧的 `prompt` 委托保持原来的消息投递。
+  只是句柄丢了（插件热重载会重建实例；名额仍被占用，questClient 可 `job_kill` 释放），
+  或任务已不存在/已终止（重启、owner 释放、被终止）。工具描述要求 commissionSession 把这类
+  警告一并写进摘要，questClient 从回执里就能看到。旧的 `prompt` 委托保持原来的消息投递。
 - 回报文本（仅 `prompt` 模式）是纯文本，刻意避免 Host 的 `dsh-session:` 引用形式：
-  裸 id 会让接收 turn 解析失败，而规范化 URI 会让受托会话的 surface 被反复注入
-  委托人会话的后续 turn。
-- 摘要不截断（长度由模型决定），并写进 `guild.report` 记录块（受托会话自己的工具
+  裸 id 会让接收 turn 解析失败，而规范化 URI 会让 commissionSession 的 surface 被反复注入
+  questClient 会话的后续 turn。
+- 摘要不截断（长度由模型决定），并写进 `guild.report` 记录块（commissionSession 自己的工具
   结果里，含 `round`、`outcome`、`artifacts`），作为重启后的补读来源。prompt 投递的
-  请求身份按轮次区分：第 1 轮是 `report:<questId>`，第 n 轮是 `report:<questId>:r<n>`。
+  请求身份按轮次区分：第 1 轮是 `report:<commissionId>`，第 n 轮是 `report:<commissionId>:r<n>`。
 - `artifacts` 在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；要回传文件本体，
   把路径也写进 `files`：本机客户端作为附件投递，远端走 blob 传输。
-- 跨机受托会话（`remote.role === "contractor"`）不向本地委托人投递：它写入本会话的
-  `guild.report` 块与内存 cache，并通过进程内事件总线通知接收端的 SSE 订阅者。发起端
+- 跨机 commissionSession（`remote.role === "agent"`）不向本地 questClient 投递：它写入本会话的
+  `guild.report` 块与内存 cache，并通过进程内事件总线通知接收端的 SSE 订阅者。questClient
   从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
-- `outcome: "declined"` 是接收方拒绝委托的唯一表达：同一轮关闭为 `declined`，发起端
+- `outcome: "declined"` 是接收方拒绝委托的唯一表达：同一轮关闭为 `declined`，questClient
   的回报任务以失败结算并带原因；不需要 `guild_decline_quest` 之类的专用工具。
 
 ## `guild_collect`
 
-- 输入：`questId`（可选；省略表示本会话的全部委托）。
+- 输入：`commissionId`（可选；省略表示本会话的全部委托）。
 - 不等待、不轮询、不开启 turn：`completed` 的委托返回摘要，`in_progress` 表示
-  本轮回报还没到；受托会话在执行或等确认时也是 `in_progress`，这是正常状态，不是失败。
+  本轮回报还没到；commissionSession 在执行或等确认时也是 `in_progress`，这是正常状态，不是失败。
   结果含 `round`，`jobId` 是当前轮的回报任务。
 - 冷读历史页时按轮次取最新一条 `guild.report`；只有旧轮回报时不会把新轮置为
   `completed`，而是返回说明性 `note`。
-- 摘要来源按顺序：内存 cache（`guild_report` 写入）→ live 受托会话的派生消息 →
-  冷读受托会话的历史页（`sessionController.events`，找 `guild.report` 块）。
+- 摘要来源按顺序：内存 cache（`guild_report` 写入）→ live commissionSession 的派生消息 →
+  冷读 commissionSession 的历史页（`sessionController.events`，找 `guild.report` 块）。
 - 记录已 `completed` 但本轮回报任务仍处 `running`（结算句柄因热重载丢失的僵尸任务）
   时，`note` 会点名该任务并给出清理动作：`job_kill` 释放名额——它只结算任务本身，
   不会改动这条已完成的委托记录。
-- 解释性 `note` 会说明受托会话未加载、历史读取失败等无法确认的情况。
+- 解释性 `note` 会说明 commissionSession 未加载、历史读取失败等无法确认的情况。
 - 远端记录：未完成时向 peer 做**一次**状态对账（不是周期轮询）。成功则写入
   `completed`/`declined`、摘要与 `artifacts`；peer 不可达时返回
   “暂时不可达、仍保持 in_progress、恢复后自动对账”的 `note`，不把委托判失败。
@@ -249,11 +264,11 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 - `guild_list_workspaces` 在 `apply` 里用 `ctx.effect` 注册，随插件一起释放。
 - `permissionPresets` 由插件级 `inject` 保证；六个 Session 相关工具再等待
   `sessionController` 就绪后注册（`workspaceRegistry` 不是硬依赖：headless/远端
-  发起端可以没有本机 registry，本机发布时会给出明确错误）。
+  questClient 可以没有本机 registry，本机发布时会给出明确错误）。
 - `permission-presets/catalog-changed` 事件会触发重新注册，让
-  `guild_publish_quest` 的权限 enum 与实时目录一致。
+  `guild_publish_commission` 的权限 enum 与实时目录一致。
 - 两个归档事件（`workspace/session-archived`、`workspace/session-stop`）都会触发
-  `cascadeArchive`：随发布工具归档委托人的受托会话。
+  `cascadeArchive`：随发布工具归档 questClient 的 commissionSession。
 - 注销只释放最近一次注册创建的定义。
 
 ## 随包技能
@@ -266,33 +281,33 @@ skill registry 时只打一条警告，工具仍照常工作。
 
 - `guild-workflow`：工具之间的配合（publish → report → collect → append → resume）。
 - `guild-remote`：两台 DSH 的配对、身份密钥、receiver 路由与 401/403/超时排查。
-- `guild-receive`：受托节点接收远端委托前的接受策略。
+- `guild-receive`：questAgent 节点接收远端委托前的接受策略。
 
 工具定义只描述单个工具，跨工具的工作流与远端约定放在这三个 skill 里。
 
 ## 工具实现
 
 `lib/tools/` 是入口层：公开定义（`name` / `description` / `parameters`）、参数与
-记录校验、按 `lib/targets/` 注册表分派，以及 `output.render`。本层不直接访问宿主
-服务，实际工作由 `runtime` 与目标扩展完成，工具之间不互相 import；内置目标的实现
+记录校验、按 `lib/contracts/` 注册表分派，以及 `output.render`。本层不直接访问宿主
+服务，实际工作由 `runtime` 与实现完成，工具之间不互相 import；内置实现
 分别在 [local.md](local.md)、[remote.md](remote.md)、
-[guild-server.md](guild-server.md)，它们由 `lib/targets/builtins.js` 注册，注册契约见
-[targets.md](../targets.md)。
+[guild-server.md](guild-server.md)，它们由 `lib/contracts/builtins.js` 注册，注册契约见
+[contracts.md](../contracts.md)。
 
 文案约定：每个工具文件的静态文案集中在模块级 `PARAMETER_DESCRIPTION` 常量（`'...' + '...'` 拼接，
 便于 review 与 diff），schema 只保留结构；依赖运行时目录的文案保留为计算字段
-（如 `sandboxPermissionField`）；`target` 枚举由 `publishTargetField(registry)` 按当前注册表生成。
+（如 `sandboxPermissionField`）；`implementation` 枚举由 `publishImplementationField(registry)` 按当前注册表生成。
 
 | 文件 | 用途 |
 |---|---|
 | `lib/tools/register.js` | 工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 订阅，注册时机见上节。 |
-| `lib/tools/list-workspaces.js` | 入口定义与渲染；调用所有实现 `listWorkspaces` 的目标并合并，`group` 只传给处理它的目标（内置中是 guild-server）。 |
-| `lib/tools/publish-quest.js` | 入口定义与渲染；按 `target` label 解析扩展并调用其 `publish`；`cascadeArchive` 随该工具归档委托人的受托会话。 |
-| `lib/tools/list-quests.js` | 入口定义与渲染；按记录的 `targetKind` 调用对应扩展的 `observe`，合并链状态与 note。 |
-| `lib/tools/collect.js` | 入口定义与渲染；按记录的 `targetKind` 调用对应扩展的 `refresh`，再投影成本会话的 quest 列表。 |
-| `lib/tools/append.js` | 入口参数/记录归属校验；按记录的 `targetKind` 分派到对应扩展的 `append`。 |
-| `lib/tools/resume.js` | 入口选择记录（省略 `questIds` 只取 `in_progress`，显式点名也接受 `completed`）；按记录的 `targetKind` 分派并汇总 resumed 行。 |
-| `lib/tools/report.js` | 入口参数/记录校验与渲染；按受托记录的 `targetKind` 分派到对应扩展的 `report`。 |
+| `lib/tools/list-workspaces.js` | 入口定义与渲染；调用所有提供 `listWorkspaces` 的实现并合并，`group` 只传给处理它的实现（内置中是 guild-server）。 |
+| `lib/tools/publish-commission.js` | 入口定义与渲染；按 `implementation` label 解析实现并调用其 `publish`；`cascadeArchive` 随该工具归档 questClient 的 commissionSession。 |
+| `lib/tools/list-commissions.js` | 入口定义与渲染；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 note。 |
+| `lib/tools/collect.js` | 入口定义与渲染；按记录的 `implementation` 调用对应实现的 `refresh`，再投影成本会话的 commission 列表。 |
+| `lib/tools/append.js` | 入口参数/记录归属校验；按记录的 `implementation` 分派到对应实现的 `append`。 |
+| `lib/tools/resume.js` | 入口选择记录（省略 `commissionIds` 只取 `in_progress`，显式点名也接受 `completed`）；按记录的 `implementation` 分派并汇总 resumed 行。 |
+| `lib/tools/report.js` | 入口参数/记录校验与渲染；按 questAgent 记录的 `implementation` 分派到对应实现的 `report`。 |
 
 委托/会话状态转换见 [lifecycle.md](../lifecycle.md)；模块划分与状态模型见
 [architecture.md](../architecture.md)。

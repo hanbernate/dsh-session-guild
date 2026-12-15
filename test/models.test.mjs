@@ -1,10 +1,10 @@
 /**
- * Publishing a quest with an explicit model.
+ * Publishing a commission with an explicit model.
  *
- * G1: the contractor runs the model named on the publish, from its first model
+ * G1: the agent runs the model named on the publish, from its first model
  * step, and the deployment default model is untouched.
  * G2: a route that is invalid or unavailable fails **before** the requirement
- * is delivered, so no quest ever runs on the wrong model.
+ * is delivered, so no commission ever runs on the wrong model.
  *
  * The contracts pinned here:
  * - `provider` + `model` (and optional `reasoningEffort`) are applied with
@@ -98,8 +98,8 @@ function recordsOf(request) {
 
 function fixture({ catalog = true, agentModel = true, selectModel = true, llm } = {}) {
   const client = makeSession('S1', '/ws/a')
-  const contractor = makeSession('S2', '/ws/b')
-  const sessions = new Map([['S1', client], ['S2', contractor]])
+  const agent = makeSession('S2', '/ws/b')
+  const sessions = new Map([['S1', client], ['S2', agent]])
   const prompts = []
   const created = []
   const selectModelCalls = []
@@ -129,9 +129,9 @@ function fixture({ catalog = true, agentModel = true, selectModel = true, llm } 
     }
   }
 
-  const contractorAgent = {
+  const agentAgent = {
     id: 'S2',
-    session: contractor,
+    session: agent,
     model: {
       selected: undefined,
       select(value) {
@@ -159,7 +159,7 @@ function fixture({ catalog = true, agentModel = true, selectModel = true, llm } 
     agents: {
       get: id => {
         if (id === 'S1') return { id, session: client }
-        if (id === 'S2' && agentModel) return contractorAgent
+        if (id === 'S2' && agentModel) return agentAgent
         return undefined
       },
     },
@@ -183,60 +183,60 @@ function fixture({ catalog = true, agentModel = true, selectModel = true, llm } 
   const built = makeCtx(services)
   apply(built.ctx, {})
   const clientExec = () => ({ agent: { id: 'S1', session: client }, signal: new AbortController().signal, callId: 'call-1', rootCallId: 'call-1' })
-  return { ...built, services, client, contractor, created, prompts, selectModelCalls, order, contractorAgent, clientExec }
+  return { ...built, services, client, agent, created, prompts, selectModelCalls, order, agentAgent, clientExec }
 }
 
-const base = { workspace: 'beta', quest: '只读评审一次 diff' }
+const base = { workspace: 'beta', commission: '只读评审一次 diff' }
 
-test('G1: a publish selection applies to the contractor session before its first model step', async () => {
+test('G1: a publish selection applies to the agent session before its first model step', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute({
+  const published = await f.tools.get('guild_publish_commission').execute({
     ...base,
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'high',
   }, f.clientExec())
 
-  assert.deepEqual(published.selection, {
+  assert.deepEqual(published.extra.selection, {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'high',
   })
-  assert.deepEqual(f.contractorAgent.model.selected, published.selection)
+  assert.deepEqual(f.agentAgent.model.selected, published.extra.selection)
   assert.equal(f.selectModelCalls.length, 0, 'the deployment-default path must not run when Agent-level selection exists')
   assert.deepEqual(f.order, ['session-select', 'prompt'], 'the selection lands before the requirement that starts the first model step')
 
   // The deployment default is a catalog value this plugin never writes.
   assert.deepEqual(DEPLOYMENT_DEFAULT, { provider: 'deploy', model: 'default-model' })
 
-  // The delivered quest block carries the selection and round 1.
-  const block = recordsOf(f.prompts[0]).find(record => record.kind === 'guild.quest')
-  assert.deepEqual(block.selection, published.selection)
+  // The delivered commission block carries the selection and round 1.
+  const block = recordsOf(f.prompts[0]).find(record => record.kind === 'guild.commission')
+  assert.deepEqual(block.selection, published.extra.selection)
   assert.equal(block.round, 1)
 
-  // The client can see the model through the quest list.
-  const listed = await f.tools.get('guild_list_quests').execute({}, f.clientExec())
-  assert.equal(listed.quests[0].model, 'opencode-go/deepseek-v4.1-flash (high)')
-  assert.equal(listed.quests[0].round, 1)
+  // The client can see the model through the commission list.
+  const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
+  assert.equal(listed.commissions[0].model, 'opencode-go/deepseek-v4.1-flash (high)')
+  assert.equal(listed.commissions[0].round, 1)
 })
 
 test('G2: an unknown provider fails before delivery and names the session', async () => {
   const f = fixture()
   await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute({ ...base, provider: 'nope', model: 'x' }, f.clientExec()),
+    () => f.tools.get('guild_publish_commission').execute({ ...base, provider: 'nope', model: 'x' }, f.clientExec()),
     error => /session S2/.test(error.message) && /not in the host model catalog/.test(error.message),
   )
-  assert.equal(f.prompts.length, 0, 'no requirement reached the contractor')
-  assert.equal(f.contractorAgent.model.selected, undefined)
+  assert.equal(f.prompts.length, 0, 'no requirement reached the agent')
+  assert.equal(f.agentAgent.model.selected, undefined)
   assert.equal(f.selectModelCalls.length, 0)
-  const listed = await f.tools.get('guild_list_quests').execute({}, f.clientExec())
-  assert.deepEqual(listed.quests, [])
+  const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
+  assert.deepEqual(listed.commissions, [])
 })
 
 test('G2: an unknown model and an unsupported effort fail before delivery', async () => {
   const unknownModel = fixture()
   await assert.rejects(
-    () => unknownModel.tools.get('guild_publish_quest').execute(
+    () => unknownModel.tools.get('guild_publish_commission').execute(
       { ...base, provider: 'opencode-go', model: 'gpt-9' },
       unknownModel.clientExec(),
     ),
@@ -246,7 +246,7 @@ test('G2: an unknown model and an unsupported effort fail before delivery', asyn
 
   const unknownEffort = fixture()
   await assert.rejects(
-    () => unknownEffort.tools.get('guild_publish_quest').execute(
+    () => unknownEffort.tools.get('guild_publish_commission').execute(
       { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'ultra' },
       unknownEffort.clientExec(),
     ),
@@ -257,7 +257,7 @@ test('G2: an unknown model and an unsupported effort fail before delivery', asyn
   // A model that advertises no reasoning at all cannot honour an effort.
   const noReasoning = fixture()
   await assert.rejects(
-    () => noReasoning.tools.get('guild_publish_quest').execute(
+    () => noReasoning.tools.get('guild_publish_commission').execute(
       { ...base, provider: 'opencode-go', model: 'mimo-v2.6-flash', reasoningEffort: 'high' },
       noReasoning.clientExec(),
     ),
@@ -269,15 +269,15 @@ test('G2: an unknown model and an unsupported effort fail before delivery', asyn
 test('provider and model must be given together, before anything is created', async () => {
   const f = fixture()
   await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute({ ...base, provider: 'opencode-go' }, f.clientExec()),
+    () => f.tools.get('guild_publish_commission').execute({ ...base, provider: 'opencode-go' }, f.clientExec()),
     /provider and model must be given together/,
   )
   await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute({ ...base, model: 'deepseek-v4.1-flash' }, f.clientExec()),
+    () => f.tools.get('guild_publish_commission').execute({ ...base, model: 'deepseek-v4.1-flash' }, f.clientExec()),
     /provider and model must be given together/,
   )
   await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute({ ...base, reasoningEffort: 'high' }, f.clientExec()),
+    () => f.tools.get('guild_publish_commission').execute({ ...base, reasoningEffort: 'high' }, f.clientExec()),
     /reasoningEffort requires provider and model/,
   )
   assert.equal(f.created.length, 0, 'a precondition failure creates no Session')
@@ -286,7 +286,7 @@ test('provider and model must be given together, before anything is created', as
 
 test('a host without Agent-level selection falls back to selectModel and says the default changed', async () => {
   const f = fixture({ agentModel: false })
-  const published = await f.tools.get('guild_publish_quest').execute({
+  const published = await f.tools.get('guild_publish_commission').execute({
     ...base,
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
@@ -299,7 +299,7 @@ test('a host without Agent-level selection falls back to selectModel and says th
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'low',
   }])
-  assert.deepEqual(published.selection, {
+  assert.deepEqual(published.extra.selection, {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'low',
@@ -313,7 +313,7 @@ test('a host without Agent-level selection falls back to selectModel and says th
 test('a host with no selection capability refuses instead of running the default', async () => {
   const f = fixture({ catalog: false, agentModel: false, selectModel: false })
   await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute(
+    () => f.tools.get('guild_publish_commission').execute(
       { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
       f.clientExec(),
     ),
@@ -330,18 +330,18 @@ test('without a catalog the llm registry validates the route', async () => {
       return config
     } },
   })
-  const published = await f.tools.get('guild_publish_quest').execute(
+  const published = await f.tools.get('guild_publish_commission').execute(
     { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
     f.clientExec(),
   )
-  assert.equal(published.selection.model, 'deepseek-v4.1-flash')
+  assert.equal(published.extra.selection.model, 'deepseek-v4.1-flash')
 
   const rejected = fixture({
     catalog: false,
     llm: { resolveCallConfig: async () => { throw new Error('unknown route') } },
   })
   await assert.rejects(
-    () => rejected.tools.get('guild_publish_quest').execute(
+    () => rejected.tools.get('guild_publish_commission').execute(
       { ...base, provider: 'opencode-go', model: 'gpt-9' },
       rejected.clientExec(),
     ),
@@ -352,7 +352,7 @@ test('without a catalog the llm registry validates the route', async () => {
 
 test('without any directory the publish proceeds but records that availability was unverified', async () => {
   const f = fixture({ catalog: false })
-  const published = await f.tools.get('guild_publish_quest').execute(
+  const published = await f.tools.get('guild_publish_commission').execute(
     { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
     f.clientExec(),
   )
@@ -362,16 +362,16 @@ test('without any directory the publish proceeds but records that availability w
 
 test('omitting the model keeps the previous behaviour exactly', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute(base, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(base, f.clientExec())
 
   assert.equal('selection' in published, false)
-  assert.equal(f.contractorAgent.model.selected, undefined)
+  assert.equal(f.agentAgent.model.selected, undefined)
   assert.equal(f.selectModelCalls.length, 0)
   assert.equal(f.prompts.length, 1)
-  const block = recordsOf(f.prompts[0]).find(record => record.kind === 'guild.quest')
-  assert.equal('selection' in block, false, 'an unselected quest never gains a selection field')
+  const block = recordsOf(f.prompts[0]).find(record => record.kind === 'guild.commission')
+  assert.equal('selection' in block, false, 'an unselected commission never gains a selection field')
   assert.equal(block.round, 1)
   assert.equal(published.notes.some(note => note.includes('模型')), false)
-  const listed = await f.tools.get('guild_list_quests').execute({}, f.clientExec())
-  assert.equal('model' in listed.quests[0], false)
+  const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
+  assert.equal('model' in listed.commissions[0], false)
 })

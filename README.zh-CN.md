@@ -13,27 +13,34 @@
 > 可以把委托发布到另一台机器上的 DSH，远端仍是普通会话、可从侧栏打开，报告与产物路径
 > 通过常驻事件流收回。详见 [docs/remote.md](docs/remote.md)。
 
+## 术语
+
+- **commission（委托）**：一次委托任务，`commissionId` 是它的唯一标识。
+- **questClient（简称 client）**：发起委托的会话（即你正在对话的这个会话）。
+- **questAgent（简称 agent）**：处理委托的那个 agent；它工作在 commissionSession 里。
+- **commissionSession**：由 `guild_publish_commission` 新建的、承接 commission 的普通会话。
+
 ## 与标准 subagent 的对比
 
 标准 subagent 模式要求主会话先完成设计和计划；subagent 通常只负责执行，人很少
 介入，主会话必须一直维持这些上下文。公会把分工反过来：
 
-| | 标准 subagent | 受托子会话 |
+| | 标准 subagent | questAgent 子会话 |
 |---|---|---|
 | 主会话 | 完成设计与计划 | 只定目标和需求 |
-| 设计在哪里完善 | 主会话 | 受托会话 |
-| 人的介入 | 委派后较少介入 | 可以直接在受托会话里介入 |
+| 设计在哪里完善 | 主会话 | commissionSession |
+| 人的介入 | 委派后较少介入 | 可以直接在 commissionSession 里介入 |
 | 主会话上下文 | 很大 | 相对较小 |
 
-像冒险者公会一样：你贴出委托，插件新开一个普通会话；执行计划由受托会话自己决定，
+像冒险者公会一样：你贴出委托，插件新开一个普通会话；执行计划由 commissionSession 自己决定，
 需要写权限时你放权；完成后按委托正文里的回报要求把摘要回报给发起委托的会话（正文要求
 先确认时，它会先把结果给你看）。
 
-回报纪律属于委托正文：需要「先给用户确认再回报」这类要求时，直接写进 `quest`。
+回报纪律属于委托正文：需要「先给用户确认再回报」这类要求时，直接写进 `commission`。
 插件不再追加或解析回报模式，投递的需求就是调用方写下的原文。
 
 这三者不互斥：**workflow 编排的是步骤**，每一步的执行者可以是一次工具调用、一个 subagent，
-或者一封委托。一封委托的受托方内部也可以跑自己的 workflow。唯一的组合约束是异步——
+或者一封委托。一封委托的 questAgent 内部也可以跑自己的 workflow。唯一的组合约束是异步——
 委托的结果稍后回来（`guild_collect` 刻意不阻塞），所以 workflow 可以发起一步委托，
 但不要在同一次编排里死等，结果留到后续轮次回收。
 
@@ -49,31 +56,31 @@
 任务就在当前工作区，但会话已经很长，或者你不想在这里跟进方案和执行细节。委托会在同一个
 工作区里并列开一个子会话：方案、读过的文件、改动都留在那边，这边只留目标和摘要。
 
-## 目标扩展（0.0.3）
+## 契约实现（0.0.3）
 
-委托工具通过目标注册表分派。`local`、`remote`、`server` 是随插件发布的内置扩展；其他插件可以注入 `sessionGuild` 服务并调用 `registerTarget()` 注册自己的目标。目标用稳定的 `kind` 和模型可见的 `label` 标识，目标实现拿到的是一套受限的上下文 API，而不是插件的内部 runtime。详见 [docs/targets.md](docs/targets.md)。
+委托工具通过实现注册表分派。`local`、`remote`、`server` 是随插件发布的内置实现；其他插件可以注入 `sessionGuild` 服务并调用 `registerImplementation()` 注册自己的实现。实现用稳定的 `kind` 和模型可见的 `label` 标识，每个实现拿到的是一套受限的上下文 API，而不是插件的内部 runtime。详见 [docs/contracts.md](docs/contracts.md)。
 
 ## 跨机委托（0.0.3）
 
 目标机器和当前机器都装本插件后，两台 DSH 可以**相互**发布委托。远端新建的仍是普通会话：
 它出现在那台机器的侧栏里，人可以打开、插话、改权限；插件只负责把需求送过去、把报告收回来。
 
-配置分四节：顶层 `auth`（本节点签名算法）、`remote[]`（直连插件↔插件目标与入站信任）、
-`guildServer[]`（guild server 目标）与 `receiver`（接收端入站路由）。发起端填 `remote[]`，
+配置分四节：顶层 `auth`（本节点签名算法）、`remote[]`（直连插件↔插件实现与入站信任）、
+`guildServer[]`（Guild Server 实现）与 `receiver`（接收端入站路由）。questClient 填 `remote[]`，
 接收端开 `receiver`（只配一边也能单向发布）：
 
 ```yaml
-# 发起端（Hub）
+# questClient（Guild Server）
 - id: session-guild
   config:
     auth: ed25519                                  # 本节点签名算法：ed25519（默认）或 rsa
     receiver:
       enabled: true
-      nodeId: hub
+      nodeId: guild-server
       nodeName: 开发机
       privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
-      listen: true                                 # Hub 也接收桌面端的第一封委托
-    remote:                                        # 直连目标：url 出站调用，publicKey 作为入站信任
+      listen: true                                 # Guild Server 也接收桌面端的第一封委托
+    remote:                                        # 直连实现：url 出站调用，publicKey 作为入站信任
       - id: winbox
         name: 渲染机
         url: http://<桌面IP>:3080                  # 回程委托需要桌面端地址
@@ -89,13 +96,13 @@
       nodeName: 渲染机
       privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
       listen: true                                  # 桌面版自开 LAN 端口
-    remote:                                         # 同一张表：出站目标 + 信任对端
-      - id: hub
+    remote:                                         # 同一张表：出站实现 + 信任对端
+      - id: guild-server
         name: 开发机
         url: http://deepseek-harness.hanbernate.internal
-        publicKey: <hub 的 node-key.pub>
+        publicKey: <Guild Server 的 node-key.pub>
 
-# guild server 目标（可选）：写在 guildServer[]，url 必填、不接受公钥
+# Guild Server 实现（可选）：写在 guildServer[]，url 必填、不接受公钥
 - id: session-guild
   config:
     guildServer:
@@ -116,33 +123,33 @@
 策略：发送端用本机配置预检，接收端按本机配置再校验，不做能力交换。详见
 [docs/remote.md](docs/remote.md) §2。
 直连插件↔插件保持对称：两边都配置对方公钥，插件自己的 `/identity` 保留，双向验签。
-guild server 目标写在 `guildServer[]`：`url` 必填、不接受公钥（原 `server: true` 或
+Guild Server 实现写在 `guildServer[]`：`url` 必填、不接受公钥（原 `server: true` 或
 “缺公钥”的推断已改为由所在表决定，写进 `remote[]` 的 `server` 标记会报错并丢弃该条目），
 插件主动连 server 的 HTTP/SSE，server 不反向调用插件。wire 上的节点信息（`/identity`、
 SSE `ready`、publish 的 `client` 块）带
 自由文本 `description`（`receiver.description`，省略时等于 `nodeName`），没有
-`capabilities` 对象。插件不发 `guild`：直连目标回退到认证的 `X-Guild-Node` 作为
-报告/blob 命名空间；经 guild server 时由 server 转发时自己补 `guild`。
+`capabilities` 对象。插件不发 `guild`：直连实现回退到认证的 `X-Guild-Node` 作为
+报告/blob 命名空间；经 Guild Server 时由 server 转发时自己补 `guild`。
 `lib/shared/compat.js` 里的宿主契约辅助函数只服务于本机宿主探测，与远端协议无关。
-直连目标用 `GET /workspaces`、`POST /quests`、`GET /quests/{id}`、`POST /quests/status`；
-guild server 目标用 server 契约的 10 个端点：`POST /availableNodes`、`POST /workspaces`、
-`POST /quests/publish`、jsonbom `POST /quests` 查询、append/resume、接收方上行
-`POST /quests/{questId}/report`、`GET /events`、`POST /blobs` 与
-`GET /quests/{questId}/blobs/{digest}`；插件不会向它请求 `/quests/status`、`/health`
+直连实现用 `GET /workspaces`、`POST /commissions`、`GET /commissions/{id}`、`POST /commissions/status`；
+Guild Server 实现用 server 契约的 10 个端点：`POST /availableNodes`、`POST /workspaces`、
+`POST /commissions/publish`、jsonbom `POST /commissions` 查询、append/resume、接收方上行
+`POST /commissions/{commissionId}/report`、`GET /events`、`POST /blobs` 与
+`GET /commissions/{commissionId}/blobs/{digest}`；插件不会向它请求 `/commissions/status`、`/health`
 或 cancel。链路每次 `ready` 都先 `POST /workspaces` 全量上报本机可接单工作区，再做一次
-`POST /quests` 对账。
+`POST /commissions` 对账。
 guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（成功时
-`code: ""`），请求不带 `protocol` 字段，`questId` 由 Hub 生成；幂等键是
+`code: ""`），请求不带 `protocol` 字段，`commissionId` 由 Guild Server 生成；幂等键是
 `origin + 请求内容哈希`（重放时 `data.duplicate: true`）。`availableNodes` 支持可选的
 `group` 过滤并返回节点的 `groups`；workspace 只有 `{id, title}`，`id` 是
 `nodeId/remoteId` 路由键。
-实现按目标类型拆开：`lib/local/tools/`（本机）、`lib/remote/tools/`（直连四路由 +
+按实现拆成三套工具：`lib/local/tools/`（本机）、`lib/remote/tools/`（直连四路由 +
 append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`lib/tools/*`
-是公开入口工具，按目标类型分派；共享依赖在 `lib/shared/`。guild-server 的接收方用同一条
-`/events` 处理 `quest.assigned`、`quest.appended`、`quest.resumed`、`blob.uploaded`，
-并只通过 `POST /quests/{questId}/report` 回报。
-`guild_publish_quest` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
-解析为发布者主 group，有效值从 `POST /quests` 的 `Quest.group` / `Quest.access` 读取，
+是公开入口工具，按实现分派；共享依赖在 `lib/shared/`。Guild Server 的接收方用同一条
+`/events` 处理 `commission.assigned`、`commission.appended`、`commission.resumed`、`blob.uploaded`，
+并只通过 `POST /commissions/{commissionId}/report` 回报。
+`guild_publish_commission` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
+解析为发布者主 group，有效值从 `POST /commissions` 的 `Commission.group` / `Commission.access` 读取，
 不再从 publish 响应回显；`access` 默认 750（owner `rwx` / 有效 group `r-x` / other
 `---`）。这套 ACL 与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire
 出口，插件只保留请求提示并明确标注。
@@ -151,23 +158,23 @@ append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`
 `receiver.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。
 `listen` 的 `host` 可省略：插件自动选第一个非 loopback IPv4（优先 192.168/10/172.16-31），
 写了就必须是具体单播地址，`0.0.0.0` / `::` 这类通配地址会报配置错误；`port` 省略时用
-DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好对方公钥后，桌面端先发一条委托到 Hub
-验证联通，Hub 再发一条回程委托，配对完成。
+DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好对方公钥后，桌面端先发一条委托到 Guild Server
+验证联通，Guild Server 再发一条回程委托，配对完成。
 
 之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`，
 且只有名称——对端看不到本机路径，也只能看到本机暴露的工作区），
-`guild_publish_quest` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承发起端
-权限：受托会话一律用**远端**默认权限启动，显式 `sandboxPermission` 只是需求声明，真正需要更高
+`guild_publish_commission` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承 questClient
+权限：commissionSession 一律用**远端**默认权限启动，显式 `sandboxPermission` 只是需求声明，真正需要更高
 权限时由那个会话里的人放行。`receiver.allowedWorkspaces` 只是**暴露**范围；“哪个信任节点
 能往哪个工作区发委托”写在那台机器的 `guild-receive` skill 里（在
 `<项目>/.dsh/skills/` 或 `~/.dsh/skills/` 覆盖它），由接收侧判断，传输层不据此拒绝。
 报告通过
-发起端主动打开的 SSE 长连接推回；断线时任务保持 `in_progress`，恢复后自动对账，**不自动
+questClient 主动打开的 SSE 长连接推回；断线时任务保持 `in_progress`，恢复后自动对账，**不自动
 判失败**。`guild_report` 新增 `outcome`（`completed`/`declined`）与 `artifacts`：接收方
 用同一个工具拒收，产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
 的 `files` 时，文件会跨机传输（发送端按本机 `receiver.maxFileBytes` 等限额预检，
 接收端再按本机配置校验）。guild-server 也是同一条规则：附件字节先
-`POST /blobs` 上传，发起方按描述符从 `GET /quests/{questId}/blobs/{digest}` 拉取；
+`POST /blobs` 上传，发起方按描述符从 `GET /commissions/{commissionId}/blobs/{digest}` 拉取；
 **文本/摘要/产物位置走 SSE，附件字节走拉取**。
 
 接收规则以 `guild-receive` skill 表达，它**随插件安装**：插件加载时向宿主的 skill 注册表注册
@@ -191,21 +198,21 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 - 不需要学习新命令或新界面，助手会在你需要时使用插件
 - 默认情况下，所有已注册工作区都可以作为委托目标
 
-关系双方：**委托人**（client）在自己的会话里发起委托；**被委托人**（contractor）
-在自己的子会话里执行——可以是人、agent，或两者协作；委托人只关心目标、验收与回报。
+关系双方：**questClient**（client）在自己的会话里发起委托；**questAgent**（agent）
+在自己的子会话里执行——可以是人、agent，或两者协作；questClient 只关心目标、验收与回报。
 
 ## 安装后的工作方式
 
 ```
-你的会话（委托人）                        受托工作区（被委托人）
+你的会话（questClient）                        questAgent 工作区（questAgent）
 ─────────────────                        ─────────────────────
 你描述任务
   │
   ├─ 在那里打开一个普通会话 ─────────────▶ 出现在该工作区侧栏
   │  （默认只读）                          自己决定方案
   │
-  │                                       你在受托会话里放权
-  │                                       受托会话开始执行
+  │                                       你在 commissionSession 里放权
+  │                                       commissionSession 开始执行
   │
   │                                       完成后先把结果给你看
   ◀──────── 摘要结算一个后台任务 ───────── 你确认后才回报
@@ -216,32 +223,32 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 
 1. 让助手把任务委托出去。说清仓库、插件、服务或路径；目标不明确时，它会先列出
    已注册的工作区。
-2. 受托工作区里会出现一个**普通会话**，标题形如
+2. questAgent 工作区里会出现一个**普通会话**，标题形如
    `📜 <标题> (from <来源工作区>)`；标题由发起委托的模型在 `title` 参数里给出。
    它不是隐藏的子 agent：你可以打开它、和它对话、随时改它的权限。
-3. 受托会话默认以**只读**权限启动；怎么计划和执行是它的事，需要写权限时它会提出，
+3. commissionSession 默认以**只读**权限启动；怎么计划和执行是它的事，需要写权限时它会提出，
    你在那个会话里放权即可。
-4. 受托会话完成后先把结果发在它自己的会话里，等你确认（或让它直接报）才回报。回报结算
+4. commissionSession 完成后先把结果发在它自己的会话里，等你确认（或让它直接报）才回报。回报结算
    你会话上的一个后台任务：`job_output` 拿到摘要，或稍后用 `guild_collect` 补读；不会插入
    一条用户消息，你继续在原会话里工作。确认前委托保持 `in_progress`，这是正常状态。
 
-可以同时有多个委托在跑。工作区之间文件与状态互相独立，受托会话也彼此独立。
+可以同时有多个委托在跑。工作区之间文件与状态互相独立，commissionSession 也彼此独立。
 
 ## 委托状态不等于会话状态
 
-只要受托会话没有回报，委托就一直是 **in_progress**。受托会话空闲、等用户确认、等权限、
-被中断或被归档，都不会让委托完成；只有受托会话的回报会。
+只要 commissionSession 没有回报，委托就一直是 **in_progress**。commissionSession 空闲、等用户确认、等权限、
+被中断或被归档，都不会让委托完成；只有 commissionSession 的回报会。
 
-DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的委托；归档的受托会话会从
-归档里找回，而不是新建一个。已 `completed` 委托的受托会话被归档时同样找得回来
+DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的委托；归档的 commissionSession 会从
+归档里找回，而不是新建一个。已 `completed` 委托的 commissionSession 被归档时同样找得回来
 （恢复只是为 `guild_append` 追加下一轮做准备，不会改掉已完成状态）。
 
 ## 指定模型与追加轮次
 
 0.0.2 起，委托可以只在**这一条委托**上指定模型：
 
-- `guild_publish_quest` 接受可选的 `provider` / `model` / `reasoningEffort`。
-  受托会话的第一个模型步就用该模型，**部署默认模型不变**（插件用 Agent 级选择，
+- `guild_publish_commission` 接受可选的 `provider` / `model` / `reasoningEffort`。
+  commissionSession 的第一个模型步就用该模型，**部署默认模型不变**（插件用 Agent 级选择，
   不调用会改写默认模型的接口）。
 - 模型不可用时，发布在投递前失败，错误里带 session id：不会出现"跑错模型"的委托。
 - 宿主没有 Agent 级选择时才会退回 `sessionController.selectModel`，此时结果里的
@@ -253,10 +260,10 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 
 - 委托还在 `in_progress`：追加消息只投递（steering），不新开任务、轮次不变。
 - 委托已 `completed`：追加会开第 N+1 轮——先登记一个新的回报后台任务，再把委托改回
-  `in_progress`，最后投递消息。受托会话再次 `guild_report` 时，你的 `job_output`
+  `in_progress`，最后投递消息。commissionSession 再次 `guild_report` 时，你的 `job_output`
   拿到的是新一轮摘要。
-- 受托会话已归档时追加会被拒绝，错误信息给出路径：先 `guild_resume`（带上该委托的
-  `questIds`，`completed` 的委托也能恢复）再追加。
+- commissionSession 已归档时追加会被拒绝，错误信息给出路径：先 `guild_resume`（带上该委托的
+  `commissionIds`，`completed` 的委托也能恢复）再追加。
 - 同一轮只能回报一次；`cancelled` / `failed` 的委托不能再追加。
 
 典型用法：主线会话把 CR 评审委托给只读子会话，并用主会话当前模型；CR 报告后对同一
@@ -270,20 +277,20 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - id: session-guild
   config:
     defaultPermissionPreset: read-only   # 默认；null 表示继承调用方权限
-    titleMaxBytes: 80                    # 受托会话标题的字节预算
+    titleMaxBytes: 80                    # commissionSession 标题的字节预算
     requireApproval: false               # true 才弹确认卡
     approveAppend: false                   # true 时每条追加指令都确认
 ```
 
 | 键 | 默认 | 作用 |
 |---|---|---|
-| `defaultPermissionPreset` | `read-only` | 受托会话初始权限；`null` 表示继承调用方当前权限 |
-| `titleMaxBytes` | `80` | 受托会话标题的 UTF-8 字节预算；放不下时先截 `(from 工作区)`，标题本身最后才截。应与部署里 `session-title` 的 `maxTitleBytes` 保持一致或更小 |
-| `requireApproval` | `false` | 新建受托会话前是否弹确认卡 |
+| `defaultPermissionPreset` | `read-only` | commissionSession 初始权限；`null` 表示继承调用方当前权限 |
+| `titleMaxBytes` | `80` | commissionSession 标题的 UTF-8 字节预算；放不下时先截 `(from 工作区)`，标题本身最后才截。应与部署里 `session-title` 的 `maxTitleBytes` 保持一致或更小 |
+| `requireApproval` | `false` | 新建 commissionSession 前是否弹确认卡 |
 | `approveAppend` | `false` | 每条追加指令是否也要确认 |
 | `auth` | `ed25519` | 本节点签名算法，只接受 `ed25519` 与 `rsa`（RSA-PSS/SHA-256、2048 位）；写别的值会得到配置错误并整体禁用远端功能，不静默降级 |
-| `remote` | `[]` | 直连插件↔插件目标与入站信任；条目字段 `id`（必填，字母数字 `.` `_` `-`）、`name`、`url`（可省略，省略时只能入站）、`publicKey` / `publicKeyFile`（可省略，省略时只能出站）、`path`、`timeoutMs`、`connectTimeoutMs`、`idleTimeoutMs`、`reconnectMinMs`、`reconnectMaxMs`、`autoConnect`、`insecure`、`caFile`；`url` 与 `publicKey` 至少有一个。`workspace` 用 `peerId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
-| `guildServer` | `[]` | guild server 目标；网络字段同 `remote`，但 `url` 必填、不允许 `publicKey` / `publicKeyFile`（server 不反向调用本节点）。原 `server: true` 标记已改为由所在表决定。详见 [docs/remote.md](docs/remote.md) |
+| `remote` | `[]` | 直连插件↔插件实现与入站信任；条目字段 `id`（必填，字母数字 `.` `_` `-`）、`name`、`url`（可省略，省略时只能入站）、`publicKey` / `publicKeyFile`（可省略，省略时只能出站）、`path`、`timeoutMs`、`connectTimeoutMs`、`idleTimeoutMs`、`reconnectMinMs`、`reconnectMaxMs`、`autoConnect`、`insecure`、`caFile`；`url` 与 `publicKey` 至少有一个。`workspace` 用 `peerId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
+| `guildServer` | `[]` | Guild Server 实现；网络字段同 `remote`，但 `url` 必填、不允许 `publicKey` / `publicKeyFile`（server 不反向调用本节点）。原 `server: true` 标记已改为由所在表决定。详见 [docs/remote.md](docs/remote.md) |
 | `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`blobTtlMs`、`maxBlobBytesPerPeer`、`blobDir`、`ledgerTtlMs`、`ledgerFile`、`maxConcurrent`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
 
 配置错误分四类逐条打印：`configErrors`（顶层，含跨表重复 id）、`remoteErrors`、
@@ -297,21 +304,21 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 委托文本和回报摘要没有插件层的长度上限，需要多长由模型自行决定；宿主自身的
 工具输出策略仍会限制单次工具结果展示给模型的大小。
 
-权限只在创建受托会话时写入一次；之后受托会话的权限由你决定。
+权限只在创建 commissionSession 时写入一次；之后 commissionSession 的权限由你决定。
 
 ## 限制
 
 在生产环境依赖它之前，请先读这些限制。
 
 - **回报是后台任务的结果，不是消息。** 发起委托时会以你的会话为 owner 登记一个
-  `guild-quest` 后台任务并立即返回，所以受托会话干活期间你的会话保持空闲。
-  受托会话回报后任务结算：`job_output` 拿到摘要，`guild_collect` 可事后补读，
+  `guild-commission` 后台任务并立即返回，所以 commissionSession 干活期间你的会话保持空闲。
+  commissionSession 回报后任务结算：`job_output` 拿到摘要，`guild_collect` 可事后补读，
   不会产生用户消息。这个任务需要会话存活、占用该会话的后台任务名额（默认 10 个），
   结算前该会话不可归档。宿主没有 `jobs` 服务时退回旧的消息投递（可配
   `reportDelivery`）。插件代码热重载（HMR）不影响结算：结算句柄跨插件实例存活；
   若遇到「委托已 completed、任务却仍 running」的僵尸任务，`guild_collect` 的
   `note` 会点名它，用 `job_kill` 释放名额即可（不会改动已完成的委托记录）。
-- **只有受托会话回报，委托才会完成。** 受托会话做完但没回报，委托仍是
+- **只有 commissionSession 回报，委托才会完成。** commissionSession 做完但没回报，委托仍是
   in_progress；空闲或归档都不会改变它。
 - **不会自动续跑。** 重启后不会扫描、唤醒或重放；需要你明确要求继续。
 - **一轮只能回报一次；追加可以开下一轮。** `guild_append` 在 in_progress 时只
@@ -319,11 +326,11 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   重复回报会被拒绝。cancelled/failed 的委托不能追加，需要新开一条委托。
 - **跨机文件默认只回路径，显式 `files` 才传输。** 报告默认只带远端路径与 `exists/bytes`；
   把路径也写进 `guild_report` 的 `files` 时，文件经 blob 路由跨机传输（受两端限额与
-  `blobTtlMs` 约束）。跨机报告回收依赖发起端的常驻事件流/对账；远端离线时委托保持
+  `blobTtlMs` 约束）。跨机报告回收依赖 questClient 的常驻事件流/对账；远端离线时委托保持
   `in_progress`，不会自动判失败。
-- **对等直连需要网络可达。** 发起端只做出站连接，因此发起端在 NAT 后没问题；远端在 NAT
+- **对等直连需要网络可达。** questClient 只做出站连接，因此 questClient 在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
-  `ctx.webServer` 或 `receiver.listen`；发起端需要 `sessionController`。
+  `ctx.webServer` 或 `receiver.listen`；questClient 需要 `sessionController`。
 - **官方远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
   签名请求，私钥不出本机、对端只存公钥）；鉴权/权限契约已独立在
   `lib/shared/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
@@ -331,7 +338,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   `remote[]` / `guildServer[]` 合并列表里的 id 或显示名（省略时取第一个），按
   config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见
   [docs/remote.md](docs/remote.md) §14。
-- **受托会话默认只读。** 你要在受托会话里放权，或把 `defaultPermissionPreset`
+- **commissionSession 默认只读。** 你要在 commissionSession 里放权，或把 `defaultPermissionPreset`
   设成可写预设。插件不会绕过沙箱或审批策略。
 - **默认不弹确认卡。** 任何已注册工作区都可以接收委托；如果这对你的部署太宽松，
   设置 `requireApproval: true`。
@@ -355,7 +362,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 
 | DSH 范围 | 可用能力 |
 |---|---|
-| 0.3.0-rc.1+ | 完整：工具常驻 + 归属检查、受托会话实时状态、归档恢复、归档级联 |
+| 0.3.0-rc.1+ | 完整：工具常驻 + 归属检查、commissionSession 实时状态、归档恢复、归档级联 |
 
 插件按运行时能力探测使用宿主契约，不读版本号。详见
 [docs/compatibility.md](docs/compatibility.md) 和实测矩阵
@@ -412,7 +419,8 @@ provenance，发布版本会链接回本仓库和提交。
 
 ## 文档
 
-- [docs/targets.md](docs/targets.md) — 目标扩展点：注册第三方目标，以及插件自带的 local / remote / server 扩展
+- [docs/conventions.md](docs/conventions.md) — 0.0.x 项目的术语、模块、工具契约与验证规范
+- [docs/contracts.md](docs/contracts.md) — 契约实现点：注册第三方实现，以及插件自带的 local / remote / server 实现
 - [docs/modules/tools.md](docs/modules/tools.md) — 工具参考、可见性、注册与随包技能
 - [docs/lifecycle.md](docs/lifecycle.md) — 委托/会话生命周期、归档、恢复
 - [docs/architecture.md](docs/architecture.md) — 模块总览、调用关系与状态模型

@@ -1,5 +1,5 @@
 /**
- * Quest ACL normalization: default 750, symbolic/octal forms, group rule.
+ * Commission ACL normalization: default 750, symbolic/octal forms, group rule.
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -30,7 +30,7 @@ test('access rejects malformed subjects and bits', () => {
   assert.throws(() => normalizeAccess('rwxr-x'), /access/)
 })
 
-test('a quest without a group has empty group bits', () => {
+test('a commission without a group has empty group bits', () => {
   assert.deepEqual(accessWithoutGroup(ACCESS_DEFAULT), { owner: 'rwx', group: '---', other: '---' })
   assert.equal(normalizeGroup(undefined), undefined)
   assert.equal(normalizeGroup('  '), undefined)

@@ -1,12 +1,12 @@
 /**
  * Job-carried report delivery.
  *
- * A quest's report is a background job owned by the client session: publishing
+ * A commission's report is a background job owned by the client session: publishing
  * registers it and returns immediately, `guild_report` settles it with the
  * summary as `JobOutcome.result`, and the client reads that result with
  * `job_output`. Nothing is admitted as a `user/message` through
  * `sessionController.prompt` — the client must not open a turn just because it
- * waits for a contractor.
+ * waits for a agent.
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -38,7 +38,7 @@ function makeJobs() {
   let seq = 0
   return {
     start(spec) {
-      const id = `guild-quest-${++seq}`
+      const id = `guild-commission-${++seq}`
       const hooks = spec.run({ id, append() {}, updateProgress() {} })
       const record = { id, spec, hooks, status: 'running' }
       // Mirror the registry's terminal projection: the view's status flips
@@ -92,8 +92,8 @@ function makeCtx(services, root) {
 
 function fixture({ jobs = true, cold = false, config = {} } = {}) {
   const client = makeSession('S1', '/ws/a')
-  const contractor = makeSession('S2', '/ws/b')
-  const sessions = new Map([['S1', client], ['S2', contractor]])
+  const agent = makeSession('S2', '/ws/b')
+  const sessions = new Map([['S1', client], ['S2', agent]])
   const prompts = []
   const cancels = []
   const cleanups = []
@@ -156,17 +156,17 @@ function fixture({ jobs = true, cold = false, config = {} } = {}) {
   apply(built.ctx, config)
 
   const clientExec = () => ({ agent: { id: 'S1', session: client }, signal: new AbortController().signal, callId: 'call-1', rootCallId: 'call-1' })
-  const contractorExec = () => ({ agent: { id: 'S2', session: contractor }, signal: new AbortController().signal, callId: 'call-2' })
+  const agentExec = () => ({ agent: { id: 'S2', session: agent }, signal: new AbortController().signal, callId: 'call-2' })
 
   return {
     ...built,
     services,
     client,
-    contractor,
+    agent,
     prompts,
     cancels,
     clientExec,
-    contractorExec,
+    agentExec,
     setColdPage(page) { coldPage = page },
     goCold() {
       sessions.delete('S2')
@@ -174,29 +174,29 @@ function fixture({ jobs = true, cold = false, config = {} } = {}) {
   }
 }
 
-const publishArgs = { workspace: 'beta', quest: '修一下' }
+const publishArgs = { workspace: 'beta', commission: '修一下' }
 
 test('publishing registers an owner-fenced job and never waits for it', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
 
-  assert.match(published.jobId, /^guild-quest-/)
+  assert.match(published.jobId, /^guild-commission-/)
   const job = f.services.jobs.get(published.jobId)
-  assert.equal(job.spec.kind, 'guild-quest')
+  assert.equal(job.spec.kind, 'guild-commission')
   assert.equal(job.spec.owner, 'S1', 'the job belongs to the client session, so its disposal cancels it')
-  assert.equal(job.spec.label, `${published.questId} → beta`)
-  assert.equal(f.prompts.length, 1, 'only the contractor receives a prompt')
+  assert.equal(job.spec.label, `${published.commissionId} → beta`)
+  assert.equal(f.prompts.length, 1, 'only the agent receives a prompt')
   assert.equal(f.prompts[0].sessionId, 'S2')
 
   const listed = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(listed.quests[0].jobId, published.jobId)
-  assert.equal(listed.quests[0].status, 'in_progress')
+  assert.equal(listed.commissions[0].jobId, published.jobId)
+  assert.equal(listed.commissions[0].status, 'in_progress')
 })
 
 test('guild_report settles the job result instead of prompting the client', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
-  const reported = await f.tools.get('guild_report').execute({ summary: '改好了' }, f.contractorExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
+  const reported = await f.tools.get('guild_report').execute({ summary: '改好了' }, f.agentExec())
 
   assert.equal(reported.settled, true)
   assert.equal(reported.delivered, true)
@@ -208,64 +208,64 @@ test('guild_report settles the job result instead of prompting the client', asyn
     detail: 'reported by S2',
   })
 
-  const collected = await f.tools.get('guild_collect').execute({ questId: published.questId }, f.clientExec())
-  assert.equal(collected.quests.length, 1)
-  assert.equal(collected.quests[0].status, 'completed')
-  assert.equal(collected.quests[0].summary, '改好了')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.commissions.length, 1)
+  assert.equal(collected.commissions[0].status, 'completed')
+  assert.equal(collected.commissions[0].summary, '改好了')
 
   await assert.rejects(
-    () => f.tools.get('guild_report').execute({ summary: 'again' }, f.contractorExec()),
+    () => f.tools.get('guild_report').execute({ summary: 'again' }, f.agentExec()),
     /already reported/,
   )
 })
 
-test('quest and report lengths are model-decided: no plugin-side caps', async () => {
+test('commission and report lengths are model-decided: no plugin-side caps', async () => {
   // Stale config keys from older profiles must no longer bound either side.
   const f = fixture({ config: { maxQuestChars: 1, summaryChars: 1 } })
   const longQuest = `修一下${'细'.repeat(25000)}`
   const longSummary = `改好了${'报'.repeat(15000)}`
 
-  const published = await f.tools.get('guild_publish_quest').execute(
-    { ...publishArgs, quest: longQuest }, f.clientExec(),
+  const published = await f.tools.get('guild_publish_commission').execute(
+    { ...publishArgs, commission: longQuest }, f.clientExec(),
   )
   assert.ok(published.jobId)
-  // The quest text is delivered whole; the plugin appends its reporting rule
+  // The commission text is delivered whole; the plugin appends its reporting rule
   // after it, so the requirement is no longer the tail of the message.
-  assert.equal(f.prompts[0].content[0].text.includes(longQuest), true, 'the full quest is delivered')
+  assert.equal(f.prompts[0].content[0].text.includes(longQuest), true, 'the full commission is delivered')
   assert.equal(
     f.services.jobs.get(published.jobId).spec.outputLimitBytes, undefined,
     'the job keeps unbounded output; the host bounds what reaches the model',
   )
 
-  const reported = await f.tools.get('guild_report').execute({ summary: longSummary }, f.contractorExec())
+  const reported = await f.tools.get('guild_report').execute({ summary: longSummary }, f.agentExec())
   assert.equal(reported.settled, true)
   assert.deepEqual(await f.services.jobs.settled(published.jobId), {
     status: 'completed',
     result: longSummary,
     detail: 'reported by S2',
   })
-  const collected = await f.tools.get('guild_collect').execute({ questId: published.questId }, f.clientExec())
-  assert.equal(collected.quests[0].summary, longSummary, 'the whole summary survives into the quest record')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.commissions[0].summary, longSummary, 'the whole summary survives into the commission record')
 })
 
-test('a killed job stops the contractor and marks the quest cancelled', async () => {
+test('a killed job stops the agent and marks the commission cancelled', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   f.services.jobs.kill(published.jobId, 'cancelled by the user')
 
   assert.deepEqual(await f.services.jobs.settled(published.jobId), { status: 'killed', detail: 'cancelled by the user' })
   assert.deepEqual(f.cancels.at(-1), { sessionId: 'S2' })
   const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.quests[0].status, 'cancelled')
+  assert.equal(collected.commissions[0].status, 'cancelled')
 })
 
 test('a report that arrives after the job is gone is recorded, not delivered as a message', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
-  // Owner disposal (or a restart) settles the job before the contractor reports.
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
+  // Owner disposal (or a restart) settles the job before the agent reports.
   f.services.jobs.kill(published.jobId, 'owner disposed')
 
-  const reported = await f.tools.get('guild_report').execute({ summary: '晚到的结果' }, f.contractorExec())
+  const reported = await f.tools.get('guild_report').execute({ summary: '晚到的结果' }, f.agentExec())
   assert.equal(reported.delivery, 'job')
   assert.equal(reported.settled, false)
   assert.equal(reported.delivered, false)
@@ -273,13 +273,13 @@ test('a report that arrives after the job is gone is recorded, not delivered as 
   assert.equal(f.prompts.length, 1, 'a late report never falls back to a client prompt')
 
   const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.quests[0].status, 'completed')
-  assert.equal(collected.quests[0].summary, '晚到的结果')
+  assert.equal(collected.commissions[0].status, 'completed')
+  assert.equal(collected.commissions[0].summary, '晚到的结果')
 })
 
-test('a cold contractor report is recovered from its message-aligned history', async () => {
+test('a cold agent report is recovered from its message-aligned history', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   f.goCold()
   f.setColdPage({
     records: [{
@@ -295,7 +295,7 @@ test('a cold contractor report is recovered from its message-aligned history', a
             role: 'tool',
             content: [{
               type: 'text',
-              text: JSON.stringify({ kind: 'guild.report', questId: published.questId, summary: '冷读到的结果' }),
+              text: JSON.stringify({ kind: 'guild.report', commissionId: published.commissionId, summary: '冷读到的结果' }),
             }],
           },
         },
@@ -304,43 +304,43 @@ test('a cold contractor report is recovered from its message-aligned history', a
     hasMore: false,
   })
 
-  const collected = await f.tools.get('guild_collect').execute({ questId: published.questId }, f.clientExec())
-  assert.equal(collected.quests[0].status, 'completed')
-  assert.equal(collected.quests[0].summary, '冷读到的结果')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.commissions[0].status, 'completed')
+  assert.equal(collected.commissions[0].summary, '冷读到的结果')
 })
 
 test('reportDelivery: prompt keeps the legacy user-message delivery', async () => {
   const f = fixture({ config: { reportDelivery: 'prompt' } })
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   assert.equal(published.jobId, undefined)
 
-  const reported = await f.tools.get('guild_report').execute({ summary: '改好了' }, f.contractorExec())
+  const reported = await f.tools.get('guild_report').execute({ summary: '改好了' }, f.agentExec())
   assert.equal(reported.delivery, 'prompt')
   assert.equal(reported.delivered, true)
   assert.equal(f.prompts.length, 2)
   assert.equal(f.prompts[1].sessionId, 'S1')
-  assert.equal(f.prompts[1].requestId, `report:${published.questId}`)
+  assert.equal(f.prompts[1].requestId, `report:${published.commissionId}`)
 })
 
 test('prompt delivery also carries the full, untruncated summary', async () => {
   const f = fixture({ config: { reportDelivery: 'prompt' } })
-  await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
+  await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   const longSummary = `改好了${'报'.repeat(15000)}`
-  const reported = await f.tools.get('guild_report').execute({ summary: longSummary }, f.contractorExec())
+  const reported = await f.tools.get('guild_report').execute({ summary: longSummary }, f.agentExec())
 
   assert.equal(reported.delivery, 'prompt')
   assert.equal(f.prompts[1].content[0].text.endsWith(longSummary), true)
   const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.quests[0].summary, longSummary)
+  assert.equal(collected.commissions[0].summary, longSummary)
 })
 
 test('auto falls back to prompt delivery when the host has no jobs service', async () => {
   const f = fixture({ jobs: false })
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   assert.equal(published.jobId, undefined)
   assert.match(published.notes.join('\n'), /没有后台任务服务|后台任务不可用/)
 
-  const reported = await f.tools.get('guild_report').execute({ summary: '改好了' }, f.contractorExec())
+  const reported = await f.tools.get('guild_report').execute({ summary: '改好了' }, f.agentExec())
   assert.equal(reported.delivery, 'prompt')
   assert.equal(f.prompts.length, 2)
 })
@@ -348,7 +348,7 @@ test('auto falls back to prompt delivery when the host has no jobs service', asy
 test('reportDelivery: job refuses to publish without a jobs service', async () => {
   const f = fixture({ jobs: false, config: { reportDelivery: 'job' } })
   await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec()),
+    () => f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec()),
     /no background job could carry its report/,
   )
   assert.equal(f.prompts.length, 0)
@@ -358,12 +358,12 @@ test('reportDelivery: job refuses to publish without a jobs service', async () =
 
 test('an HMR reload keeps the settlement path: the new instance settles the job its predecessor registered', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   const delivered = f.prompts.at(-1)
 
   // Both sides of the conversation are durable Session messages; a fresh
   // instance rebuilds its cache from exactly these, as after a real reload.
-  f.contractor.deriveMessages = () => [{ role: 'user', content: delivered.content }]
+  f.agent.deriveMessages = () => [{ role: 'user', content: delivered.content }]
   f.client.deriveMessages = () => [{ role: 'tool', toolCallId: 'call-1', content: delivered.content }]
 
   // The reload: the Loader re-applies the entry over the same host services
@@ -372,7 +372,7 @@ test('an HMR reload keeps the settlement path: the new instance settles the job 
   const reloaded = makeCtx(f.services, f.ctx[ROOT])
   apply(reloaded.ctx, {})
 
-  const reported = await reloaded.tools.get('guild_report').execute({ summary: '热重载后的回报' }, f.contractorExec())
+  const reported = await reloaded.tools.get('guild_report').execute({ summary: '热重载后的回报' }, f.agentExec())
   assert.equal(reported.settled, true, 'the receiver registered before the reload still settles')
   assert.equal(reported.delivered, true)
   assert.equal(reported.jobId, published.jobId)
@@ -383,28 +383,28 @@ test('an HMR reload keeps the settlement path: the new instance settles the job 
     detail: 'reported by S2',
   })
 
-  const collected = await reloaded.tools.get('guild_collect').execute({ questId: published.questId }, f.clientExec())
-  assert.equal(collected.quests[0].status, 'completed')
-  assert.equal(collected.quests[0].summary, '热重载后的回报')
-  assert.equal(collected.quests[0].note, undefined, 'a settled job needs no cleanup note')
+  const collected = await reloaded.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.commissions[0].status, 'completed')
+  assert.equal(collected.commissions[0].summary, '热重载后的回报')
+  assert.equal(collected.commissions[0].note, undefined, 'a settled job needs no cleanup note')
 })
 
 test('a report whose settlement handle was lost is flagged by guild_collect with the cleanup action', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute(publishArgs, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   const delivered = f.prompts.at(-1)
 
-  // The contractor's Session log: the delivered quest block now, the
+  // The agent's Session log: the delivered commission block now, the
   // guild_report result once the report has executed (a cold rebuild reads
   // exactly these two).
   const log = [{ role: 'user', content: delivered.content }]
-  f.contractor.deriveMessages = () => [...log]
+  f.agent.deriveMessages = () => [...log]
 
   // A receiver registered on a different root models the pre-fix loss: the
   // report finds no handle, the job keeps running, and no notice ever fires.
   const stray = makeCtx(f.services, {})
   apply(stray.ctx, {})
-  const reported = await stray.tools.get('guild_report').execute({ summary: '句柄丢失的回报' }, f.contractorExec())
+  const reported = await stray.tools.get('guild_report').execute({ summary: '句柄丢失的回报' }, f.agentExec())
   assert.equal(reported.settled, false)
   assert.equal(reported.delivered, false)
   assert.match(reported.note, /仍在运行/)
@@ -414,15 +414,15 @@ test('a report whose settlement handle was lost is flagged by guild_collect with
   log.push({
     role: 'tool',
     toolCallId: 'call-2',
-    content: [{ type: 'text', text: JSON.stringify({ kind: 'guild.report', questId: published.questId, round: 1, summary: '句柄丢失的回报' }) }],
+    content: [{ type: 'text', text: JSON.stringify({ kind: 'guild.report', commissionId: published.commissionId, round: 1, summary: '句柄丢失的回报' }) }],
   })
 
   // The client's pull path carries the signal the notice never delivered:
   // completed record + still-running job + the action that frees the slot
   // without touching the completed record.
   const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.quests[0].status, 'completed')
-  assert.equal(collected.quests[0].summary, '句柄丢失的回报')
-  assert.match(collected.quests[0].note, new RegExp(published.jobId))
-  assert.match(collected.quests[0].note, /job_kill/)
+  assert.equal(collected.commissions[0].status, 'completed')
+  assert.equal(collected.commissions[0].summary, '句柄丢失的回报')
+  assert.match(collected.commissions[0].note, new RegExp(published.jobId))
+  assert.match(collected.commissions[0].note, /job_kill/)
 })

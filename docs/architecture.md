@@ -20,12 +20,12 @@
 
 | 模块 | 目录 | 职责 | 模块文档 |
 |---|---|---|---|
-| `shared` | `lib/shared/` | 跨目标复用的基础能力：宿主契约（只由目标实现使用）、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、peer 注册表、SSE 链路与 inbox、渲染与重试 | [modules/shared.md](modules/shared.md) |
-| `targets` | `lib/targets/` | 目标注册表与 `sessionGuild` 服务、扩展执行上下文、三个内置目标的适配注册；工具入口通过它分派，不直接引用目标实现 | [targets.md](targets.md) |
-| `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_quest` 带动态生成的 `target`（默认 `local`），其余按记录的 `targetKind` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
+| `shared` | `lib/shared/` | 跨实现复用的基础能力：宿主契约（只由实现使用）、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、peer 注册表、SSE 链路与 inbox、渲染与重试 | [modules/shared.md](modules/shared.md) |
+| `contracts` | `lib/contracts/` | 实现注册表与 `sessionGuild` 服务、契约执行上下文、三个内置实现的适配注册；工具入口通过它分派，不直接引用实现 | [contracts.md](contracts.md) |
+| `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_commission` 带动态生成的 `implementation`（默认 `local`），其余按记录的 `implementation` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
 | `local` | `lib/local/` | 本机工作区委托的工具实现与生命周期（会话归档级联）：创建普通会话、权限/模型、文件、回报任务与归档恢复 | [modules/local.md](modules/local.md) |
-| `remote` | `lib/remote/` | 直连插件↔插件目标的实现与基础设施：receiver 路由、幂等账本、SSE 链路、出站传输与工具实现 | [modules/remote.md](modules/remote.md) |
-| `guild-server` | `lib/guild-server/` | guild server 目标的实现：v1 客户端、出站文件上传与工具实现；信封与 Hub 生成的 `questId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
+| `remote` | `lib/remote/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、SSE 链路、出站传输与工具实现 | [modules/remote.md](modules/remote.md) |
+| `guild-server` | `lib/guild-server/` | Guild Server 实现：v1 客户端、出站文件上传与工具实现；信封与 Guild Server 生成的 `commissionId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
 
 `index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。工具接收
 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的文件清单、职责与
@@ -55,18 +55,18 @@ apply(ctx, config)
   │    ├─ createSessions
   │    ├─ createPermissions
   │    ├─ createModels
-  │    ├─ createQuestCache
-  │    └─ observeContractor（内联）
+  │    ├─ createCommissionCache
+  │    └─ observeCommissionSession（内联）
   ├─ mountGuildSkills（随包 skill 注册到 ctx.skills）
-  ├─ createTargetRegistry，注册 local / remote / server 三个内置目标
-  ├─ ctx.provide('sessionGuild', 目标注册服务)
+  ├─ createImplementationRegistry，注册 local / remote / server 三个内置实现
+  ├─ ctx.provide('sessionGuild', 实现注册服务)
   ├─ createRegistration
   ├─ ctx.effect(() => register(guild_list_workspaces))
   ├─ ctx.inject(['sessionController'], scope =>
        mountQuestTools
          ├─ registration.register()
          ├─ on('permission-presets/catalog-changed', 重注册)
-         ├─ targets.onChange → 重注册（target 枚举随扩展变化）
+         ├─ implementations.onChange → 重注册（implementation 枚举随实现变化）
          └─ mountLocalLifecycle（local：订阅归档事件 → cascadeArchive）
   ├─ ctx.effect(() => inbox.start(); dispose => inbox.close())
   └─ receiver.enabled 时 ctx.inject(['webServer'], mountRemoteControl)
@@ -74,26 +74,26 @@ apply(ctx, config)
 
 ## 状态模型
 
-插件**不持久化委托状态**；使用 guild server 目标时，委托状态由 guild server（Hub）
+插件**不持久化委托状态**；使用 Guild Server 实现时，委托状态由 Guild Server
 持久化，插件这一侧仍然不写。委托事实全部来自 Session 派生的模型可见消息，进程内只保留
 一个可重建的 cache；磁盘上只有两个受控的本地缓存：接收端的幂等账本与文件 blob 存储
 （后者是内容寻址、按 peer 隔离、带 TTL 的缓存，不承载委托事实）：
 
 | 事实 | 来源 |
 |---|---|
-| 委托元数据 | client 会话中 `guild_publish_quest` / `guild_append` 结果的第二个文本块（`{"kind":"guild.quest",…}`）：quest id、`targetKind`、受托会话、工作区、路径、权限、ACL `group`/`access`、`round`、`jobId`/`delivery`，本地委托带模型时还有 `selection`；`quest` / `label` 来自同一消息里 assistant 的 tool-call 参数（`label` 取 `title`，旧调用取 `description`，都没有时取 `quest` 首行前 40 字符） |
-| 轮次 | `guild.quest` 块的 `round`（publish 为 1，append 重开时递增）；`guild.report` 块带同一 `round`，重建时按消息顺序折叠 |
-| 完成 | 进程内 `guild_report` 直接 patch cache；重启后由受托会话工具结果里的 `guild.report` 块（含 `summary`）重建，或由冷读历史页恢复。`prompt` 投递的旧委托仍以 client 会话中的 `report:<questId>` 用户消息为证据 |
-| 汇报载体 | 当前轮 `guild.quest` 块里的 `jobId` / `delivery`；`guild-quest` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |
-| 受托侧身份 | contractor 会话中投递消息里的 `guild.quest` 块 |
-| 跨机身份 | `guild.quest` 块的可选 `remote: { role, peer, peerName, url?, questId }`；发起端 `role: "client"`，受托端 `role: "contractor"` |
+| 委托元数据 | client 会话中 `guild_publish_commission` / `guild_append` 结果的第二个文本块（`{"kind":"guild.commission",…}`，publish 的块由 `projectContent` 追加、不在 `output.schema` 中）：commission id、`implementation`、commissionSession、工作区、路径、权限、ACL `group`/`access`、`round`、`jobId`/`delivery`，本地委托带模型时还有 `selection`；`commission` / `label` 来自同一消息里 assistant 的 tool-call 参数（`label` 取 `title`；缺 `title` 时取 `commission` 首行前 40 字符） |
+| 轮次 | `guild.commission` 块的 `round`（publish 为 1，append 重开时递增）；`guild.report` 块带同一 `round`，重建时按消息顺序折叠 |
+| 完成 | 进程内 `guild_report` 直接 patch cache；重启后由 commissionSession 工具结果里的 `guild.report` 块（含 `summary`）重建，或由冷读历史页恢复。`prompt` 投递的旧委托仍以 client 会话中的 `report:<commissionId>` 用户消息为证据 |
+| 汇报载体 | 当前轮 `guild.commission` 块里的 `jobId` / `delivery`；`guild-commission` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |
+| questAgent 侧身份 | agent 会话中投递消息里的 `guild.commission` 块 |
+| 跨机身份 | `guild.commission` 块的可选 `remote: { role, peer, peerName, url?, commissionId }`；questClient `role: "client"`，agent 端 `role: "agent"` |
 | 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
-| 文件元数据 | `guild.quest` / `guild.report` 块的可选 `files`（`name`/`bytes`/`sha256`），只含元数据不含字节；字节在传输期间落在 `$DSH_HOME/session-guild/blobs` |
-| 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-quests.json`（0600）：`questId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Hub；wire 上没有受托会话 `sessionId`，两端各自维护 `questId → 会话` |
-| guild-server 委托状态 | 由 Hub 持久化：`questId`、`Quest.group` / `Quest.access`、目标节点、轮次与状态；插件不复制，本节点只从 Session log、`POST /quests` 状态查询与 `quest.reported` 推送观察 |
+| 文件元数据 | `guild.commission` / `guild.report` 块的可选 `files`（`name`/`bytes`/`sha256`），只含元数据不含字节；字节在传输期间落在 `$DSH_HOME/session-guild/blobs` |
+| 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-commissions.json`（0600）：`commissionId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Guild Server；wire 上没有 commissionSession `sessionId`，两端各自维护 `commissionId → 会话` |
+| guild-server 委托状态 | 由 Guild Server 持久化：`commissionId`、`Commission.group` / `Commission.access`、目标节点、轮次与状态；插件不复制，本节点只从 Session log、`POST /commissions` 状态查询与 `commission.reported` 推送观察 |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
 
-`lib/shared/cache.js` 的 `ensureClient` / `ensureContractor` 负责重建；`guild_list_quests`、
+`lib/shared/cache.js` 的 `ensureClient` / `ensureCommissionSession` 负责重建；`guild_list_commissions`、
 `guild_collect`、`guild_append`、`guild_resume`、`guild_report` 都会先确保对应缓存。
 
 ### 为什么不持久化委托状态
@@ -101,22 +101,22 @@ apply(ctx, config)
 DSH 的 Session log 本身已经是可回放的持久事实。插件再维护一份
 `storageDomain` 只会带来重复状态、迁移和版本兼容问题。现在：
 
-- 委托元数据放在 `guild_publish_quest` / `guild_append` 结果的模型可见内容里（结构化 block）；
-- 完成证据是 report 用户消息的 `report:<questId>`（或 `:r<n>`）请求身份与 `guild.report` 块；
-- 受托侧只需要投递消息里的 `guild.quest` 块；
+- 委托元数据放在 `guild_publish_commission` / `guild_append` 结果的模型可见内容里（结构化 block）；
+- 完成证据是 report 用户消息的 `report:<commissionId>`（或 `:r<n>`）请求身份与 `guild.report` 块；
+- questAgent 侧只需要投递消息里的 `guild.commission` 块；
 - 重启后 cache 从 `Session.deriveMessages()`（DSH 已为下一次请求算好的 surface 投影）
   按需重建：不扫事件日志、不使用已弃用的同步历史读 API、不做文本正则。
 
-guild server 目标不改变这条规则，但持久化的位置不同：委托状态（`questId`、
-`Quest.group` / `Quest.access`、目标节点、轮次与状态）由 **Hub 持久化**，回报由它
-记录并推送 `quest.reported`，`POST /quests` 的状态查询也读这份状态。插件不复制这份状态，
-本节点仍然只有 Session log 里的结构化块与可重建的 cache。Hub 是独立服务，它的
+Guild Server 实现不改变这条规则，但持久化的位置不同：委托状态（`commissionId`、
+`Commission.group` / `Commission.access`、目标节点、轮次与状态）由 **Guild Server 持久化**，回报由它
+记录并推送 `commission.reported`，`POST /commissions` 的状态查询也读这份状态。插件不复制这份状态，
+本节点仍然只有 Session log 里的结构化块与可重建的 cache。Guild Server 是独立服务，它的
 存储不在本插件的状态模型里；直连 peer 之间没有这个中心，两端同样只靠各自的
 Session log。
 
 两个例外都是“传输事实”，不是“委托状态”：
 
-- 直连接收端的跨机幂等账本：发起端在响应丢失后可能重试同一个 `questId`，没有账本就会
+- 直连接收端的跨机幂等账本：questClient 在响应丢失后可能重试同一个 `commissionId`，没有账本就会
   在接收端创建第二个会话。它只保存 id、workspace、权限与请求哈希，不保存委托正文或
   凭据，7 天 TTL，写入失败只告警。
 - 接收端的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它按
@@ -138,8 +138,8 @@ Session log。
 
 | 写入 | 信号 | 原因 |
 |---|---|---|
-| 投递任务 | `commitSignal()`（全新、永不中止） | 委托人 turn 停止不能让已创建的会话收不到任务 |
-| 投递摘要 | `commitSignal()` | 受托会话 turn 正在被拆除时，摘要也必须送达 |
+| 投递任务 | `commitSignal()`（全新、永不中止） | questClient turn 停止不能让已创建的会话收不到任务 |
+| 投递摘要 | `commitSignal()` | commissionSession turn 正在被拆除时，摘要也必须送达 |
 | 追加指令 | `turnSignal(exec)` | 用户停止时，未投递的追加指令应被取消；abort 会回滚重开的轮次 |
 | 继续操作 | `turnSignal(exec)` | 同追加指令 |
 | 请求前上传 | `turnSignal(exec)` | 字节先于引用它的请求上传；请求尚未发出，Stop 可以直接放弃 |
@@ -152,7 +152,7 @@ Session log。
 ## 测试
 
 - `test/compat.test.mjs` 固定宿主契约辅助函数的归一化与降级返回值。
-- `test/mount.test.mjs` 验证挂载：7 个工具注册、`target` 路由与校验、发布、归档恢复、两个归档事件的级联。
+- `test/mount.test.mjs` 验证挂载：7 个工具注册、`implementation` 路由与校验、发布、归档恢复、两个归档事件的级联。
 - `test/rebuild.test.mjs` 固定 cache 从 `deriveMessages()` 的结构化重建：消息顺序、
   report 身份、fork 跳过、compaction 兜底、无派生视图的降级。
 - `test/models.test.mjs` 覆盖模型选择；`test/rounds.test.mjs` 覆盖追加轮次与冷重建折叠。

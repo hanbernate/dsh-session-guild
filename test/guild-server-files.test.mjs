@@ -4,7 +4,7 @@
  * Every test uses a local `node:http` hub: no public network, no real DSH
  * process. The plugin instances are the same `apply()` composition the tools
  * use, so the tests exercise the signed wire path, the blob store and the
- * contractor/client session staging instead of mocking them.
+ * agent/client session staging instead of mocking them.
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -43,7 +43,7 @@ function makeJobs() {
   let seq = 0
   return {
     start(spec) {
-      const id = `guild-quest-${++seq}`
+      const id = `guild-commission-${++seq}`
       const hooks = spec.run({ id, append() {}, updateProgress() {} })
       const record = { id, spec, hooks, status: 'running' }
       hooks.done.then(outcome => { record.status = outcome.status }, () => { record.status = 'failed' })
@@ -68,11 +68,11 @@ function makeCtx(services) {
     get: name => name === 'tools' ? ctx.tools : services[name],
     tools: {
       register(definition) {
-        // This suite drives the guild-server module; the tool `target` defaults
-        // to local, so every call names the module under test.
-        tools.set(definition.name, definition.name !== 'guild_publish_quest' ? definition : {
+        // This suite drives the guild-server module; the tool `implementation`
+        // defaults to local, so every call names the module under test.
+        tools.set(definition.name, definition.name !== 'guild_publish_commission' ? definition : {
           ...definition,
-          execute: (args, exec) => definition.execute({ target: 'guild-server', ...args }, exec),
+          execute: (args, exec) => definition.execute({ implementation: 'guild-server', ...args }, exec),
         })
         return () => { tools.delete(definition.name) }
       },
@@ -241,7 +241,7 @@ function createHub({ onBlob, onBlobUpload } = {}) {
   const reports = []
   const uploads = []
   const timeline = []
-  const quests = new Map()
+  const commissions = new Map()
   let stream
   let readyCount = 0
   let blobHits = 0
@@ -297,29 +297,29 @@ function createHub({ onBlob, onBlobUpload } = {}) {
       })
       return
     }
-    if (req.method === 'POST' && path === '/guild-remote/v1/quests/publish') {
+    if (req.method === 'POST' && path === '/guild-remote/v1/commissions/publish') {
       void readBody(req).then(buffer => {
         const body = JSON.parse(buffer.toString('utf8'))
-        const questId = `q-hub-${quests.size + 1}`
-        quests.set(questId, {
-          questId,
+        const commissionId = `q-hub-${commissions.size + 1}`
+        commissions.set(commissionId, {
+          commissionId,
           status: 'in_progress',
           round: 1,
           group: 'primary-group',
           access: { owner: 'rwx', group: 'r-x', other: '---' },
         })
-        ok({ questId, duplicate: false, notes: [], relay: { targetNodeId: 'winbox' } }, 201)
+        ok({ commissionId, duplicate: false, notes: [], relay: { targetNodeId: 'winbox' } }, 201)
         void body
       })
       return
     }
-    if (req.method === 'POST' && path === '/guild-remote/v1/quests') {
+    if (req.method === 'POST' && path === '/guild-remote/v1/commissions') {
       void readBody(req).then(buffer => {
         const body = JSON.parse(buffer.toString('utf8'))
-        const ids = Array.isArray(body.questIds) ? body.questIds : []
+        const ids = Array.isArray(body.commissionIds) ? body.commissionIds : []
         ok({
-          quests: ids.map(id => quests.get(id) ?? {
-            questId: id,
+          commissions: ids.map(id => commissions.get(id) ?? {
+            commissionId: id,
             status: 'in_progress',
             round: 1,
           }),
@@ -342,14 +342,14 @@ function createHub({ onBlob, onBlobUpload } = {}) {
       })
       return
     }
-    const download = /^\/guild-remote\/v1\/quests\/([^/]+)\/blobs\/(.+)$/u.exec(path)
+    const download = /^\/guild-remote\/v1\/commissions\/([^/]+)\/blobs\/(.+)$/u.exec(path)
     if (req.method === 'GET' && download !== null) {
       blobHits += 1
       timeline.push('download')
-      const questId = decodeURIComponent(download[1])
+      const commissionId = decodeURIComponent(download[1])
       const digest = download[2]
       if (onBlob !== undefined) {
-        const custom = onBlob({ questId, digest, hits: blobHits })
+        const custom = onBlob({ commissionId, digest, hits: blobHits })
         if (custom !== undefined) {
           if (custom.stream !== undefined) {
             const bytes = custom.stream
@@ -370,11 +370,11 @@ function createHub({ onBlob, onBlobUpload } = {}) {
       respond(404, failure('not-found', `no blob ${digest}`))
       return
     }
-    const report = /^\/guild-remote\/v1\/quests\/([^/]+)\/report$/u.exec(path)
+    const report = /^\/guild-remote\/v1\/commissions\/([^/]+)\/report$/u.exec(path)
     if (req.method === 'POST' && report !== null) {
       void readBody(req).then(buffer => {
         const body = JSON.parse(buffer.toString('utf8'))
-        reports.push({ questId: report[1], body, headers: req.headers })
+        reports.push({ commissionId: report[1], body, headers: req.headers })
         timeline.push('report')
         ok({})
       })
@@ -389,7 +389,7 @@ function createHub({ onBlob, onBlobUpload } = {}) {
     reports,
     uploads,
     timeline,
-    quests,
+    commissions,
     server,
     get readyCount() {
       return readyCount
@@ -574,7 +574,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   const store = createBlobStore({ root: join(tmp, 'blobs') })
 
   const stored = await guildServerTarget.downloadBlob(peer, {
-    questId: 'q-1',
+    commissionId: 'q-1',
     digest,
     expectedBytes: bytes.length,
     store,
@@ -586,7 +586,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   assert.equal(await readFile(stored.path, 'utf8'), 'attachment-bytes')
   assert.equal((await store.getPath('hub', digest)), stored.path)
   const get = hub.requests.find(request => request.method === 'GET' && request.path.includes('/blobs/'))
-  assert.equal(get.path, `/guild-remote/v1/quests/q-1/blobs/${digest}`)
+  assert.equal(get.path, `/guild-remote/v1/commissions/q-1/blobs/${digest}`)
   assert.match(get.headers['x-guild-auth'], /^v1\./u)
   assert.equal(get.headers.accept, 'application/octet-stream')
 
@@ -595,7 +595,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   const other = sha256(Buffer.from('other-attachment'))
   await assert.rejects(
     () => guildServerTarget.downloadBlob(peer, {
-      questId: 'q-2',
+      commissionId: 'q-2',
       digest: other,
       expectedBytes: bytes.length,
       store,
@@ -615,7 +615,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   const before = attempts
   await assert.rejects(
     () => guildServerTarget.downloadBlob(peer, {
-      questId: 'q-3',
+      commissionId: 'q-3',
       digest,
       expectedBytes: bytes.length,
       store,
@@ -636,7 +636,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   mode = 'flaky'
   attempts = 0
   const recovered = await guildServerTarget.downloadBlob(peer, {
-    questId: 'q-4',
+    commissionId: 'q-4',
     digest,
     expectedBytes: bytes.length,
     store,
@@ -647,7 +647,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   assert.equal(recovered.digest, digest)
 })
 
-test('quest.assigned pulls files before acceptQuest, and a failed pull reports declined', async t => {
+test('commission.assigned pulls files before acceptQuest, and a failed pull reports declined', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-assigned-'))
   const bytes = Buffer.from('inbound-spec')
   const digest = sha256(bytes)
@@ -687,11 +687,11 @@ test('quest.assigned pulls files before acceptQuest, and a failed pull reports d
   assert.equal(await waitFor(() => hub.readyCount === 1), true, 'the receiver opens the hub event stream')
 
   hub.push({
-    type: 'quest.assigned',
-    questId: 'q-with-file',
+    type: 'commission.assigned',
+    commissionId: 'q-with-file',
     workspace: 'w-video',
     title: '带附件委托',
-    quest: '按附件完成',
+    commission: '按附件完成',
     client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
     guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
     files: [{ digest, name: 'spec.bin', bytes: bytes.length }],
@@ -706,22 +706,22 @@ test('quest.assigned pulls files before acceptQuest, and a failed pull reports d
   assert.equal(hub.reports.length, 0, 'a successful accept reports nothing')
 
   // The same assigned event with an unavailable attachment must not create a
-  // session: it ends the quest with a declined report naming the digest.
+  // session: it ends the commission with a declined report naming the digest.
   blobMode = 'expired'
   const missing = sha256(Buffer.from('missing-spec'))
   hub.push({
-    type: 'quest.assigned',
-    questId: 'q-missing-file',
+    type: 'commission.assigned',
+    commissionId: 'q-missing-file',
     workspace: 'w-video',
     title: '附件不可用',
-    quest: 'x',
+    commission: 'x',
     client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
     guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
     files: [{ digest: missing, name: 'missing.bin', bytes: 12 }],
   })
   assert.equal(await waitFor(() => hub.reports.length === 1), true, 'a pull failure is reported')
-  assert.equal(fixture.created.length, 1, 'no contractor session is created on a failed pull')
-  assert.equal(hub.reports[0].questId, 'q-missing-file')
+  assert.equal(fixture.created.length, 1, 'no agent session is created on a failed pull')
+  assert.equal(hub.reports[0].commissionId, 'q-missing-file')
   assert.equal(hub.reports[0].body.status, 'declined')
   assert.match(hub.reports[0].body.summary, /附件拉取失败/u)
   assert.match(hub.reports[0].body.summary, new RegExp(missing.slice(7, 19), 'u'))
@@ -759,11 +759,11 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
   assert.equal(await waitFor(() => hub.readyCount === 1), true)
 
   hub.push({
-    type: 'quest.assigned',
-    questId: 'q-report-file',
+    type: 'commission.assigned',
+    commissionId: 'q-report-file',
     workspace: 'w-video',
     title: '回报附件',
-    quest: 'x',
+    commission: 'x',
     client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
     guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
     files: [],
@@ -792,7 +792,7 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
   assert.equal(hub.reports[0].body.status, 'completed')
   assert.equal(reported.files[0].digest, descriptor.digest)
 
-  // A failed upload throws before the report: the quest stays in_progress
+  // A failed upload throws before the report: the commission stays in_progress
   // instead of silently downgrading to artifact locations.
   const failing = createHub({
     onBlobUpload: () => ({ status: 500, payload: failure('server', 'blob store down') }),
@@ -823,11 +823,11 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
   cleanup(t, { fixtures: [other], hub: failing })
   assert.equal(await waitFor(() => failing.readyCount === 1), true)
   failing.push({
-    type: 'quest.assigned',
-    questId: 'q-report-fail',
+    type: 'commission.assigned',
+    commissionId: 'q-report-fail',
     workspace: 'w-video',
     title: '回报失败',
-    quest: 'x',
+    commission: 'x',
     client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
     guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
     files: [],
@@ -843,7 +843,7 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
   assert.equal(failing.uploadHits, 3, 'the upload is retried three times')
 })
 
-test('quest.reported files are pulled into the client session; a failed pull keeps the quest in_progress', async t => {
+test('commission.reported files are pulled into the client session; a failed pull keeps the commission in_progress', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-reported-files-'))
   const bytes = Buffer.from('report-attachment')
   const digest = sha256(bytes)
@@ -881,17 +881,17 @@ test('quest.reported files are pulled into the client session; a failed pull kee
   cleanup(t, { fixtures: [publisher], hub })
   t.after(() => rm(tmp, { recursive: true, force: true }))
 
-  const published = await publisher.tools.get('guild_publish_quest').execute({
+  const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'hub/winbox/w-video',
-    quest: 'x',
+    commission: 'x',
     title: '回传附件',
   }, publisher.exec())
   assert.equal(await waitFor(() => hub.readyCount === 1), true)
-  assert.equal(await waitFor(() => hub.quests.size === 1), true)
-  hub.quests.get(published.questId).status = 'completed'
+  assert.equal(await waitFor(() => hub.commissions.size === 1), true)
+  hub.commissions.get(published.commissionId).status = 'completed'
   hub.push({
-    type: 'quest.reported',
-    questId: published.questId,
+    type: 'commission.reported',
+    commissionId: published.commissionId,
     round: 1,
     status: 'completed',
     outcome: 'completed',
@@ -906,18 +906,18 @@ test('quest.reported files are pulled into the client session; a failed pull kee
   assert.equal(publisher.stagedFiles.some(file => file.name === 'report.bin'), true)
   assert.equal((await readFile(join(tmp, 'blobs-client', 'hub', digest.slice(7)), 'utf8')), 'report-attachment')
 
-  // A failed pull must not settle the job or mark the quest completed.
+  // A failed pull must not settle the job or mark the commission completed.
   blobMode = 'expired'
-  const second = await publisher.tools.get('guild_publish_quest').execute({
+  const second = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'hub/winbox/w-video',
-    quest: 'y',
+    commission: 'y',
     title: '附件不可用',
   }, publisher.exec())
-  assert.equal(await waitFor(() => hub.quests.size === 2), true)
-  hub.quests.get(second.questId).status = 'completed'
+  assert.equal(await waitFor(() => hub.commissions.size === 2), true)
+  hub.commissions.get(second.commissionId).status = 'completed'
   hub.push({
-    type: 'quest.reported',
-    questId: second.questId,
+    type: 'commission.reported',
+    commissionId: second.commissionId,
     round: 1,
     status: 'completed',
     outcome: 'completed',
@@ -926,27 +926,27 @@ test('quest.reported files are pulled into the client session; a failed pull kee
     files: [{ digest: missing, name: 'missing.bin', bytes: 25 }],
   })
   const listed = async () => {
-    const value = await publisher.tools.get('guild_list_quests').execute({}, publisher.exec())
-    return value.quests.find(quest => quest.questId === second.questId)
+    const value = await publisher.tools.get('guild_list_commissions').execute({}, publisher.exec())
+    return value.commissions.find(commission => commission.commissionId === second.commissionId)
   }
   assert.equal(await waitFor(async () => {
-    const quest = await listed()
-    return quest?.note !== undefined && /附件拉取失败/u.test(quest.note)
+    const commission = await listed()
+    return commission?.note !== undefined && /附件拉取失败/u.test(commission.note)
   }), true, 'the failed pull is visible as a note')
   const failed = await listed()
-  assert.equal(failed.status, 'in_progress', 'a failed attachment pull never marks the quest completed')
+  assert.equal(failed.status, 'in_progress', 'a failed attachment pull never marks the commission completed')
   assert.equal(publisher.services.jobs.get(second.jobId).status, 'running', 'the report job stays open')
 
-  const collected = await publisher.tools.get('guild_collect').execute({ questId: second.questId }, publisher.exec())
-  assert.match(collected.quests[0].note, /文件投递失败|附件/u)
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: second.commissionId }, publisher.exec())
+  assert.match(collected.commissions[0].note, /文件投递失败|附件/u)
   const afterCollect = await listed()
   assert.equal(afterCollect.status, 'in_progress')
 
   // Once the bytes are reachable again, the same reconciliation completes the
-  // quest and settles the job: the pending descriptors were remembered.
+  // commission and settles the job: the pending descriptors were remembered.
   blobMode = 'ok'
-  const recovered = await publisher.tools.get('guild_collect').execute({ questId: second.questId }, publisher.exec())
-  assert.equal(recovered.quests[0].status, 'completed')
+  const recovered = await publisher.tools.get('guild_collect').execute({ commissionId: second.commissionId }, publisher.exec())
+  assert.equal(recovered.commissions[0].status, 'completed')
   const settled = await withTimeout(publisher.services.jobs.settled(second.jobId))
   assert.equal(settled.status, 'completed')
   assert.equal(publisher.stagedFiles.filter(file => file.name === 'missing.bin').length, 1)

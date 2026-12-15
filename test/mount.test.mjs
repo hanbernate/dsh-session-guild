@@ -1,6 +1,6 @@
 /**
  * Mount-level behaviour: the plugin registers its whole tool set from apply,
- * publishes a quest into a fresh session, restores an archived contractor, and
+ * publishes a commission into a fresh session, restores an archived agent, and
  * cascades archives from either host event.
  */
 import assert from 'node:assert/strict'
@@ -69,8 +69,8 @@ const PRESET_SPECS = {
 
 function fixture({ withController = true } = {}) {
   const client = makeSession('S1', '/ws/a')
-  const contractor = makeSession('S2', '/ws/b')
-  const sessions = new Map([['S1', client], ['S2', contractor]])
+  const agent = makeSession('S2', '/ws/b')
+  const sessions = new Map([['S1', client], ['S2', agent]])
   const archived = []
   const created = []
   const prompts = []
@@ -139,36 +139,36 @@ function fixture({ withController = true } = {}) {
   const clientAgent = { session: client }
   const exec = () => ({ agent: clientAgent, signal: new AbortController().signal, callId: 'call-1' })
   apply(built.ctx, {})
-  return { ...built, services, client, contractor, archived, created, prompts, archiveCalls, exec, clientAgent }
+  return { ...built, services, client, agent, archived, created, prompts, archiveCalls, exec, clientAgent }
 }
 
-test('apply registers discovery and all six quest tools once the Session controller is composed', () => {
+test('apply registers discovery and all six commission tools once the Session controller is composed', () => {
   const f = fixture()
   assert.deepEqual([...f.tools.keys()].sort(), [
     'guild_append',
     'guild_collect',
-    'guild_list_quests',
+    'guild_list_commissions',
     'guild_list_workspaces',
-    'guild_publish_quest',
+    'guild_publish_commission',
     'guild_report',
     'guild_resume',
   ])
   assert.equal(f.registrations.length, 7)
 })
 
-test('publish creates a contractor and delivers the requirement with a commit signal', async () => {
+test('publish creates a agent and delivers the requirement with a commit signal', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute({ workspace: 'beta', quest: 'x' }, f.exec())
-  assert.equal(published.sandboxPermission, 'read-only')
-  assert.equal(f.contractor.preset, 'read-only')
+  const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
+  assert.equal(published.extra.sandboxPermission, 'read-only')
+  assert.equal(f.agent.preset, 'read-only')
   assert.equal(f.created.length, 1)
   assert.equal(f.prompts.length, 1)
   assert.equal(f.prompts[0].signal.aborted, false)
 })
 
-test('resume restores and wakes an archived contractor', async () => {
+test('resume restores and wakes an archived agent', async () => {
   const f = fixture()
-  await f.tools.get('guild_publish_quest').execute({ workspace: 'beta', quest: 'x' }, f.exec())
+  await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
   f.archived.push('S2')
 
   const resumed = await f.tools.get('guild_resume').execute({}, f.exec())
@@ -177,9 +177,9 @@ test('resume restores and wakes an archived contractor', async () => {
   assert.equal(f.archived.includes('S2'), false)
 })
 
-test('both host archive events cascade the contractor archive with stopActivity', async () => {
+test('both host archive events cascade the agent archive with stopActivity', async () => {
   const f = fixture()
-  await f.tools.get('guild_publish_quest').execute({ workspace: 'beta', quest: 'x' }, f.exec())
+  await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
   for (const event of ['workspace/session-stop', 'workspace/session-archived']) {
     assert.equal(f.listeners.has(event), true, `${event} must be subscribed`)
     const [listener] = f.listeners.get(event)
@@ -195,59 +195,84 @@ test('a profile without sessionController keeps discovery only', async () => {
   assert.deepEqual([...f.tools.keys()], ['guild_list_workspaces'])
 })
 
-test('the target parameter defaults to local and its enum comes from the registry', () => {
+test('the implementation parameter defaults to local and its enum comes from the registry', () => {
   const f = fixture()
-  const target = f.tools.get('guild_publish_quest').parameters.properties.target
-  assert.equal(target.default, 'local')
-  assert.deepEqual(target.enum, ['local', 'remote', 'guild-server'])
+  const implementation = f.tools.get('guild_publish_commission').parameters.properties.implementation
+  assert.equal(implementation.default, 'local')
+  assert.deepEqual(implementation.enum, ['local', 'remote', 'guild-server'])
 })
 
-test('a publish result records targetKind and unknown targets are rejected before side effects', async () => {
+test('a publish result exposes only delegator fields and unknown implementations are rejected before side effects', async () => {
   const f = fixture()
-  const published = await f.tools.get('guild_publish_quest').execute({ workspace: 'beta', quest: 'x' }, f.exec())
-  assert.equal(published.targetKind, 'local')
-  await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute({ target: 'nope', workspace: 'beta', quest: 'y' }, f.exec()),
-    /unknown target "nope"; use one of: local, remote, guild-server/,
+  const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
+  assert.equal(published.implementation, undefined)
+  assert.equal(published.clientSessionId, undefined)
+  assert.equal(published.path, undefined)
+  assert.equal(published.round, undefined)
+  assert.equal(published.status, undefined)
+  assert.equal(published.sandboxPermissionKnown, undefined)
+  assert.deepEqual(Object.keys(published).sort(), ['commissionId', 'commissionSessionId', 'extra', 'notes', 'workspace'])
+
+  const tool = f.tools.get('guild_publish_commission')
+  assert.deepEqual(
+    Object.keys(tool.output.schema.properties).sort(),
+    ['commissionId', 'commissionSessionId', 'extra', 'files', 'jobId', 'notes', 'workspace'],
   )
-  assert.equal(f.created.length, 1, 'an unknown target must not create another session')
+  assert.deepEqual(Object.keys(tool.output.schema.properties.extra.properties).sort(), ['access', 'group', 'sandboxPermission', 'selection'])
+  const receipt = tool.output.render({ workspace: 'beta', commission: 'x' }, published)
+  assert.equal(receipt.length, 1)
+  assert.match(receipt[0].text, new RegExp(published.commissionId))
+  const content = tool.projectContent({}, { isError: false, value: published, content: receipt }) ?? receipt
+  const block = content.map(item => {
+    try { return JSON.parse(item.text) } catch { return undefined }
+  }).find(item => item?.kind === 'guild.commission')
+  assert.equal(block.clientSessionId, 'S1')
+  assert.equal(block.commissionSessionId, 'S2')
+  assert.equal(block.workspacePath, '/ws/b')
+  assert.equal(block.implementation, 'local')
+  assert.equal(block.round, 1)
+  await assert.rejects(
+    () => f.tools.get('guild_publish_commission').execute({ implementation: 'nope', workspace: 'beta', commission: 'y' }, f.exec()),
+    /unknown implementation "nope"; use one of: local, remote, guild-server/,
+  )
+  assert.equal(f.created.length, 1, 'an unknown implementation must not create another session')
 })
 
-test('only guild_publish_quest carries target; the other tools derive it from the cache', async () => {
+test('only guild_publish_commission carries implementation; the other tools derive it from the cache', async () => {
   const f = fixture()
-  for (const name of ['guild_list_workspaces', 'guild_list_quests', 'guild_collect', 'guild_append', 'guild_resume', 'guild_report']) {
-    assert.equal(f.tools.get(name).parameters.properties.target, undefined, `${name} has no target parameter`)
+  for (const name of ['guild_list_workspaces', 'guild_list_commissions', 'guild_collect', 'guild_append', 'guild_resume', 'guild_report']) {
+    assert.equal(f.tools.get(name).parameters.properties.implementation, undefined, `${name} has no implementation parameter`)
   }
-  assert.equal(f.tools.get('guild_publish_quest').parameters.properties.target.default, 'local')
+  assert.equal(f.tools.get('guild_publish_commission').parameters.properties.implementation.default, 'local')
 
-  const published = await f.tools.get('guild_publish_quest').execute(
-    { target: 'local', workspace: 'beta', quest: 'x' },
+  const published = await f.tools.get('guild_publish_commission').execute(
+    { implementation: 'local', workspace: 'beta', commission: 'x' },
     f.exec(),
   )
-  assert.equal(published.sandboxPermission, 'read-only')
+  assert.equal(published.extra.sandboxPermission, 'read-only')
 
   // A local workspace cannot be reached through the remote module.
   await assert.rejects(
-    () => f.tools.get('guild_publish_quest').execute({ target: 'remote', workspace: 'beta', quest: 'y' }, f.exec()),
+    () => f.tools.get('guild_publish_commission').execute({ implementation: 'remote', workspace: 'beta', commission: 'y' }, f.exec()),
     /unknown workspace/,
   )
 
-  // The record-derived tools follow the cached record, with no target argument.
-  const contractorExec = () => ({ agent: { session: f.contractor }, signal: new AbortController().signal, callId: 'call-2' })
-  assert.equal((await f.tools.get('guild_list_quests').execute({}, f.exec())).quests.length, 1)
-  assert.equal((await f.tools.get('guild_report').execute({ summary: 'done' }, contractorExec())).delivered, true)
+  // The record-derived tools follow the cached record, with no implementation argument.
+  const agentExec = () => ({ agent: { session: f.agent }, signal: new AbortController().signal, callId: 'call-2' })
+  assert.equal((await f.tools.get('guild_list_commissions').execute({}, f.exec())).commissions.length, 1)
+  assert.equal((await f.tools.get('guild_report').execute({ summary: 'done' }, agentExec())).delivered, true)
 })
 
-test('a third-party plugin registers a target through sessionGuild and tools dispatch to it', async () => {
+test('a third-party plugin registers an implementation through sessionGuild and tools dispatch to it', async () => {
   const f = fixture()
   const service = f.provided.get('sessionGuild')
   assert.equal(service.apiVersion, 1)
-  assert.deepEqual(service.listTargets().map(target => target.label), ['local', 'remote', 'guild-server'])
+  assert.deepEqual(service.listImplementations().map(implementation => implementation.label), ['local', 'remote', 'guild-server'])
   assert.equal(service.registerBuiltin, undefined, 'the public service cannot register or replace built-ins')
 
   const seen = []
   let sequence = 0
-  const dispose = service.registerTarget({
+  const dispose = service.registerImplementation({
     kind: 'acme',
     label: 'acme',
     description: 'Acme cloud',
@@ -256,38 +281,38 @@ test('a third-party plugin registers a target through sessionGuild and tools dis
       return { workspaces: [{ id: 'w-acme', title: 'Acme', current: false, ref: 'acme-w' }] }
     },
     publish: async ({ args, exec }, context) => {
-      seen.push({ kind: context.kind, label: context.label, quest: args.quest })
-      const questId = `q-acme-${++sequence}`
-      const contractorSessionId = sequence === 1 ? 'S2' : `S-acme-${sequence}`
-      await context.quests.add({
-        id: questId,
+      seen.push({ kind: context.kind, label: context.label, commission: args.commission })
+      const commissionId = `q-acme-${++sequence}`
+      const commissionSessionId = sequence === 1 ? 'S2' : `S-acme-${sequence}`
+      await context.commissions.add({
+        id: commissionId,
         clientSessionId: String(exec.agent.session.id),
-        contractorSessionId,
+        commissionSessionId,
         workspace: String(args.workspace),
         workspacePath: '/acme',
         sandboxPermission: 'read-only',
-        quest: String(args.quest),
+        commission: String(args.commission),
         label: String(args.title ?? 'acme'),
         status: 'in_progress',
         delivery: 'prompt',
         round: 1,
       })
       return {
-        questId,
-        sessionId: contractorSessionId,
+        commissionId,
+        sessionId: commissionSessionId,
         clientSessionId: String(exec.agent.session.id),
         workspace: String(args.workspace),
         path: '/acme',
         sandboxPermission: 'read-only',
         status: 'in_progress',
         round: 1,
-        notes: ['acme target'],
+        notes: ['acme implementation'],
       }
     },
     observe: async () => ({ archived: false, running: false }),
     refresh: async () => undefined,
     report: async ({ record, args }, context) => {
-      await context.quests.patch(record.id, {
+      await context.commissions.patch(record.id, {
         status: 'completed',
         summary: String(args.summary),
         round: record.round ?? 1,
@@ -297,58 +322,58 @@ test('a third-party plugin registers a target through sessionGuild and tools dis
         delivery: 'remote',
         settled: false,
         to: '',
-        questId: record.id,
+        commissionId: record.id,
         round: record.round ?? 1,
         outcome: 'completed',
       }
     },
   })
 
-  let target = f.tools.get('guild_publish_quest').parameters.properties.target
-  assert.ok(target.enum.includes('acme'), 'registering a target refreshes the publish enum')
+  let implementation = f.tools.get('guild_publish_commission').parameters.properties.implementation
+  assert.ok(implementation.enum.includes('acme'), 'registering an implementation refreshes the publish enum')
 
   const listed = await f.tools.get('guild_list_workspaces').execute({}, f.exec())
-  assert.equal(listed.workspaces.find(row => row.target === 'acme')?.id, 'w-acme')
-  assert.equal(listed.targets.find(row => row.target === 'acme')?.ok, true)
+  assert.equal(listed.workspaces.find(row => row.implementation === 'acme')?.id, 'w-acme')
+  assert.equal(listed.implementations.find(row => row.implementation === 'acme')?.ok, true)
 
-  const published = await f.tools.get('guild_publish_quest').execute({
-    target: 'acme',
+  const published = await f.tools.get('guild_publish_commission').execute({
+    implementation: 'acme',
     workspace: 'w-acme',
-    quest: 'do the thing',
-    title: 'acme quest',
+    commission: 'do the thing',
+    title: 'acme commission',
   }, f.exec())
-  assert.equal(published.targetKind, 'acme')
-  assert.deepEqual(seen, [{ kind: 'acme', label: 'acme', quest: 'do the thing' }])
+  assert.ok(published.notes.includes('acme implementation'))
+  assert.deepEqual(seen, [{ kind: 'acme', label: 'acme', commission: 'do the thing' }])
 
-  const contractorExec = () => ({
-    agent: { session: f.contractor },
+  const agentExec = () => ({
+    agent: { session: f.agent },
     signal: new AbortController().signal,
-    callId: 'call-contractor',
+    callId: 'call-agent',
   })
-  const reported = await f.tools.get('guild_report').execute({ summary: 'first done' }, contractorExec())
+  const reported = await f.tools.get('guild_report').execute({ summary: 'first done' }, agentExec())
   assert.equal(reported.outcome, 'completed')
 
-  // A second open quest verifies discovery/refresh after the extension leaves.
-  await f.tools.get('guild_publish_quest').execute({
-    target: 'acme',
+  // A second open commission verifies discovery/refresh after the extension leaves.
+  await f.tools.get('guild_publish_commission').execute({
+    implementation: 'acme',
     workspace: 'w-acme',
-    quest: 'second quest',
+    commission: 'second commission',
     title: 'acme second',
   }, f.exec())
   assert.equal(
-    (await f.tools.get('guild_list_quests').execute({}, f.exec())).quests.find(item => item.questId === published.questId)?.status,
+    (await f.tools.get('guild_list_commissions').execute({}, f.exec())).commissions.find(item => item.commissionId === published.commissionId)?.status,
     'completed',
   )
 
   dispose()
-  target = f.tools.get('guild_publish_quest').parameters.properties.target
-  assert.equal(target.enum.includes('acme'), false, 'disposing a target removes it from the publish enum')
+  implementation = f.tools.get('guild_publish_commission').parameters.properties.implementation
+  assert.equal(implementation.enum.includes('acme'), false, 'disposing an implementation removes it from the publish enum')
 
   const collected = await f.tools.get('guild_collect').execute({}, f.exec())
-  const open = collected.quests.find(item => item.title === 'acme second')
-  assert.match(open.note, /target "acme" is not installed/)
+  const open = collected.commissions.find(item => item.title === 'acme second')
+  assert.match(open.note, /implementation "acme" is not installed/)
   await assert.rejects(
-    () => f.tools.get('guild_append').execute({ sessionId: String(published.sessionId), message: 'next' }, f.exec()),
-    /target "acme" is not installed/,
+    () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'next' }, f.exec()),
+    /implementation "acme" is not installed/,
   )
 })

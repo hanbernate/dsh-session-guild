@@ -2,7 +2,7 @@
 
 English | [中文](README.zh-CN.md)
 
-Publish a quest from a DeepSeek Harness session to a fresh ordinary session:
+Publish a commission from a DeepSeek Harness session to a fresh ordinary session:
 it works out the detailed plan itself, does the work in its own context, and —
 once the user in that session has confirmed the result — reports a summary back
 as a background-job result, so the delegating session keeps only the goal and
@@ -13,14 +13,23 @@ the result. No user message is inserted into the client session.
 > version. The 0.0.3 feature set lives on `0.0.x`; install it from the local
 > path or publish it under the `beta` tag
 > (the npm `beta` tag still points at 0.0.2 until then). The tool contract may
-> still change between beta releases. 0.0.3 adds **remote peers**: publish a quest to a DSH
+> still change between beta releases. 0.0.3 adds **remote peers**: publish a commission to a DSH
 > instance on another machine, keep it as a normal Session in that machine's
 > sidebar, and receive the report and artifact paths over a persistent event
-> stream. It also carries files: files attached to the quest are staged into the
-> contractor, and report files can come back, locally or across machines. See
+> stream. It also carries files: files attached to the commission are staged into the
+> agent, and report files can come back, locally or across machines. See
 > [docs/remote.md](docs/remote.md).
 
-## Standard subagent vs. a contractor sub-session
+## Glossary
+
+- **commission** — one delegated task; `commissionId` identifies it.
+- **questClient (client)** — the session that publishes the commission.
+- **questAgent (agent)** — the agent that handles the commission; it works
+  inside the commission session.
+- **commissionSession** — the fresh ordinary session created by
+  `guild_publish_commission` to carry the commission.
+
+## Standard subagent vs. a commission sub-session
 
 A standard subagent needs the main session to finish the design and plan first;
 the subagent mostly executes, humans rarely intervene, and the main session has
@@ -29,23 +38,23 @@ to carry all of that context. The Guild inverts that split:
 | | Standard subagent | Contractor sub-session |
 |---|---|---|
 | Main session | completes the design and plan | fixes only the goal and requirements |
-| Where the design is refined | main session | contractor session |
-| Human involvement | rare once delegation starts | can step in, direct, or do the work themselves in the contractor session |
+| Where the design is refined | main session | commission session |
+| Human involvement | rare once delegation starts | can step in, direct, or do the work themselves in the commission session |
 | Main-session context | large | relatively small |
 
-Like an adventurers' guild: you publish a quest, the plugin opens a normal
-session; the contractor owns the execution plan and decides how to proceed,
-then reports back following the reporting instruction in the quest text (which
+Like an adventurers' guild: you publish a commission, the plugin opens a normal
+session; the agent owns the execution plan and decides how to proceed,
+then reports back following the reporting instruction in the commission text (which
 may ask for the user's confirmation first).
 
-Reporting discipline belongs to the quest text: write it in `quest` when the
+Reporting discipline belongs to the commission text: write it in `commission` when the
 delegation needs one (for example "confirm with the user before reporting").
 The plugin no longer appends or interprets a reporting mode; the delivered
 requirement is exactly what the caller wrote.
 
 These three do not compete: `workflow` sequences the steps, and any single step
-can be a plain tool call, a subagent, or a published quest. A contractor may run
-its own workflow in turn. The one composition constraint is asynchrony: a quest
+can be a plain tool call, a subagent, or a published commission. A agent may run
+its own workflow in turn. The one composition constraint is asynchrony: a commission
 reports later (`guild_collect` deliberately does not block), so a workflow may
 start a delegated step but should collect it in a later turn instead of waiting.
 
@@ -54,48 +63,48 @@ start a delegated step but should collect it in a later turn instead of waiting.
 ### 1. The work belongs to another workspace
 
 The repo, plugin, service, or path the user names lives in another workspace.
-Publish the quest there and let that workspace's own session read, run, and
+Publish the commission there and let that workspace's own session read, run, and
 edit; this session never reaches across, and receives only the summary.
 
 ### 2. This session does not need the details
 
 The task stays in this workspace, but the session is already long, or you would
-rather not follow the design and execution here. The quest opens a sub-session
+rather not follow the design and execution here. The commission opens a sub-session
 beside this one in the same workspace: the plan, the file reads, and the edits
 stay there, and only the goal and the summary stay here.
 
-## Target extensions (0.0.3)
+## Contract implementations (0.0.3)
 
-Quest tools dispatch through a target registry. `local`, `remote` and `guild-server` are bundled extensions; another plugin can inject the `sessionGuild` service and call `registerTarget()` to add its own target. Targets are registered by stable `kind` and a model-facing `label`, and target-specific implementations receive a scoped API rather than the plugin's internal runtime. See [docs/targets.md](docs/targets.md).
+Commission tools dispatch through an implementation registry. `local`, `remote` and `guild-server` are bundled implementations; another plugin can inject the `sessionGuild` service and call `registerImplementation()` to add its own implementation. Implementations are registered by stable `kind` and a model-facing `label`, and each implementation receives a scoped API rather than the plugin's internal runtime. See [docs/contracts.md](docs/contracts.md).
 
 ## Remote peers (0.0.3)
 
-Install this plugin on both machines and they can publish quests to each other.
+Install this plugin on both machines and they can publish commissions to each other.
 The peer still creates a normal Session: it appears in that machine's sidebar,
 the user can open it, steer it, and change its permission. The plugin only moves
 the requirement there and the report back.
 
 Config splits into four sections: top-level `auth` (this node's signature
-algorithm), `remote[]` (direct plugin↔plugin targets and inbound trust),
-`guildServer[]` (guild-server targets), and `receiver` (the receiver-side
+algorithm), `remote[]` (direct plugin↔plugin implementations and inbound trust),
+`guildServer[]` (Guild Server implementations), and `receiver` (the receiver-side
 inbound route). The publisher fills `remote[]`; the receiver enables its
 `receiver` section (one side is enough for one-way publishing):
 
 ```yaml
-# publisher (hub)
+# publisher (Guild Server)
 - id: session-guild
   config:
     auth: ed25519                                  # this node's signature algorithm: ed25519 (default) or rsa
     receiver:
       enabled: true
-      nodeId: hub
+      nodeId: guild-server
       nodeName: dev
       privateKeyFile: /home/liumenghan/.dsh/session-guild/node-key.pem
-      listen: true                                 # the hub also receives the desktop's first quest
-    remote:                                        # direct target: url to call it, publicKey to trust it inbound
+      listen: true                                 # the Guild Server also receives the desktop's first commission
+    remote:                                        # direct implementation: url to call it, publicKey to trust it inbound
       - id: winbox
         name: renderbox
-        url: http://<desktop-ip>:3080              # the return quest needs the desktop's address
+        url: http://<desktop-ip>:3080              # the return commission needs the desktop's address
         publicKey: <win node-key.pub>
 
 # receiver (desktop)
@@ -108,13 +117,13 @@ inbound route). The publisher fills `remote[]`; the receiver enables its
       nodeName: renderbox
       privateKeyFile: C:/Users/<you>/.dsh/session-guild/node-key.pem
       listen: true                                  # the desktop opens a LAN port
-    remote:                                         # one table: outbound target + trusted peer
-      - id: hub
-        name: hub
+    remote:                                         # one table: outbound implementation + trusted peer
+      - id: guild-server
+        name: guild-server
         url: http://deepseek-harness.hanbernate.internal
-        publicKey: <hub node-key.pub>
+        publicKey: <Guild Server node-key.pub>
 
-# guild-server target (optional): lives in guildServer[], url required, no public key
+# Guild Server implementation (optional): lives in guildServer[], url required, no public key
 - id: session-guild
   config:
     guildServer:
@@ -142,7 +151,7 @@ re-checks the same request against its own; no capability exchange is
 involved. See [docs/remote.md](docs/remote.md) §2.
 Direct plugin↔plugin mode stays symmetric: both sides configure the other's
 public key, the plugin's own `/identity` remains available, and both directions
-verify signatures. A guild-server target lives in `guildServer[]`: `url` is
+verify signatures. A Guild Server implementation lives in `guildServer[]`: `url` is
 required and public keys are rejected (the old `server: true` / "missing
 public key" inference has been replaced by which table the entry lives in — a
 `server` marker inside `remote[]` is an error and drops the entry); the plugin
@@ -150,37 +159,37 @@ connects outbound to the server's HTTP/SSE endpoint and the server never calls
 back. Wire identity payloads (`/identity`, the SSE `ready` frame, and the
 publish `client` block) carry a free-text `description`
 (`receiver.description`, defaulting to `nodeName`); there is no `capabilities`
-object. The plugin never sends a `guild` block: a direct target falls back to
+object. The plugin never sends a `guild` block: a direct implementation falls back to
 the authenticated `X-Guild-Node` for the report/blob namespace, while a guild
 server adds its own `guild` when it forwards the request. The host contract
 helpers in `lib/shared/compat.js` are local host probing, unrelated to the
 remote wire.
-Direct targets use `GET /workspaces`, `POST /quests`, `GET /quests/{id}` and
-`POST /quests/status`. A guild-server target uses the server contract's ten
-endpoints: `POST /availableNodes`, `POST /workspaces`, `POST /quests/publish`,
-jsonbom `POST /quests` queries, append/resume, the receiver's
-`POST /quests/{questId}/report`, `GET /events`, `POST /blobs` and
-`GET /quests/{questId}/blobs/{digest}`; it never receives `/quests/status`,
+Direct implementations use `GET /workspaces`, `POST /commissions`, `GET /commissions/{id}` and
+`POST /commissions/status`. A Guild Server implementation uses the server contract's ten
+endpoints: `POST /availableNodes`, `POST /workspaces`, `POST /commissions/publish`,
+jsonbom `POST /commissions` queries, append/resume, the receiver's
+`POST /commissions/{commissionId}/report`, `GET /events`, `POST /blobs` and
+`GET /commissions/{commissionId}/blobs/{digest}`; it never receives `/commissions/status`,
 `/health` or a cancel route from this plugin. Every `ready` frame first
 republishes this node's workspaces with `POST /workspaces` (full replacement,
-names only), then runs one `POST /quests` reconciliation. Every guild-server response is the unified
+names only), then runs one `POST /commissions` reconciliation. Every guild-server response is the unified
 `{code, error, traceId, data}` envelope (success is `code: ""`), requests carry
-no `protocol` field, and the hub generates the `questId`; idempotency is
+no `protocol` field, and the Guild Server generates the `commissionId`; idempotency is
 `origin + request content hash` (`data.duplicate: true` on replay).
 `availableNodes` accepts an optional `group` filter and returns each node's
 `groups`; a workspace is only `{id, title}`, and its `id` is the
-`nodeId/remoteId` routing key. The implementation is split by target type:
+`nodeId/remoteId` routing key. The code is split by implementation:
 `lib/local/tools/`, `lib/remote/tools/` (the four direct routes plus
 append/resume/cancel) and `lib/guild-server/tools/` (the guild-api v1
 contract); `lib/tools/*` are the public entry tools that dispatch, and shared
-dependencies live in `lib/shared/`. The receiving side of a guild-server quest
-opens the same `/events` stream and handles `quest.assigned`, `quest.appended`,
-`quest.resumed` and `blob.uploaded`; it reports only through
-`POST /quests/{questId}/report`.
-`guild_publish_quest` also accepts an optional ACL `group` and `access` bits.
+dependencies live in `lib/shared/`. The receiving side of a guild-server commission
+opens the same `/events` stream and handles `commission.assigned`, `commission.appended`,
+`commission.resumed` and `blob.uploaded`; it reports only through
+`POST /commissions/{commissionId}/report`.
+`guild_publish_commission` also accepts an optional ACL `group` and `access` bits.
 The server resolves an omitted group to the publisher's primary group; the
-effective values are read back from `POST /quests` (`Quest.group`,
-`Quest.access`), not from the publish response. `access` defaults to 750 (owner
+effective values are read back from `POST /commissions` (`Commission.group`,
+`Commission.access`), not from the publish response. `access` defaults to 750 (owner
 `rwx`, effective group `r-x`, other `---`). This ACL is separate from the
 sandbox `sandboxPermission`; the granted preset has no wire outlet, so the plugin keeps
 the request hint and labels it as such.
@@ -190,16 +199,16 @@ preferring a private range) and `listen.port` defaults to the DSH web port 3080.
 When set, `listen.host` must be one concrete unicast address — a wildcard such
 as `0.0.0.0` or `::` is a configuration error. `remote[].url` names the other
 machine's address. Once both profiles trust the other side's public key, have
-the desktop publish the first quest to the hub; the hub replies with a return
-quest and the pair is verified. The desktop host's own web server
+the desktop publish the first commission to the Guild Server; the Guild Server replies with a return
+commission and the pair is verified. The desktop host's own web server
 is loopback-only, so a desktop receiver must set `receiver.listen`; a `dsh web`
 receiver needs no `listen`.
 `guild_list_workspaces` then lists local and remote workspaces side by side
 (remote rows carry `peer`/`ref` and only the workspace **name** — a peer never
 sees this machine's filesystem paths, and only the workspaces its
-declared scopes expose), and `guild_publish_quest` accepts
+declared scopes expose), and `guild_publish_commission` accepts
 `workspace: "winbox/<workspaceId>"`. The receiver never inherits the
-publisher's permission: the contractor session always starts at the
+publisher's permission: the commission session always starts at the
 **receiver's** default, and an explicit `sandboxPermission` is only a statement of what
 the work needs — the person there escalates when it is actually required. The
 `receiver.allowedWorkspaces` is only the **exposure** list; which
@@ -207,14 +216,14 @@ trusted node may publish into which workspace is written in that machine's
 `guild-receive` skill (override it under `<project>/.dsh/skills/` or
 `~/.dsh/skills/`), so the correspondence is judged there, not enforced as a
 transport rejection. Reports arrive on the publisher's outbound SSE link; a disconnected
-peer leaves the quest `in_progress` and is reconciled on reconnect — never
+peer leaves the commission `in_progress` and is reconciled on reconnect — never
 failed automatically. `guild_report` gains `outcome` (`completed`/`declined`)
 and `artifacts`: a receiver declines with the same tool, and artifacts travel
 as remote absolute paths plus existence/size by default; pass those paths in `files` to
 transfer the bytes themselves. A direct peer receives them over its blob route;
 a guild-server receiver uploads them with `POST /blobs`, puts descriptors in the
 report, and the initiator pulls them with
-`GET /quests/{questId}/blobs/{digest}`. Text (summary and artifact locations)
+`GET /commissions/{commissionId}/blobs/{digest}`. Text (summary and artifact locations)
 travels on SSE; attachment bytes never do.
 
 Acceptance rules live in the `guild-receive` skill, which ships inside the
@@ -231,7 +240,7 @@ two-instance end-to-end record.
 
 ## Requirements
 
-- Requires **DSH ≥ 0.3.0-rc.1** (Node.js ≥ 24.22.3); this package **0.0.3** adds remote peers and file transfer on top of local per-quest model selection, follow-up rounds, and byte-budgeted quest titles
+- Requires **DSH ≥ 0.3.0-rc.1** (Node.js ≥ 24.22.3); this package **0.0.3** adds remote peers and file transfer on top of local per-commission model selection, follow-up rounds, and byte-budgeted commission titles
 - No runtime npm dependencies today; dependency adoption follows DSH's policy — prefer a maintained package over hand-rolled infrastructure when it genuinely removes owned code and tests (see [docs/architecture.md](docs/architecture.md#依赖政策))
 - Requires the DSH `permission-presets` plugin (`ctx.permissionPresets`)
 - Reports travel through the DSH background-job plugins (`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`);
@@ -240,65 +249,65 @@ two-instance end-to-end record.
 - Bundled skills need the host `skills` registry. Without it the plugin logs one
   warning and behaves exactly as before; tool descriptions still carry each
   tool's own contract.
-- A remote receiver needs `ctx.webServer` **or** `receiver.listen`: `dsh web` reuses its web server, while the desktop app opens its own fixed LAN listener; a composition with neither cannot receive quests
+- A remote receiver needs `ctx.webServer` **or** `receiver.listen`: `dsh web` reuses its web server, while the desktop app opens its own fixed LAN listener; a composition with neither cannot receive commissions
 - A remote publisher needs `sessionController`; the shipped headless profile does
   not mount it (discovery still works there)
-- Every registered workspace can host a quest by default
+- Every registered workspace can host a commission by default
 
-Two sides of one relationship: the **client** session posts the quest; the
-**contractor** sub-session executes it.
+Two sides of one relationship: the **client** session posts the commission; the
+**agent** sub-session executes it.
 
 
 ## How it works after installation
 
 ```
-Your session (client)                     Target workspace (contractor)
+Your session (client)                     Target workspace (agent)
 ─────────────────────                     ────────────────────────────
-You describe the quest
+You describe the commission
   │
   ├─ a normal session is opened there ──▶ appears in that workspace's sidebar
   │  (read-only by default)                owns its own execution plan
   │
   │                                        you switch on write access there
-  │                                        the contractor does the work
+  │                                        the agent does the work
   │
   │                                        the result is shown to you there
   ◀──────── summary settles a job ───────── you confirm, then it reports
   │
-  the quest is marked completed
+  the commission is marked completed
   you continue with the result
 ```
 
-1. Ask your assistant to publish the quest. Name the repo, plugin, service, or
+1. Ask your assistant to publish the commission. Name the repo, plugin, service, or
    path; if the target is ambiguous, it lists the registered workspaces first.
 2. A fresh **ordinary session** is created in that workspace and titled
    `📜 <title> (from <source workspace>)`, where the title is the publishing
    model's `title` argument. It is not a hidden sub-agent: you can open it, talk
    to it, and change its permission at any time.
-3. The contractor starts **read-only by default**. How it plans and executes is
+3. The agent starts **read-only by default**. How it plans and executes is
    its concern; when it needs write access, it asks, and you grant it in that
    session.
-4. When the work is done the contractor shows the result in its own session and
+4. When the work is done the agent shows the result in its own session and
    waits for your confirmation. Once you confirm, the report settles a
    background job on your session: `job_output` returns the summary, or
    `guild_collect` reads it later. No user message is inserted, and you keep
-   working in the original session. Until then the quest stays `in_progress` —
+   working in the original session. Until then the commission stays `in_progress` —
    that is a normal state, not a failure.
-   The quest is complete; you keep working in your original session.
+   The commission is complete; you keep working in your original session.
 
-Several quests can be in flight at once. Each workspace has its own files
-and state; contractors are independent of each other.
+Several commissions can be in flight at once. Each workspace has its own files
+and state; commissionSessions are independent of each other.
 
 ## Choosing the model, and follow-up rounds
 
-Since 0.0.2 a quest can name the model the contractor must use:
+Since 0.0.2 a commission can name the model the agent must use:
 
-- `guild_publish_quest` takes optional `provider`, `model`, and `reasoningEffort`.
-  The contractor's first model step uses that route, and the **deployment default
+- `guild_publish_commission` takes optional `provider`, `model`, and `reasoningEffort`.
+  The agent's first model step uses that route, and the **deployment default
   model is not changed** (the plugin selects at Agent level, not through the
   call that saves a new default).
 - An unavailable route fails the publish before the requirement is delivered,
-  and the error carries the session id — a quest never runs on the wrong model.
+  and the error carries the session id — a commission never runs on the wrong model.
 - Only a host without Agent-level selection falls back to
   `sessionController.selectModel`, whose deployment-default side effect is
   stated in the returned `notes`; a host with neither capability refuses a
@@ -309,33 +318,33 @@ Since 0.0.2 a quest can name the model the contractor must use:
 
 `guild_append` is how you ask for more:
 
-- While the quest is `in_progress`, the follow-up is only delivered (steering):
+- While the commission is `in_progress`, the follow-up is only delivered (steering):
   no new job, and the round does not change.
 - When it is `completed`, the append opens round N+1: a new report job is
-  registered first, the quest is reopened, and only then is the message
+  registered first, the commission is reopened, and only then is the message
   delivered. The next `guild_report` sends that round's summary to the new
   job, so `job_output` returns the new answer.
-- An archived contractor refuses the append with the executable path: resume it
-  first with `guild_resume` naming the quest's `questIds` (a `completed` quest
+- An archived agent refuses the append with the executable path: resume it
+  first with `guild_resume` naming the commission's `commissionIds` (a `completed` commission
   is restored that way too — restore and wake only, no status change), then
   append again.
-- One report per round; `cancelled`/`failed` quests cannot be appended.
+- One report per round; `cancelled`/`failed` commissions cannot be appended.
 
 The motivating use: a main session delegates a code review to a read-only
 sub-session running the main session's model, then appends follow-ups to the
 same sub-session and collects each round's report.
 
-## Quest status is not session status
+## Commission status is not session status
 
-A quest stays **in progress** until the contractor reports back. The
-contractor being idle, waiting for the user's confirmation, waiting for
+A commission stays **in progress** until the agent reports back. The
+agent being idle, waiting for the user's confirmation, waiting for
 permission, interrupted, or archived does **not** complete it. Only the
-contractor's report does.
+agent's report does.
 
 Nothing resumes automatically after a DSH restart. When you want to continue,
-ask your assistant to resume the open quests; archived contractors are
-restored from the archive rather than recreated. The archived contractor of a
-`completed` quest can be restored the same way when you name its quest id —
+ask your assistant to resume the open commissions; archived commissionSessions are
+restored from the archive rather than recreated. The archived agent of a
+`completed` commission can be restored the same way when you name its commission id —
 the restore only prepares the next `guild_append` and never reopens the round.
 
 ## Configuration
@@ -346,20 +355,20 @@ Config lives in the profile patch for the plugin row:
 - id: session-guild
   config:
     defaultPermissionPreset: read-only   # default; null inherits the caller permission
-    titleMaxBytes: 80                    # byte budget for the contractor session title
+    titleMaxBytes: 80                    # byte budget for the commission session title
     requireApproval: false               # true shows a confirmation card
     approveAppend: false                   # true confirms every follow-up
 ```
 
 | Key | Default | What it controls |
 |---|---|---|
-| `defaultPermissionPreset` | `read-only` | Initial permission of the contractor session. `null` inherits the caller's current permission. |
-| `titleMaxBytes` | `80` | UTF-8 byte budget for the contractor session title. The `(from …)` attribution gives way first; the title itself is cut only after it is gone. Keep it equal to or below the deployment's `session-title` `maxTitleBytes`. |
-| `requireApproval` | `false` | Whether to show a confirmation card before opening the contractor session. |
-| `approveAppend` | `false` | Whether to confirm every follow-up message sent to a contractor. |
+| `defaultPermissionPreset` | `read-only` | Initial permission of the commission session. `null` inherits the caller's current permission. |
+| `titleMaxBytes` | `80` | UTF-8 byte budget for the commission session title. The `(from …)` attribution gives way first; the title itself is cut only after it is gone. Keep it equal to or below the deployment's `session-title` `maxTitleBytes`. |
+| `requireApproval` | `false` | Whether to show a confirmation card before opening the commission session. |
+| `approveAppend` | `false` | Whether to confirm every follow-up message sent to a agent. |
 | `auth` | `ed25519` | This node's signature algorithm; only `ed25519` and `rsa` (RSA-PSS/SHA-256, 2048 bits) are accepted. Any other value is a configuration error that disables the remote features outright — no silent downgrade. |
-| `remote` | `[]` | Direct plugin↔plugin targets and inbound trust. Entry fields: `id` (required, letters, digits, `.`, `_`, `-`), `name`, `url` (optional — without it the entry can only be trusted inbound), `publicKey` / `publicKeyFile` (optional — without it the entry can only be called outbound), plus `path`, `timeoutMs`, `connectTimeoutMs`, `idleTimeoutMs`, `reconnectMinMs`, `reconnectMaxMs`, `autoConnect`, `insecure`, `caFile`. At least one of `url` and `publicKey` is required. `workspace` selects a target as `peerId/workspaceId`; see [docs/remote.md](docs/remote.md). |
-| `guildServer` | `[]` | Guild-server targets. Same network fields as `remote`, but `url` is required and `publicKey` / `publicKeyFile` are rejected (a guild server never calls this node back). The `server: true` marker was replaced by which table the entry lives in. See [docs/remote.md](docs/remote.md). |
+| `remote` | `[]` | Direct plugin↔plugin implementations and inbound trust. Entry fields: `id` (required, letters, digits, `.`, `_`, `-`), `name`, `url` (optional — without it the entry can only be trusted inbound), `publicKey` / `publicKeyFile` (optional — without it the entry can only be called outbound), plus `path`, `timeoutMs`, `connectTimeoutMs`, `idleTimeoutMs`, `reconnectMinMs`, `reconnectMaxMs`, `autoConnect`, `insecure`, `caFile`. At least one of `url` and `publicKey` is required. `workspace` selects a target as `peerId/workspaceId`; see [docs/remote.md](docs/remote.md). |
+| `guildServer` | `[]` | Guild Server implementations. Same network fields as `remote`, but `url` is required and `publicKey` / `publicKeyFile` are rejected (a Guild Server never calls this node back). The `server: true` marker was replaced by which table the entry lives in. See [docs/remote.md](docs/remote.md). |
 | `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path`, `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces`, `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `blobTtlMs`, `maxBlobBytesPerPeer`, `blobDir`, `ledgerTtlMs`, `ledgerFile`, `maxConcurrent`. `enabled: true` requires at least one `remote[]` entry that carries a public key; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
 
 Configuration problems are logged one by one under four lists: `configErrors`
@@ -372,54 +381,54 @@ receiver…"). `control.auth` became the top-level `auth`, `control.peers` becam
 the `remote[]` entries that carry a public key (`receiver.trustedPeers` is
 derived from them), and `control.allowedPermissions` was removed: this node no
 longer declares a permission ceiling, and the receiving session judges each
-quest against the `guild-receive` skill.
+commission against the `guild-receive` skill.
 
-Quest text and report summaries have no plugin-side length limit: the model
+Commission text and report summaries have no plugin-side length limit: the model
 decides how long they need to be. The host's own tool-output policy still bounds
 what a single tool result shows to the model.
 
-The permission is written once, when the contractor is created. After that, the
-contractor session's permission is yours to change.
+The permission is written once, when the agent is created. After that, the
+commission session's permission is yours to change.
 
 ## Limitations
 
 Read these before relying on the plugin in production.
 
 - **A report is a background job result, not a message.** Publishing registers
-  a `guild-quest` job owned by your session and returns immediately, so your
-  session stays idle while the contractor works. When the contractor reports,
+  a `guild-commission` job owned by your session and returns immediately, so your
+  session stays idle while the agent works. When the agent reports,
   the job settles: `job_output` returns the summary, `guild_collect` can read
   it later, and no user message is admitted. The job must belong to a live
   session, counts against that session's background-job limit, and keeps the
   session from being archived until it settles. Hosts without the `jobs`
   service fall back to the old message delivery (configure `reportDelivery`).
   Reloading the plugin's code (HMR) does not break settlement: the settlement
-  handle outlives plugin instances. If you ever see a `completed` quest whose
+  handle outlives plugin instances. If you ever see a `completed` commission whose
   job is still `running` (a zombie from before that fix, or a replaced jobs
   service), `guild_collect`'s `note` names the job and `job_kill` frees the
-  slot — it cannot alter the completed quest record.
-- **A quest completes only when the contractor reports.** If the
-  contractor finishes but does not report, the quest stays in progress;
+  slot — it cannot alter the completed commission record.
+- **A commission completes only when the agent reports.** If the
+  agent finishes but does not report, the commission stays in progress;
   neither idleness nor archiving changes it.
 - **No automatic resume.** After a restart, nothing is woken or replayed. You
-  must ask for the open quests to be continued.
-- **One report per round; a follow-up opens the next round.** While a quest is
+  must ask for the open commissions to be continued.
+- **One report per round; a follow-up opens the next round.** While a commission is
   in progress an append only steers. After a report, an append reopens the
-  quest for round N+1 with a fresh report job, so the contractor can report
+  commission for round N+1 with a fresh report job, so the agent can report
   once more; a repeated report for the same round is refused. A cancelled or
-  failed quest cannot be appended — publish a new quest instead.
+  failed commission cannot be appended — publish a new commission instead.
 - **Contractors start read-only.** You must grant write access in the
-  contractor session, or set `defaultPermissionPreset` to a writable preset.
+  commission session, or set `defaultPermissionPreset` to a writable preset.
   The plugin never bypasses the sandbox or approval policy.
-- **Quests start without a confirmation card by default.** Any registered
+- **Commissions start without a confirmation card by default.** Any registered
   workspace can be a target. Set `requireApproval: true` if that is too
   permissive for your deployment.
-- **Cross-session quest publishing needs host services.** `permissionPresets` is
+- **Cross-session commission publishing needs host services.** `permissionPresets` is
   a hard dependency; without the DSH `permission-presets` plugin the Guild does
   not mount. `sessionController` and `workspaceRegistry` are also required for
-  quest tools; a headless or minimal deployment lacking them may only provide
+  commission tools; a headless or minimal deployment lacking them may only provide
   workspace discovery.
-- **The current workspace is a valid target.** A quest published there opens a
+- **The current workspace is a valid target.** A commission published there opens a
   sub-session beside this one, which is how a long task leaves the main
   session's context. That sub-session shares the same checkout and the plugin
   does not detect concurrent edits to the same files; keep the two off each
@@ -430,7 +439,7 @@ Read these before relying on the plugin in production.
   host with no model directory cannot pre-check a route and says so in the
   notes; a host with no selection capability at all refuses a publish that
   names a model instead of silently running the default.
-- **No plugin-side length caps.** Quest text and report summaries are as long as
+- **No plugin-side length caps.** Commission text and report summaries are as long as
   the model makes them; the host's own tool-output policy still bounds what a
   single tool result shows to the model.
 
@@ -440,7 +449,7 @@ See [docs/limitations.md](docs/limitations.md) for the detailed limitations.
 
 | DSH range | What works |
 |---|---|
-| 0.3.0-rc.1+ | Full: tools always available with per-`execute()` ownership checks, live contractor status, archive restore, archive cascade |
+| 0.3.0-rc.1+ | Full: tools always available with per-`execute()` ownership checks, live agent status, archive restore, archive cascade |
 
 The plugin probes live host services for the 0.3.0-rc.1+ contract instead of
 reading a version string. See [docs/compatibility.md](docs/compatibility.md) and
@@ -463,7 +472,7 @@ provided by the Harness; no separate configuration is required.
 
 `0.0.2` is the first public beta and `0.0.1` was never published; `0.0.3` is the current beta and adds remote peers. Existing
 installations keep working without the new arguments; a client that passes
-`provider`/`model` for a local quest, relies on follow-up rounds, or expects the byte-budgeted quest title needs
+`provider`/`model` for a local commission, relies on follow-up rounds, or expects the byte-budgeted commission title needs
 `0.0.2` or newer, and remote peers need `0.0.3`. See the
 [compatibility notes](COMPATIBILITY.md) for the exact version boundary.
 
@@ -507,11 +516,12 @@ links back to this repository and commit.
 All files under `docs/` are written in Chinese; this English README is the
 default package entry.
 
-- [docs/targets.md](docs/targets.md) — target extension point: registering third-party targets and the built-in local/remote/server extensions
+- [docs/conventions.md](docs/conventions.md) — terminology, module, tool-contract, and verification conventions for 0.0.x
+- [docs/contracts.md](docs/contracts.md) — contract implementation point: registering third-party implementations and the built-in local/remote/server ones
 - [docs/modules/tools.md](docs/modules/tools.md) — tool reference, visibility, registration, and bundled skills
-- [docs/lifecycle.md](docs/lifecycle.md) — quest/session lifecycle, archive, resume
+- [docs/lifecycle.md](docs/lifecycle.md) — commission/session lifecycle, archive, resume
 - [docs/architecture.md](docs/architecture.md) — module map, call graph, and the state model
 - [docs/modules/](docs/modules/) — per-directory file inventories: shared, tools, local, remote, guild-server
 - [docs/compatibility.md](docs/compatibility.md) — host contract, capability probing, and degraded behavior
-- [docs/remote.md](docs/remote.md) — remote quests: config, protocol, security, network conditions, and the two-instance E2E record
+- [docs/remote.md](docs/remote.md) — remote commissions: config, protocol, security, network conditions, and the two-instance E2E record
 - [docs/limitations.md](docs/limitations.md) — detailed limitations

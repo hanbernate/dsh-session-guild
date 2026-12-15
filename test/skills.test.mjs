@@ -54,10 +54,10 @@ test('every packaged skill has valid frontmatter and a routing-sized description
 
 test('each skill names the tools it coordinates so bodies cannot drift from the toolset', async () => {
   const { raw } = await packagedSkill('guild-workflow')
-  for (const tool of ['guild_publish_quest', 'guild_collect', 'guild_append', 'guild_resume', 'guild_report']) {
+  for (const tool of ['guild_publish_commission', 'guild_collect', 'guild_append', 'guild_resume', 'guild_report']) {
     assert.match(raw, new RegExp(tool), `guild-workflow mentions ${tool}`)
   }
-  assert.match((await packagedSkill('guild-remote')).raw, /guild_publish_quest/)
+  assert.match((await packagedSkill('guild-remote')).raw, /guild_publish_commission/)
   assert.match((await packagedSkill('guild-receive')).raw, /guild_report/)
   // The node × workspace correspondence is local policy: the skill has to say
   // where a machine overrides it, or the shipped default would be the only

@@ -24,7 +24,7 @@
 - `guild_list_workspaces` 在 `apply` 时注册，其余六个在 `sessionController` 就绪后注册；
   7 个工具一旦注册便常驻（DSH 0.3.0 没有按 step 的 `when`），每个工具在 `execute()` 内
   做归属检查，误用会被拒绝。
-- `workspaceRegistry` 不再是硬依赖：headless/远端发起端可以没有本机 registry，远端发布照常，
+- `workspaceRegistry` 不再是硬依赖：headless/远端 questClient 可以没有本机 registry，远端发布照常，
   本机发布会给出明确错误。
 - 其余宿主服务按能力探测：`sessionController.state`、`workingDirectory.get`、
   `workspaceRegistry.archiveSession` / `unarchiveSession` 等缺失时返回安全的降级值，
@@ -38,10 +38,10 @@
   `/guild-remote/v1` receiver 路由，**或**配置 `receiver.listen` 让插件自己开一个 HTTP(S)
   监听器。桌面版宿主有自己的 web server，但它绑在 loopback，必须走 `receiver.listen`；
   headless/纯 `file://` 两者都没有，接收端禁用。
-- **发起端**需要 `sessionController` 来创建并投递受托会话；shipped `headless` profile
-  默认不挂载它，因此不能作为发起端。本机 `workspaceRegistry` 不是远端发布的硬依赖：
-  `guild_list_workspaces` 会返回 `localError` 并照常列 peer；`guild_publish_quest` 的
-  `peer/workspace` 目标不读本机 registry，本机目标仍需要它。
+- **questClient**需要 `sessionController` 来创建并投递 commissionSession；shipped `headless` profile
+  默认不挂载它，因此不能作为 questClient。本机 `workspaceRegistry` 不是远端发布的硬依赖：
+  `guild_list_workspaces` 会返回 `localError` 并照常列 peer；`guild_publish_commission` 的
+  `peer/workspace` 实现不读本机 registry，本机实现仍需要它。
 - **`jobs`** 是回报的通知载体：缺失时 `reportDelivery: "auto"` 退回 prompt 消息投递，
   远端委托在 `"job"` 下降级为 collect-only（不回滚已经被对端接收的委托），本机 `"job"`
   发布失败。
@@ -52,8 +52,8 @@
 ## 预期降级
 
 - **权限服务缺失。** `permissionPresets` 是硬依赖，缺失时插件不挂载；`catalog()` 读不出可用
-  项时，权限目录为空，`guild_publish_quest` 的 `sandboxPermission` 枚举也不列出值。
-- **没有 `sessionController`。** 不能创建或投递受托会话；shipped `headless` profile 默认
+  项时，权限目录为空，`guild_publish_commission` 的 `sandboxPermission` 枚举也不列出值。
+- **没有 `sessionController`。** 不能创建或投递 commissionSession；shipped `headless` profile 默认
   如此（发现仍可用）。
 - **没有本机 `workspaceRegistry`。** 远端发布照常，本机发布报明确错误；归档级联与恢复
   不可用。

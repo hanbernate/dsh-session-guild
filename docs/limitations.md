@@ -5,12 +5,12 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 委托状态
 
-- 只有受托会话调用 `guild_report`，委托才会变为 `completed`。空闲、等用户确认、
-  等权限、turn 被暂停、turn 被中断、受托会话被归档，
+- 只有 commissionSession 调用 `guild_report`，委托才会变为 `completed`。空闲、等用户确认、
+  等权限、turn 被暂停、turn 被中断、commissionSession 被归档，
   都不算完成。
-- 受托会话做完了但没有回报，委托会一直是 `in_progress`。
-- 投递失败会把 cache 记录置为 `failed`；重启后失败记录不会重建。受托会话执行过程
-  中的报错不会反映到委托状态，需要受托会话自己回报。
+- commissionSession 做完了但没有回报，委托会一直是 `in_progress`。
+- 投递失败会把 cache 记录置为 `failed`；重启后失败记录不会重建。commissionSession 执行过程
+  中的报错不会反映到委托状态，需要 commissionSession 自己回报。
 - **一轮只能回报一次。** 同一轮重复回报被拒绝。`guild_append` 在 `in_progress` 时只
   steering（不新开任务、轮次不变）；在 `completed` 时开下一轮并登记新的回报任务，所以
   下一个需要追踪的结果可以追加在同一会话里。`cancelled` / `failed` 的委托不能追加，
@@ -20,9 +20,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 回报载体
 
-- 默认（`reportDelivery: "auto"`/`"job"`）回报不产生用户消息：它结算委托方会话的
-  `guild-quest` 后台任务，结果由 `job_output` 一次性交出，`guild_collect` 可补读。
-- 任务归属于委托方会话，因此：该会话必须存活才能登记任务；会话被释放或宿主重启会
+- 默认（`reportDelivery: "auto"`/`"job"`）回报不产生用户消息：它结算 questClient 会话的
+  `guild-commission` 后台任务，结果由 `job_output` 一次性交出，`guild_collect` 可补读。
+- 任务归属于 questClient 会话，因此：该会话必须存活才能登记任务；会话被释放或宿主重启会
   取消任务（回报改走 `guild_collect`）；任务计入该会话的后台任务并发上限（默认
   10 个，与 bash 后台任务共用）；有未结算任务时该会话不可归档（Host 的归档准入）。
 - 插件代码经 HMR 热重载（`hmr.root` 指向本插件 `lib/`）不影响回报结算：结算句柄存放在
@@ -30,10 +30,10 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   修复之前的版本热重载过、或宿主 `jobs` 服务被替换，会留下**僵尸任务**——委托已
   `completed`、任务却仍 `running`：结算从未发生，因此完成通知也从未发出。
   识别：`guild_collect` 会在这种记录的 `note` 里点名仍处 `running` 的任务；
-  清理：委托方 `job_kill` 该任务是安全的——结算只向委托方会话日志写 `job/settled`
-  事件，不会改动决定 `completed` 的 `guild.quest` / `guild.report` 块（cancel 回调
-  只写释放前实例自己的内存 cache，当前视图由会话消息重建），代价是给委托方会话发
-  一条 killed 通知。不清理则该名额一直被占，直到委托方会话销毁时被自动取消。
+  清理：questClient `job_kill` 该任务是安全的——结算只向 questClient 会话日志写 `job/settled`
+  事件，不会改动决定 `completed` 的 `guild.commission` / `guild.report` 块（cancel 回调
+  只写释放前实例自己的内存 cache，当前视图由会话消息重建），代价是给 questClient 会话发
+  一条 killed 通知。不清理则该名额一直被占，直到 questClient 会话销毁时被自动取消。
 - 任务结算时若模型没有 `job_output(wait)`，Host 会投递一条 notice 唤醒会话。这
   不是用户消息，但仍是一条 fold 起来的会话行；不想要唤醒可在 tool-jobs 配置
   `completionDelivery: "quiet"`，代价是会话只有下次输入时才知道结果。
@@ -44,7 +44,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 模型选择
 
-- `guild_publish_quest` 的 `provider` / `model` / `reasoningEffort` 只作用于受托会话：
+- `guild_publish_commission` 的 `provider` / `model` / `reasoningEffort` 只作用于 commissionSession：
   优先 `agents.get(sessionId).model.select`，不改部署默认模型。
 - 模型参数只适用于**本地委托**；远端 publish 会拒绝它们，固定使用目标节点的部署默认
   模型，wire 上不带 `selection`。
@@ -61,35 +61,35 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 ## 消息与可见性
 
 - 回报文本刻意使用纯文本。`dsh-session:` URI 是会话引用：裸 id 会让接收 turn
-  解析失败，规范化 URI 会让受托会话的 surface 被反复注入委托人会话的后续 turn。
+  解析失败，规范化 URI 会让 commissionSession 的 surface 被反复注入 questClient 会话的后续 turn。
 - 7 个工具在所有会话都出现，即使当前会话用不上，也会增加提示词
   成本；每个 `execute()` 内的归属检查会拒绝误用。
 
 ## 权限与审批
 
-- 受托会话默认只读。需要写文件的工作要等用户在受托会话里切换权限。
+- commissionSession 默认只读。需要写文件的工作要等用户在 commissionSession 里切换权限。
 - `defaultPermissionPreset` 和显式 `sandboxPermission` 参数只在创建时写入一次；插件
   不会监控或回滚之后的权限变更。
 - 默认不弹确认卡，也没有按工作区的白名单。任何已注册工作区都可以作为目标，除非
   部署显式设置 `requireApproval: true`。
-- `requireApproval: true` 时，委托人会话的审批策略为 `never` 会拒绝委托（无法弹
+- `requireApproval: true` 时，questClient 会话的审批策略为 `never` 会拒绝委托（无法弹
   卡）。请为该 profile 设置 `requireApproval: false`，或把会话切到 `ask`。
 - 插件不会绕过沙箱或审批策略。它只写入初始权限，其余交给 Host。
 
 ## 归档与恢复
 
 - 启动时不扫描、不唤醒、不重放。用户必须明确要求继续未完成的委托。
-- 归档委托人会话会级联归档它的受托会话：插件订阅 `workspace/session-archived` 与
-  `workspace/session-stop`，并用 `{ stopActivity: true }` 归档受托会话。
+- 归档 questClient 会话会级联归档它的 commissionSession：插件订阅 `workspace/session-archived` 与
+  `workspace/session-stop`，并用 `{ stopActivity: true }` 归档 commissionSession。
 - `guild_resume` 用 `unarchiveSession` 取消归档并唤醒原会话；插件绝不会新建替代会话。
-- `guild_append` 拒绝已归档的受托会话，并提示改用 `guild_resume`（带 `questIds`）。
-- `guild_resume` 默认只恢复 `in_progress` 的委托；**显式传 `questIds` 时也接受
+- `guild_append` 拒绝已归档的 commissionSession，并提示改用 `guild_resume`（带 `commissionIds`）。
+- `guild_resume` 默认只恢复 `in_progress` 的委托；**显式传 `commissionIds` 时也接受
   `completed` 的委托**：只做归档恢复与唤醒（唤醒消息注明等待下一轮追加），不改状态、
   不开轮次、不登记回报任务。这打通了「completed + 归档 → append 开下一轮」的路径——
   append 要求先 resume，而 resume 此前只认未结轮次、未结轮次又只能由 append 打开，
   形成循环依赖。
-- `guild_resume` 跳过已在执行的受托会话，避免排队重复的继续消息。
-- 停止委托人 turn 不会停止受托会话。投递和回报使用不可取消信号；追加指令和继续操作
+- `guild_resume` 跳过已在执行的 commissionSession，避免排队重复的继续消息。
+- 停止 questClient turn 不会停止 commissionSession。投递和回报使用不可取消信号；追加指令和继续操作
   使用工具调用自己的信号。
 
 ## 跨机委托
@@ -100,16 +100,16 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   `fileTimeoutMs`：发送端预检、接收端再校验，blob 在 `blobTtlMs` 后清理。对端不接受
   文件时请求会明确报错，不会静默丢文件；本地客户端没有 `fileUploads` 时降级为只读路径
   清单。
-- **一次发布一个目标。** `remote`/`guildServer` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
+- **一次发布一个实现。** `remote`/`guildServer` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
   或竞价语义；这属于未来的公会服务。
-- **直连需要网络可达。** 发起端只做出站 HTTP/SSE，因此发起端在 NAT 后没问题；远端在
+- **直连需要网络可达。** questClient 只做出站 HTTP/SSE，因此 questClient 在 NAT 后没问题；远端在
   NAT 后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的服务中继。控制路由默认
   明文 HTTP；公网使用必须配 TLS 或反代。
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`。** `dsh web` 复用它的 HTTP 监听器；
   桌面版宿主自带的 web server 只在 loopback，必须配 `receiver.listen` 让插件新开一个固定
   LAN 端口；两者都没有的 headless/纯 `file://` 组合会记录不可用并禁用接收端。
-- **发起端需要 `sessionController`。** 没有 Session 服务的宿主不能发起或接收委托
-  （发现仍可用）；shipped `headless` profile 默认不挂载该服务，因此不能作为发起端。
+- **questClient 需要 `sessionController`。** 没有 Session 服务的宿主不能发起或接收委托
+  （发现仍可用）；shipped `headless` profile 默认不挂载该服务，因此不能作为 questClient。
   本机没有 `workspaceRegistry` 时，远端发布照常工作，本机发布会给出明确错误。
 - **离线不自动判失败。** 链路断开期间委托保持 `in_progress` 并带“远端离线/重连中”
   的 note；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
@@ -141,14 +141,14 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 - 委托文本与回报摘要没有插件层长度上限，长度由模型自行决定；宿主自身的工具输出
   策略仍会限制单次工具结果展示给模型的大小。
-- 需求留在受托会话日志里；摘要在 job 投递下留在受托会话的 `guild_report` 工具结果
-  里（prompt 投递下留在委托人会话的日志里）；委托元数据、`round`、`jobId` 与本地
-  委托的 `selection` 来自 `guild_publish_quest` / `guild_append` 结果里的结构化
-  `guild.quest` 块（经派生消息读取）。磁盘上只有两个受控缓存：接收端的幂等账本与
+- 需求留在 commissionSession 日志里；摘要在 job 投递下留在 commissionSession 的 `guild_report` 工具结果
+  里（prompt 投递下留在 questClient 会话的日志里）；委托元数据、`round`、`jobId` 与本地
+  委托的 `selection` 来自 `guild_publish_commission` / `guild_append` 结果里的结构化
+  `guild.commission` 块（经派生消息读取）。磁盘上只有两个受控缓存：接收端的幂等账本与
   文件 blob 存储（内容寻址、按 peer 隔离、带 TTL），都不承载委托状态。
 - 插件不追加自定义 Session 事件。未标记的事件类型会让会话在重启后拒绝加载。
 - 插件没有网络请求，只用 Node 内置模块。
-- 禁用插件不会删除受托会话或委托记录。受托会话是普通会话，会保留自己的状态；但
+- 禁用插件不会删除 commissionSession 或委托记录。commissionSession 是普通会话，会保留自己的状态；但
   插件禁用期间，公会的委托列表不可用。
 
 ## 范围

@@ -1,15 +1,15 @@
 ---
 name: guild-receive
-description: Acceptance policy for a remote guild quest that arrives on this machine from another DSH node — what to verify before starting, when to decline, and how to report or refuse. Load when a remote quest lands here or its delivered text asks for guild-receive.
+description: Acceptance policy for a remote guild commission that arrives on this machine from another DSH node — what to verify before starting, when to decline, and how to report or refuse. Load when a remote commission lands here or its delivered text asks for guild-receive.
 whenToUse: 本会话收到另一台机器的远端委托、被要求先加载 guild-receive，或用户问这台机器该不该接远端工作。
 ---
 
 # 远端接收策略
 
-另一台 DSH 通过 `guild_publish_quest` 把委托投递到这台机器上新建的普通会话时，先按本 skill
+另一台 DSH 通过 `guild_publish_commission` 把委托投递到这台机器上新建的普通会话时，先按本 skill
 判断接不接。这套规则按本机能力写，不要因为对方在等就临时放宽。
 
-## 谁是受托方
+## 谁是 questAgent
 
 接到委托的是这个会话所代表的智能：会话里的 agent、会话里的人，或两者协作。
 
@@ -33,7 +33,7 @@ profile 配置里；配置只决定哪些工作区**暴露**给对端（只有�
 
 | 信任节点 | 可发委托的工作区 |
 |---|---|
-| `hub`（开发机） | `w-video` |
+| `guild-server`（开发机） | `w-video` |
 | `winbox`（渲染机） | `w-audio`、`w-video` |
 
 覆盖方式（同名 skill 会覆盖随包版本，不需要改代码）：
@@ -58,7 +58,7 @@ profile 配置里；配置只决定哪些工作区**暴露**给对端（只有�
 2. **能力**：这个会话整体能否完成任务——agent 能调的工具与目录、人能提供的账号/授权/判断、
    两者协作能不能在要求内完成。缺的是本机根本没有的东西（GPU、特定账号、内网机器、
    未安装的工具链）且无法补上，就拒收。
-3. **权限**：本会话按**本机默认权限**启动；投递里写明的 `sandboxPermission` 只是发起端的**需求
+3. **权限**：本会话按**本机默认权限**启动；投递里写明的 `sandboxPermission` 只是 questClient 的**需求
    声明**，不是已授予的权限。任务确实需要更高权限时，先在本会话向人申请放行（受本机
    sandbox / approval 策略约束），拿不到就拒收；本机不再声明权限上限（旧
    `allowedPermissions` 已删除），不要先开工再补申请。
@@ -72,23 +72,23 @@ profile 配置里；配置只决定哪些工作区**暴露**给对端（只有�
 - `outcome: "declined"`
 - `summary`：具体原因（缺什么、为什么不能接），不要写“不合适”这类空话。
 
-一次拒收就结束这一轮；发起端会看到 `declined` 并保留记录，不会重试。
+一次拒收就结束这一轮；questClient 会看到 `declined` 并保留记录，不会重试。
 
 ## 接收
 
 1. 按任务要求完成工作，产物落在本机磁盘上。
-2. 报告纪律以委托正文 `quest` 为准：正文要求先给本会话的人确认时，确认后再
+2. 报告纪律以委托正文 `commission` 为准：正文要求先给本会话的人确认时，确认后再
    `guild_report`；正文没有要求时按正常的完成即报处理。
-3. `guild_report` 的 `artifacts` 写**本机绝对路径**；发起端只拿到路径与存在性/大小，
+3. `guild_report` 的 `artifacts` 写**本机绝对路径**；questClient 只拿到路径与存在性/大小，
    文件本身不会跨机传输。
-4. `summary` 写清改了什么、关键决定、以及需要发起端确认的事。
-5. 确实需要把文件本体交给发起端时，把绝对路径同时放进 `guild_report` 的 `files`：
-   本机/直连委托作为附件投递；guild-server 委托会先上传到 Hub，发起方再按描述符拉取。
+4. `summary` 写清改了什么、关键决定、以及需要 questClient 确认的事。
+5. 确实需要把文件本体交给 questClient 时，把绝对路径同时放进 `guild_report` 的 `files`：
+   本机/直连委托作为附件投递；guild-server 委托会先上传到 Guild Server，发起方再按描述符拉取。
    只回路径时用 `artifacts`。两边的文件大小上限都会生效；guild-server 的附件上传
    失败会让本次回报失败（委托保持未完成），不会静默降级成只发路径。
 
 ## 不要做的事
 
-- 不要因为“发起端在等”就跳过确认或跳过拒收直接开工。
+- 不要因为“questClient 在等”就跳过确认或跳过拒收直接开工。
 - 不要重复报告同一轮：同一 round 第二次 `guild_report` 会被拒绝。
 - 不要把私钥、token 或与任务无关的本机信息写进报告。

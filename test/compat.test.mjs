@@ -55,7 +55,7 @@ test('sessionState reports live flags and degrades to undefined', async () => {
   assert.equal(await sessionState({ state: async () => { throw new Error('gone') } }, 'S2'), undefined)
 })
 
-test('unarchiveSession wakes the contractor and propagates host failures', async () => {
+test('unarchiveSession wakes the agent and propagates host failures', async () => {
   let called
   assert.equal(await unarchiveSession({ unarchiveSession: id => { called = id } }, 'S2'), true)
   assert.equal(called, 'S2')

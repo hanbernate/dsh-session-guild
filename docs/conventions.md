@@ -1,0 +1,102 @@
+# 项目规范
+
+本规范适用于 `dsh-session-guild` 的 `0.0.x` 公测期，是术语、模块、工具契约、兼容策略与验证流程的统一口径。新代码、测试、文档、commit message 和对外说明都按本页执行。
+
+## 术语
+
+| 概念 | 英文标识 | 中文 | 说明 |
+|---|---|---|---|
+| 委托任务 | **commission** / `commissionId` | 委托 | 不再使用 `quest` 作为任务名词 |
+| 委托方 | **questClient**，简称 **client** | 委托方 | 发起委托的会话；其会话 id 是 `clientSessionId` |
+| 处理方 agent | **questAgent**，简称 **agent** | 处理方 | `remote.role` 的值是 `"agent"`，不是 `"contractor"` |
+| 承接会话 | **commissionSession** / `commissionSessionId` | 承接会话 | agent 工作的普通会话 |
+| 契约实现 | **implementation** | 契约实现 | 提供某个操作契约的实现，例如 local / remote / guild-server |
+| 契约模块 | **contracts** | 契约模块 | 代码目录是 `lib/contracts/`；不再是 `lib/targets/` |
+| Guild Server | **Guild Server** | Guild Server | 文档与对外说明一律写 Guild Server，不写 Hub |
+
+命名边界：
+
+- `target` 只表示“目标工作区 / 目标节点 / 目标机器”这类目的地；不要用它指代契约实现。
+- `guild-server` 是模型可见的 implementation label/kind，保留小写连字符；`guildServer[]` 是配置键。
+- 节点 id 示例（如 `guild-hub`、`hub-dev`）是配置值，不是服务名；中文/英文说明仍写 Guild Server。
+- 禁止的旧名：`guild.quest`、`guild_publish_quest`、`guild_list_quests`、`questId`、`questIds`、`contractor`、`contractorSessionId`、`targetKind`、`target` 参数、`registerTarget()`、`listTargets()`、`lib/targets/`。
+
+## 模块与契约
+
+- `lib/contracts/` 是契约模块：实现注册表、操作契约、执行上下文、内置实现适配。
+- `lib/tools/` 只做入口定义、参数校验、记录归属校验、分派与 output 渲染，不直接 import 某个实现的具体实现。
+- `lib/local/`、`lib/remote/`、`lib/guild-server/` 是三个内置实现。
+- 对外服务：
+
+```js
+ctx.sessionGuild.registerImplementation(descriptor)
+ctx.sessionGuild.listImplementations()
+```
+
+- 实现描述符的 `kind` 是稳定标识，写进委托记录；`label` 是模型可见的 `implementation` 参数值；两者都必须全局唯一。
+- 新增实现或新增操作时，同步更新输出 schema、`output.render`、文档与测试；不要在工具入口写目标专属分支。
+
+## 工具输入输出
+
+工具名：
+
+- `guild_list_workspaces`
+- `guild_publish_commission`
+- `guild_list_commissions`
+- `guild_collect`
+- `guild_append`
+- `guild_resume`
+- `guild_report`
+
+参数约定：
+
+- `guild_publish_commission` 的 `implementation` 可选，默认 `local`；枚举来自已注册且实现 `publish` 的实现。其他参数：`workspace`、`commission`、`title`、`sandboxPermission`、`files`、`provider` / `model` / `reasoningEffort`、`group` / `access`。
+- `guild_append` 只用 `commissionId` 定位委托，参数：`commissionId`、`message`、`files`；不再接受 `sessionId`。
+- `guild_collect` 用 `commissionId`；`guild_resume` 用 `commissionIds`。
+- `guild_list_workspaces` 每行带 `implementation`，汇总数组是 `implementations`。
+
+公开返回（questClient 可见）：
+
+- `guild_publish_commission`：`commissionId`、`commissionSessionId?`、`workspace`、`notes`，可选 `files`（`name`/`bytes`）、`jobId` 与 `extra`。
+- `guild_append`：`delivered`、`running`、`commissionId`、`commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`files?`、`extra?`。
+- `extra` 收拢各实现特有字段：`sandboxPermission`、`group`、`access`、`selection`。`guild-server` 实现不把请求的 `sandboxPermission` 当作已授予值返回。
+- `status`、`round` 不是 publish 的公开返回字段；publish 后状态由 `guild_list_commissions` / `guild_collect` 读取，幂等重放的状态写在 `notes`。
+- `clientSessionId`、`path`、`implementation`、`peer`/`peerName`、文件 `digest`/`sha256` 等内部字段不进入公开 output schema，也不进入第一段自然语言回执。
+- 第一段回执直接包含 `commissionId`；持久化记录 `{"kind":"guild.commission",…}` 由 `projectContent` 在回执之后追加，不在 `output.schema` 中，供 Session 重建 cache。
+
+持久化记录：
+
+- 块类型是 `guild.commission` / `guild.report`。
+- `guild.commission` 块字段包括 `commissionId`、`commissionSessionId`、`implementation`、`workspace`、`workspacePath`、`sandboxPermission`、`delivery`、`round`、`jobId`、`selection`、`group`/`access`、`remote`、`files`（含 `sha256`）。
+- `remote.role` 是 `client` 或 `agent`。
+
+## 协议与兼容
+
+- 公测期协议路径固定为 **`/guild-remote/v1`**，不升级 v2。
+- 资源与事件使用新名：`/commissions`、`/commissions/{commissionId}/...`、`commission.assigned|appended|reported|resumed`、`blob.uploaded`。
+- 改名不保留旧名兼容：不提供 `/quests`、`guild.quest`、`contractor*`、`targetKind`、旧工具名或旧参数名；旧节点 / 旧记录必须升级或重新发布。
+- 记录必须带 `implementation`；缺少该字段不参与分派，也不从 `remote` 等旧字段推断实现。
+- 插件与 `guild-server-community` 需要同版本升级；协议不一致时在协议校验或路由处明确失败。
+- commit/发布说明里如果提到破坏性改名，使用 `!`（例如 `refactor!:`）并列出新旧对应关系。
+
+## 文档与写作
+
+- `docs/` 保持中文；`README.md` 与 `README.zh-CN.md` 的术语和字段要保持同步。
+- 术语表：commission（委托）、questClient/client（委托方）、questAgent/agent（处理方）、commissionSession（承接会话）、implementation（契约实现）、Guild Server。
+- 文档中不要用“目标扩展”“目标注册表”“Hub”指代契约实现或 Guild Server；需要表达目的地时再用“目标工作区 / 目标节点”。
+- 每个模块文档的 `lib/...` 路径、函数名、字段名必须与代码一致；改名时全项目搜索并清理链接。
+- 文档不记录临时验证路径（`tmp/`）；一次性验证报告写进测试 checkout 的临时目录并删除，正式结论写入 `COMPATIBILITY.md` 或模块文档。
+
+## 验证与发布
+
+```bash
+cd <repo>/0.0.x
+npm run check
+npm test
+```
+
+- 改插件代码后在独立测试 checkout（`/home/liumenghan/deepseek-harness-test`）的隔离 `DSH_HOME`、非 3080 端口启动实例验证；不要直接改生产 checkout 或生产 profile。
+- 用真实宿主验证至少覆盖：插件激活、`GET /guild-remote/v1/identity`、签名 `GET /guild-remote/v1/health`。
+- 验证通过并得到用户确认后，再由 `plugin_manager` 重新启用 `include:session-guild` 让当前服务加载新插件；不要重启生产服务进程。
+- 每次验证的临时实例、端口、`tmp/compat/<run>` 与 `.script/<run>` 在收尾时停止/删除。
+- 当前 DSH 层仍需满足 `COMPATIBILITY.md` 记录的宿主版本约束；host 契约探测失败应降级而不是抛异常。

@@ -1,47 +1,47 @@
 /**
- * Workspace guild: publish a quest in one DSH workspace to a fresh
+ * Workspace guild: publish a commission in one DSH workspace to a fresh
  * ordinary Session that belongs to another workspace, keep it in a rebuildable
- * in-memory cache, and let the contractor report back so the client can continue.
+ * in-memory cache, and let the agent report back so the client can continue.
  *
  * This entry point owns the composition:
  * - `createHost` exposes the optional Cordis services lazily.
  * - `createRuntime` wires the shared helpers once per plugin instance.
  * - `lib/tools/*.js` holds the public entry tool definitions; each one dispatches
- *   through the target registry in `lib/targets/`.
+ *   through the implementation registry in `lib/contracts/`.
  * - `lib/shared/*` holds the dependencies those implementations share.
  * - `lib/tools/register.js` owns the tool set and its registration lifecycle.
  * - `lib/shared/skills.js` owns the bundled skills (`guild-workflow`, `guild-remote`,
  *   `guild-receive`): they ship inside this package and are registered on
  *   `ctx.skills` at apply time, so installing the plugin installs the guidance
  *   and disabling it removes the guidance again.
- * - `lib/shared/models.js` owns per-quest model selection (Agent-level first, the
+ * - `lib/shared/models.js` owns per-commission model selection (Agent-level first, the
  *   deployment-default-rewriting `selectModel` only as a reported fallback).
- * - `lib/targets/` owns target registration, dispatch lookup and the public
+ * - `lib/contracts/` owns implementation registration, dispatch lookup and the public
  *   `sessionGuild` service; `local`, `remote` and `server` are the three
  *   bundled extensions registered there.
- * - `lib/remote/*` is the direct plugin↔plugin target (routes, ledger,
- *   receiver); `lib/guild-server/*` is the guild-api target; HTTP/SSE
+ * - `lib/remote/*` is the direct plugin↔plugin implementation (routes, ledger,
+ *   receiver); `lib/guild-server/*` is the guild-api implementation; HTTP/SSE
  *   transport, push inbox and auth/policy live in `lib/shared/*`.
  * - `lib/tools/register.js` owns the tool set and the mount/event subscriptions.
  *
  * State model (see docs/architecture.md):
- * - The plugin persists no quest state, with two exceptions: a receiver keeps a
- *   tiny `questId -> sessionId` idempotency ledger so a retried remote publish
+ * - The plugin persists no commission state, with two exceptions: a receiver keeps a
+ *   tiny `commissionId -> sessionId` idempotency ledger so a retried remote publish
  *   cannot create a second Session, and a bounded, content-addressed blob cache
  *   (`$DSH_HOME/session-guild/blobs`) carries file bytes between the two
  *   requests a peer transfer needs. The Session's derived messages remain the
- *   source of truth: the `guild_publish_quest` / `guild_append` results
- *   carry structured `guild.quest` blocks (with `targetKind`, `round`, `jobId`, `delivery`,
- *   and `selection` when a local quest named a model), `guild_report` carries a
+ *   source of truth: the `guild_publish_commission` / `guild_append` results
+ *   carry structured `guild.commission` blocks (with `implementation`, `round`, `jobId`, `delivery`,
+ *   and `selection` when a local commission named a model), `guild_report` carries a
  *   `guild.report` block with the round and summary, and only a legacy
- *   `prompt`-delivered report is also a `report:<questId>` (or `:r<n>`) user
+ *   `prompt`-delivered report is also a `report:<commissionId>` (or `:r<n>`) user
  *   message. Rebuild folds these blocks in message order.
  * - `lib/shared/cache.js` keeps the records in memory and rebuilds them on demand
  *   after a restart from `Session.deriveMessages()` — no log scan.
- * - Quest status is independent of the contractor Session's state: `in_progress`
- *   until the contractor's model calls `guild_report`, even when it is
+ * - Commission status is independent of the agent Session's state: `in_progress`
+ *   until the agent's model calls `guild_report`, even when it is
  *   idle, waiting for permission, interrupted, or archived.
- * - Nothing resumes on startup. `guild_resume` restores an archived contractor
+ * - Nothing resumes on startup. `guild_resume` restores an archived agent
  *   with `unarchiveSession` (never a new Session) and wakes it.
  *
  * The plugin is dependency free (Node builtins only). It touches host services
@@ -64,7 +64,7 @@ import { createPermissions } from './lib/shared/permissions.js'
 import { createRegistration, mountQuestTools } from './lib/tools/register.js'
 import { createSessions } from './lib/shared/sessions.js'
 import { mountGuildSkills } from './lib/shared/skills.js'
-import { createQuestCache } from './lib/shared/cache.js'
+import { createCommissionCache } from './lib/shared/cache.js'
 import { createEventBus } from './lib/shared/bus.js'
 import { createPeerInbox } from './lib/shared/inbox.js'
 import { loadOrCreateIdentity } from './lib/shared/keys.js'
@@ -76,18 +76,18 @@ import { guildServerTarget } from './lib/guild-server/client.js'
 import { createAuthProvider } from './lib/shared/auth.js'
 import { createPermissionPolicy } from './lib/shared/policy.js'
 import { createRemoteControl, mountRemoteControl } from './lib/remote/receiver.js'
-import { createQuestJobs } from './lib/shared/quest-jobs.js'
+import { createQuestJobs } from './lib/shared/commission-jobs.js'
 import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
 import { createWorkspaces } from './lib/shared/workspaces.js'
 import { commitSignal } from './lib/shared/signals.js'
-import { createTargetRegistry, createTargetService } from './lib/targets/registry.js'
-import { registerBuiltinTargets } from './lib/targets/builtins.js'
+import { createImplementationRegistry, createImplementationService } from './lib/contracts/registry.js'
+import { registerBuiltinImplementations } from './lib/contracts/builtins.js'
 
 export const name = 'session-guild'
 
 /**
  * `tools` and the DSH permission-presets service are required. The Session
- * services are injected separately before the quest tools mount.
+ * services are injected separately before the commission tools mount.
  */
 export const inject = ['tools', 'permissionPresets']
 
@@ -131,12 +131,12 @@ function createRuntime(ctx, settings) {
   const sessions = createSessions({ host })
   const permissions = createPermissions({ ctx, settings, host })
   const models = createModels({ host, ctx })
-  const cache = createQuestCache()
+  const cache = createCommissionCache()
   const bus = createEventBus()
   const receiver = settings.receiver
   // Outbound identity: one private key (Ed25519 or RSA per the top-level
   // `auth`). The key is loaded even when the receiver route is off, because
-  // this node may still call targets.
+  // this node may still call implementations.
   let identity
   // No key is created on a profile that uses neither side of the remote link,
   // nor on one whose `auth` failed validation (settings.auth === null): an
@@ -158,14 +158,14 @@ function createRuntime(ctx, settings) {
         fingerprint: key.fingerprint,
       }
     } catch (error) {
-      ctx.logger?.warn?.(`session-guild: signing identity is unavailable; remote quests are disabled: ${String(error)}`)
+      ctx.logger?.warn?.(`session-guild: signing identity is unavailable; remote commissions are disabled: ${String(error)}`)
     }
   }
   const peers = createPeers({ settings, workspaces, identity })
   // File storage. The receiver needs it to hold bytes a peer staged before a
-  // quest is accepted; an initiating node needs it to pull guild-server
-  // attachments (`quest.assigned.files` on the receiving side,
-  // `quest.reported.files` on the initiating side). A direct publisher still
+  // commission is accepted; an initiating node needs it to pull guild-server
+  // attachments (`commission.assigned.files` on the receiving side,
+  // `commission.reported.files` on the initiating side). A direct publisher still
   // downloads report files to a temporary path.
   const blobs = receiver?.enabled === true || (settings.guildServer?.length ?? 0) > 0
     ? createBlobStore({
@@ -207,8 +207,8 @@ function createRuntime(ctx, settings) {
         defaultPermissionPreset: settings.defaultPermissionPreset,
       })
     : undefined
-  // The receiving side of a guild-server quest uses the same session-creation
-  // path as the direct receiver: the hub pushes `quest.assigned` over the
+  // The receiving side of a guild-server commission uses the same session-creation
+  // path as the direct receiver: the Guild Server pushes `commission.assigned` over the
   // outbound event link and this control applies it locally.
   const serverControl = receiver?.enabled === true && auth !== undefined && ledger !== undefined && policy !== undefined
     ? createRemoteControl({
@@ -227,19 +227,19 @@ function createRuntime(ctx, settings) {
         identity,
       })
     : undefined
-  const questJobs = createQuestJobs({
+  const commissionJobs = createQuestJobs({
     ctx,
     host,
     settings,
     cache,
-    // A cancelled direct quest asks the peer to stop its turn; the local
-    // controller has no session with that id. A guild-server quest has no
+    // A cancelled direct commission asks the peer to stop its turn; the local
+    // controller has no session with that id. A guild-server commission has no
     // cancel route in v1: the job is dropped locally and the remote turn is not
-    // touched (a quest only ends with completed or declined).
+    // touched (a commission only ends with completed or declined).
     cancelRemote: record => {
       const peer = peers.peerOfRecord(record)
-      if (peers.targetKindOf(peer) === 'server') return undefined
-      const body = { questId: record.id, sessionId: record.contractorSessionId }
+      if (peers.implementationOfPeer(peer) === 'server') return undefined
+      const body = { commissionId: record.id, sessionId: record.commissionSessionId }
       return directTarget.cancel(peer, record.id, body, identity)
     },
   })
@@ -248,23 +248,23 @@ function createRuntime(ctx, settings) {
     settings,
     peers,
     cache,
-    questJobs,
+    commissionJobs,
     identity,
     host,
     serverControl,
     blobs,
     statusOf: record => {
       const peer = peers.peerOfRecord(record)
-      return peers.targetKindOf(peer) === 'server'
+      return peers.implementationOfPeer(peer) === 'server'
         ? guildServerTarget.status(peer, record, {}, identity)
         : directTarget.status(peer, record, {}, identity)
     },
-    reconcileQuests: (peer, items) => peers.targetKindOf(peer) === 'server'
+    reconcileQuests: (peer, items) => peers.implementationOfPeer(peer) === 'server'
       ? guildServerTarget.reconcile(peer, items, identity)
       : directTarget.reconcile(peer, items, identity),
   })
-  /** Observation only; it never changes quest state. */
-  const observeContractor = async sessionId => {
+  /** Observation only; it never changes commission state. */
+  const observeCommissionSession = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)
     const state = await sessionState(host.controller(), sessionId, commitSignal())
     const live = await sessions.liveSession(sessionId)
@@ -280,7 +280,7 @@ function createRuntime(ctx, settings) {
     permissions,
     models,
     cache,
-    questJobs,
+    commissionJobs,
     peers,
     inbox,
     blobs,
@@ -290,7 +290,7 @@ function createRuntime(ctx, settings) {
     policy,
     bus,
     serverControl,
-    observeContractor,
+    observeCommissionSession,
   }
 }
 
@@ -305,18 +305,18 @@ export function apply(ctx, config = {}) {
     for (const message of settings[section] ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
   }
   const runtime = createRuntime(ctx, settings)
-  // Target extensions are registered before the tools mount. The public
+  // Implementations are registered before the tools mount. The public
   // service only exposes registration and metadata; dispatch stays internal.
-  const targets = createTargetRegistry({ logger: ctx.logger })
-  runtime.targets = targets
-  const disposeBuiltins = registerBuiltinTargets({ registry: targets, runtime })
+  const implementations = createImplementationRegistry({ logger: ctx.logger })
+  runtime.implementations = implementations
+  const disposeBuiltins = registerBuiltinImplementations({ registry: implementations, runtime })
   ctx.effect(() => disposeBuiltins)
-  const targetService = createTargetService(targets)
+  const implementationService = createImplementationService(implementations)
   if (typeof ctx.provide === 'function') {
-    ctx.provide('sessionGuild', targetService)
+    ctx.provide('sessionGuild', implementationService)
   } else {
     // Plain test/mock contexts may not implement Cordis provisioning.
-    ctx.sessionGuild = targetService
+    ctx.sessionGuild = implementationService
   }
   // Bundled guidance follows the plugin's own lifecycle: registering the
   // provider is enough, nothing is copied into a skills directory. A profile
@@ -327,7 +327,7 @@ export function apply(ctx, config = {}) {
   const registration = createRegistration({ ctx, runtime })
 
   // The peer event links run for the plugin's lifetime. They are what turns a
-  // reported quest into a job settlement without polling.
+  // reported commission into a job settlement without polling.
   ctx.effect(() => {
     runtime.inbox.start()
     return () => runtime.inbox.close()
@@ -354,9 +354,9 @@ export function apply(ctx, config = {}) {
     return () => dispose()
   })
 
-  // The quest tools need the Session services. Waiting for them here keeps a
+  // The commission tools need the Session services. Waiting for them here keeps a
   // slow service from being probed before it is composed.
-  // Only the Session controller is required to mount the quest tools: a
+  // Only the Session controller is required to mount the commission tools: a
   // headless/remote-only publisher may compose no local workspace registry, and
   // remote publishing must still work. A local publish then fails inside its
   // own `workspaceRegistry is not mounted` message, which is the truthful

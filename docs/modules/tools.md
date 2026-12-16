@@ -77,12 +77,15 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   授予值）。`status`、`round` 不再作为发布结果的字段：发布后状态由 `guild_list_commissions`
   / `guild_collect` 反映，幂等重放的状态写在 `notes` 里。`clientSessionId`、`path`、
   `implementation`、`peer`/`peerName`、文件 `digest`/`sha256` 等内部字段也不再出现在输出
-  的 schema 或第一段回执中。questClient = 发起委托的会话（questClient/questAgent 是角色名，
+  的 schema 或工具结果 JSON 中。questClient = 发起委托的会话（questClient/questAgent 是角色名，
   简称 client/agent）；承接委托的会话 = commissionSession。
 - **持久化记录**：完整旧字段仍保存在工具结果的第二段 `{"kind":"guild.commission",…}` 文本块。
-  它由工具的 `projectContent` 在回执之后附加，不在 `output.schema` 里；`Session.deriveMessages()`
+  它由工具的 `projectContent` 在结果 JSON 之后附加，不在 `output.schema` 里；`Session.deriveMessages()`
   仍从该块重建 cache，因此 `implementation`、`clientSessionId`、`workspacePath`、`round`、
   `delivery`、`remote` 等内部字段没有真正消失，只是不再作为 questClient 可见的返回字段。
+- **用户向说明**：`guild_publish_commission` / `guild_append` 的 `output.render` 只返回结果对象的
+  紧凑 JSON，不生成插件的自然语言回执；模型需要在自己的回复里用用户语言说明委托 id、目标工作区、
+  文件、回报任务和 `notes` 等结果，不要把 JSON 原样当作给用户的摘要。
 - **ACL 与 sandbox 权限是两套概念。** `group` 是接收 ACL 组（可省略；server 解析为
   owner 主 group，响应/状态返回有效值；owner 无主 group 或歧义时由 server 要求显式
   指定）。`access` 默认 750（owner rwx / 有效 group r-x / other ---）；直连没有 group，
@@ -226,7 +229,7 @@ questClient/commissionSession id、工作区、路径、权限、轮次、回报
   `guild_collect` 读取。工具结果会带一条 `note` 区分两种情况：任务仍 `running`
   只是句柄丢了（插件热重载或替换 `jobs` 服务会重建实例、丢掉旧句柄；名额仍被占用，
   questClient 可 `job_kill` 释放），或任务已不存在/已终止（重启、owner 释放、被终止）。
-  工具描述要求 commissionSession 把这类警告一并写进摘要，questClient 从回执里就能看到。
+  工具描述要求 commissionSession 把这类警告一并写进摘要，questClient 从回报摘要里就能看到。
   旧的 `prompt` 委托保持原来的消息投递。
 - 回报文本（仅 `prompt` 模式）是纯文本，刻意避免 Host 的 `dsh-session:` 引用形式：
   裸 id 会让接收 turn 解析失败，而规范化 URI 会让 commissionSession 的 surface 被反复注入

@@ -81,6 +81,7 @@ import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
 import { createWorkspaces } from './lib/shared/workspaces.js'
 import { commitSignal } from './lib/shared/signals.js'
 import { createImplementationRegistry, createImplementationService } from './lib/contracts/registry.js'
+import { createImplementationContext } from './lib/contracts/context.js'
 import { registerBuiltinImplementations } from './lib/contracts/builtins.js'
 
 export const name = 'session-guild'
@@ -305,7 +306,10 @@ export function apply(ctx, config = {}) {
   const runtime = createRuntime(ctx, settings)
   // Implementations are registered before the tools mount. The public
   // service only exposes registration and metadata; dispatch stays internal.
-  const implementations = createImplementationRegistry({ logger: ctx.logger })
+  const implementations = createImplementationRegistry({
+    logger: ctx.logger,
+    contextFactory: entry => createImplementationContext({ runtime, entry }),
+  })
   runtime.implementations = implementations
   const disposeBuiltins = registerBuiltinImplementations({ registry: implementations, runtime })
   ctx.effect(() => disposeBuiltins)

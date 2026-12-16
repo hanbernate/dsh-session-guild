@@ -47,7 +47,9 @@ ctx.sessionGuild = {
 
 ## 操作契约
 
-每个操作接收 `(request, context)`。缺少某项操作时，对应工具会给出“该实现不支持此操作”的错误，不会静默改走其他实现。
+每个操作接收 `(request, { createContext })`。工具入口只传 `request`，不构造执行上下文；实现
+需要插件提供的共享能力时，调用 `createContext()` 取得执行上下文（见下文），不需要时不调用。
+缺少某项操作时，对应工具会给出“该实现不支持此操作”的错误，不会静默改走其他实现。
 
 | 操作 | `request` | 对应工具步骤 |
 |---|---|---|
@@ -59,21 +61,32 @@ ctx.sessionGuild = {
 | `resume` | `{ record, exec }` | `guild_resume` |
 | `report` | `{ record, args, exec }` | agent 端的 `guild_report`；只有本节点会接收该实现的委托时才需要 |
 
-`publish` 返回内部发布结果，至少包含 `commissionId`、`workspace`、`notes`，并可携带
-`sessionId`、`path`、`clientSessionId`、`round`、`peer`/`peerName`、`sandboxPermission`、
-`selection`、`files`、`group`/`access`、`jobId` 等字段。core 负责把它投影成 questClient 可见的
-输出（`commissionId`、`commissionSessionId?`、`workspace`、`extra?`（内含 `sandboxPermission?`、
-`group?`/`access?`、`selection?`）、`files?`、`jobId?`、`notes`），并在回执之后追加持久化
-的 `guild.commission` 记录块。`append` 返回内部结果（`delivered`、`running`、`commissionId`、
-`round`、`delivery`、`jobId?`、`note?`、`files?` 加上述实现特有字段），core 用同一套
-`extra` 投影。实现不要返回自定义的渲染结果，实现特有说明放在 `notes`/`note` 里。
-`implementation` 由 core 写入内部记录，实现不需要自己伪造归属。
+`publish` 返回 `{ pendingRecord, result }`：
+
+- `pendingRecord` 是等待工具生成持久化记录块的内部结果，至少包含 `commissionId`、`workspace`、`notes`，并可携带
+  `sessionId`、`path`、`clientSessionId`、`round`、`peer`/`peerName`、`sandboxPermission`、
+  `selection`、`files`、`group`/`access`、`jobId` 等字段。注册表在返回给工具前把当前实现的
+  `kind` 写入它的 `implementation`；工具用它构造并在结果 JSON 之后追加持久化的 `guild.commission`
+  记录块。
+- `result` 是各实现已经投影好的 questClient 可见结果：`commissionId`、
+  `commissionSessionId?`、`workspace`、`extra?`（内含 `sandboxPermission?`、`group?`/`access?`、
+  `selection?`）、`files?`、`jobId?`、`notes`。core 检查 `result` 与 `pendingRecord` 的
+  `commissionId` 一致后直接把它作为工具输出返回，不再替实现做字段投影。
+
+`append` 同样返回 `{ pendingRecord, result }`：`pendingRecord` 包含 `delivered`、`running`、`commissionId`、
+`round`、`delivery`、`jobId?`、`note?`、`files?` 加上述实现特有字段；`result` 是已经按
+`guild_append` 输出形状投影好的结果（`delivered`、`running`、`commissionId`、
+`commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`extra?`、`files?`）。
+实现不要返回自定义的渲染结果，实现特有说明放在 `notes`/`note` 里。
+`implementation` 由注册表在返回 `pendingRecord` 时写入，实现不需要自己伪造归属。
 
 `listWorkspaces` 返回 `{ workspaces, peers?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`。core 会合并所有实现的结果，并为每行标上来源实现的 `implementation` 标签。
 
 ## 执行上下文
 
-`context` 是插件提供的受支持 API，不是内部 `runtime`：
+`context` 是插件提供的受支持 API，不是内部 `runtime`。操作第二参数里的 `createContext`
+是注册表为当前实现绑定的工厂：实现调用它才创建上下文，且上下文的 `kind`/`label` 与记录归属
+校验固定指向该实现，不能被用来冒充其他实现。测试或不依赖共享能力的实现无需调用它。
 
 | 成员 | 说明 |
 |---|---|
@@ -118,5 +131,5 @@ ctx.sessionGuild = {
 ## 第一阶段不做的
 
 - 不支持实现自定义 `guild_publish_commission` 参数或自定义工具名；实现特有配置放在实现自己的插件 Config 中。
-- 不支持实现自定义模型可见渲染或输出 schema；实现特有信息使用 `note`。
+- 不支持实现自定义工具输出 schema 或渲染函数；实现按公共输出形状返回已投影结果，特有说明使用 `notes`/`note`。
 - 注册表不管理实现自己的接收路由、SSE 链路或凭据；这些由实现的插件生命周期负责。

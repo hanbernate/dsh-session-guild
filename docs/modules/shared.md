@@ -33,8 +33,8 @@
 | `lib/shared/protocol.js` | 错误类型、错误码、跨平台 workspace 匹配。 |
 | `lib/shared/blobs.js` | 内容寻址的文件 blob 存储（按 peer 命名空间，TTL 清理）。 |
 | `lib/shared/bus.js` | 报告事件总线（`guild_report` → SSE 订阅者）。 |
-| `lib/shared/client-view.js` | questClient 可见投影辅助：`publicFiles`（只留 `name`/`bytes`）、`extraFields`（`sandboxPermission`/`group`/`access`/`selection` 收进 `extra`；guild-server 不带 `sandboxPermission`）。publish 与 append 共用。 |
-| `lib/shared/publish-render.js` | 从内部 publish 结果构造持久化的 `guild.commission` 记录块（由工具的 `projectContent` 附加，不含 questClient 可见回执）。 |
+| `lib/shared/client-view.js` | questClient 可见投影辅助：`publicFiles`（只留 `name`/`bytes`）、`extraFields`（`sandboxPermission`/`group`/`access`/`selection` 收进 `extra`，调用方决定是否带上 `sandboxPermission`——guild-server 只上报请求提示，会传 `sandboxPermission: false`）。各实现的 publish/append `clientResult` 自行调用并产出已投影结果。 |
+| `lib/shared/publish-render.js` | 从内部 publish 结果构造持久化的 `guild.commission` 记录块（由工具的 `projectContent` 附加在工具结果 JSON 之后）。 |
 | `lib/shared/report-common.js` | 报告产物探测、结算 note、产物文本。 |
 | `lib/shared/retry.js` | guild-server 文件路由的传输级重试：只重试 5xx / timeout / unreachable，4xx 是决定、不重试；最终错误照常交给调用方。 |
 | `lib/shared/skills.js` | 随包内置三个 skill（`guild-workflow` / `guild-remote` / `guild-receive`）的 provider：`apply()` 注册到 `ctx.skills`，禁用时移除；profile 没有 skill registry 时只告警。 |

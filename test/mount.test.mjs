@@ -221,7 +221,7 @@ test('a publish result exposes only delegator fields and unknown implementations
   assert.deepEqual(Object.keys(tool.output.schema.properties.extra.properties).sort(), ['access', 'group', 'sandboxPermission', 'selection'])
   const receipt = tool.output.render({ workspace: 'beta', commission: 'x' }, published)
   assert.equal(receipt.length, 1)
-  assert.match(receipt[0].text, new RegExp(published.commissionId))
+  assert.deepEqual(JSON.parse(receipt[0].text), published)
   const content = tool.projectContent({}, { isError: false, value: published, content: receipt }) ?? receipt
   const block = content.map(item => {
     try { return JSON.parse(item.text) } catch { return undefined }
@@ -276,11 +276,13 @@ test('a third-party plugin registers an implementation through sessionGuild and 
     kind: 'acme',
     label: 'acme',
     description: 'Acme cloud',
-    listWorkspaces: async (_request, context) => {
+    listWorkspaces: async (_request, { createContext }) => {
+      const context = createContext()
       assert.equal(context.kind, 'acme')
       return { workspaces: [{ id: 'w-acme', title: 'Acme', current: false, ref: 'acme-w' }] }
     },
-    publish: async ({ args, exec }, context) => {
+    publish: async ({ args, exec }, { createContext }) => {
+      const context = createContext()
       seen.push({ kind: context.kind, label: context.label, commission: args.commission })
       const commissionId = `q-acme-${++sequence}`
       const commissionSessionId = sequence === 1 ? 'S2' : `S-acme-${sequence}`
@@ -297,7 +299,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
         delivery: 'prompt',
         round: 1,
       })
-      return {
+      const pendingRecord = {
         commissionId,
         sessionId: commissionSessionId,
         clientSessionId: String(exec.agent.session.id),
@@ -308,10 +310,21 @@ test('a third-party plugin registers an implementation through sessionGuild and 
         round: 1,
         notes: ['acme implementation'],
       }
+      return {
+        pendingRecord,
+        result: {
+          commissionId,
+          ...(commissionSessionId === '' ? {} : { commissionSessionId }),
+          workspace: String(args.workspace),
+          extra: { sandboxPermission: 'read-only' },
+          notes: ['acme implementation'],
+        },
+      }
     },
     observe: async () => ({ archived: false, running: false }),
     refresh: async () => undefined,
-    report: async ({ record, args }, context) => {
+    report: async ({ record, args }, { createContext }) => {
+      const context = createContext()
       await context.commissions.patch(record.id, {
         status: 'completed',
         summary: String(args.summary),

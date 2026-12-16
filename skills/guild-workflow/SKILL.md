@@ -51,6 +51,11 @@ questAgent 是一个人、一个 agent，或者同一个会话里的人和 agent
 | `guild_resume` | questClient | 重启/归档后：恢复 commissionSession 并唤醒，不新建会话 |
 | `guild_report` | agent 端 | 收尾：完成或拒收，一轮一次 |
 
+`guild_publish_commission` 与 `guild_append` 的工具结果是紧凑的结构化 JSON，插件不生成用户向的自然语言回执。
+调用成功后，由你在回复中用**用户当前使用的语言**说明结果：委托 id、目标工作区、随委托投递的文件、
+是否登记了后台回报任务（`jobId`；没有就用 `guild_collect` 读取），以及结果里的 `notes` / `note` 提醒；
+不要直接把 JSON 原样贴给用户，也不要假设用户能读懂 `notes` 的原始语言。
+
 ## 计划：先拆并行，再排串行
 
 委托之间天然独立：各有会话、记录、`round` 和回报 job，一封的进度不会推进或阻塞另一封。

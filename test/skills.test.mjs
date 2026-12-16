@@ -115,7 +115,7 @@ test('an invalid skill is omitted with one warning and never breaks the catalog'
   const candidates = await provider.list({})
   assert.deepEqual(candidates.map(candidate => candidate.name), ['good'])
   assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /skill "broken" is unavailable/)
+  assert.match(warnings[0], /skill "broken" 不可用/)
 
   const broken = { name: 'broken', locator: { name: 'broken' } }
   assert.equal(await provider.get(broken), undefined)
@@ -123,11 +123,11 @@ test('an invalid skill is omitted with one warning and never breaks the catalog'
 })
 
 test('the frontmatter parser rejects unknown keys, repeated keys, and missing values', () => {
-  assert.throws(() => parseSkillFile('---\nname: x\ndescription: y\nunknown: z\n---\nbody', 'x.md'), /unsupported frontmatter key "unknown"/)
-  assert.throws(() => parseSkillFile('---\nname: a\nname: b\ndescription: y\n---\nbody', 'x.md'), /repeats frontmatter key "name"/)
-  assert.throws(() => parseSkillFile('---\nname:\ndescription: y\n---\nbody', 'x.md'), /empty frontmatter value/)
-  assert.throws(() => parseSkillFile('no frontmatter', 'x.md'), /no YAML frontmatter/)
-  assert.throws(() => parseSkillFile('---\nname: x\ndescription: y\n---\n', 'x.md'), /empty body/)
+  assert.throws(() => parseSkillFile('---\nname: x\ndescription: y\nunknown: z\n---\nbody', 'x.md'), /包含不支持的 frontmatter 键 "unknown"/)
+  assert.throws(() => parseSkillFile('---\nname: a\nname: b\ndescription: y\n---\nbody', 'x.md'), /重复了 frontmatter 键 "name"/)
+  assert.throws(() => parseSkillFile('---\nname:\ndescription: y\n---\nbody', 'x.md'), /frontmatter 键 "name" 值为空/)
+  assert.throws(() => parseSkillFile('no frontmatter', 'x.md'), /缺少 YAML frontmatter/)
+  assert.throws(() => parseSkillFile('---\nname: x\ndescription: y\n---\n', 'x.md'), /的正文为空/)
 })
 
 test('registration soft-fails without the skills service and warns once', () => {
@@ -135,7 +135,7 @@ test('registration soft-fails without the skills service and warns once', () => 
   const dispose = registerGuildSkills({ logger: { warn: message => warnings.push(message) } })
   assert.equal(typeof dispose, 'function')
   assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /skills service is unavailable/)
+  assert.match(warnings[0], /skills 服务不可用/)
 })
 
 test('registerGuildSkills registers one provider through the scoped service', () => {

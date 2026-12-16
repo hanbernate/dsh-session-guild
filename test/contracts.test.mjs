@@ -24,15 +24,15 @@ test('the registry rejects reserved names, duplicates and empty descriptors, and
 
   assert.throws(
     () => registry.registerImplementation({ kind: 'local', label: 'acme', publish() {} }),
-    /kind "local" is reserved/,
+    /kind "local" 预留给内置契约实现/,
   )
   assert.throws(
     () => registry.registerImplementation({ kind: 'acme', label: 'guild-server', publish() {} }),
-    /label "guild-server" is reserved/,
+    /label "guild-server" 预留给内置契约实现/,
   )
   assert.throws(
     () => registry.registerImplementation({ kind: 'acme', label: 'acme', description: 'nothing' }),
-    /at least one operation/,
+    /必须至少实现一个操作/,
   )
 
   const changes = []
@@ -45,11 +45,11 @@ test('the registry rejects reserved names, duplicates and empty descriptors, and
   assert.deepEqual(await registry.get('acme').publish(), {})
   assert.throws(
     () => registry.registerImplementation({ kind: 'acme', label: 'other', publish() {} }),
-    /kind "acme" is already registered/,
+    /kind "acme" 已注册/,
   )
   assert.throws(
     () => registry.registerImplementation({ kind: 'other', label: 'acme-cloud', publish() {} }),
-    /label "acme-cloud" is already used/,
+    /label "acme-cloud" 已被契约实现 "acme" 使用/,
   )
 
   dispose()
@@ -113,11 +113,11 @@ test('implementation context stamps ownership and refuses to mutate another impl
 
   assert.throws(
     () => other.commissions.patch('q-1', { status: 'in_progress' }),
-    /cannot modify commission q-1 owned by implementation "acme"/,
+    /契约实现 "other" 无法修改由契约实现 "acme" 拥有的委托 q-1/,
   )
   assert.throws(
     () => acme.commissions.patch('q-1', { implementation: 'other' }),
-    /cannot change implementation/,
+    /不能更改委托归属的契约实现/,
   )
 })
 

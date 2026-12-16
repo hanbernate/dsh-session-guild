@@ -161,7 +161,7 @@ function createRuntime(ctx, settings) {
         fingerprint: key.fingerprint,
       }
     } catch (error) {
-      host.logger?.warn?.(`session-guild: signing identity is unavailable; remote commissions are disabled: ${String(error)}`)
+      host.logger?.warn?.(`session-guild: 签名身份不可用，远端委托已停用：${String(error)}`)
     }
   }
   const peers = createPeers({ settings, workspaces, identity })
@@ -201,7 +201,7 @@ function createRuntime(ctx, settings) {
     try {
       auth = createAuthProvider(settings)
     } catch (error) {
-      host.logger?.warn?.(`session-guild: request auth is unavailable; the receiver route stays disabled: ${String(error)}`)
+      host.logger?.warn?.(`session-guild: 请求认证不可用，接收端路由保持禁用：${String(error)}`)
     }
   }
   const policy = receiver?.enabled === true

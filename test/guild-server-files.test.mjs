@@ -697,6 +697,7 @@ test('commission.assigned pulls files before acceptQuest, and a failed pull repo
     files: [{ digest, name: 'spec.bin', bytes: bytes.length }],
   })
   assert.equal(await waitFor(() => fixture.created.length === 1), true, 'the session is created after the file lands')
+  assert.equal(await waitFor(() => fixture.stagedFiles.length === 1), true, 'the stored file is staged into the session')
   assert.equal(hub.blobHits, 1)
   assert.equal(timeline.indexOf('download') < timeline.indexOf('create'), true, 'download happens before acceptQuest')
   assert.equal(timeline.indexOf('stage') > timeline.indexOf('download'), true, 'the stored file is staged into the session')

@@ -191,7 +191,7 @@ test('G3: append after completed opens round 2, registers a new job, and the nex
 
   const job = f.services.jobs.get(appended.jobId)
   assert.equal(job.spec.owner, 'S1', 'the new job belongs to the client session')
-  assert.equal(job.spec.label, `${published.commissionId} (round 2) → beta`)
+  assert.equal(job.spec.label, `${published.commissionId}（第 2 轮） → beta`)
 
   // The delivered append carries a guild.commission block with the new round/job,
   // and the prompt is the only message the agent receives.
@@ -218,7 +218,7 @@ test('G3: append after completed opens round 2, registers a new job, and the nex
   assert.deepEqual(await f.services.jobs.settled(appended.jobId), {
     status: 'completed',
     result: '第二轮补齐的矩阵',
-    detail: 'reported by S2',
+    detail: '由 S2 回报',
   })
 
   const collected = await collect.execute({ commissionId: published.commissionId }, f.clientExec())
@@ -229,7 +229,7 @@ test('G3: append after completed opens round 2, registers a new job, and the nex
   // No append, no second report: round 2's report is the last one.
   await assert.rejects(
     () => report.execute({ summary: 'again' }, f.agentExec()),
-    /already reported/,
+    /已经回报过/,
   )
 })
 
@@ -257,12 +257,12 @@ test('G4: append while in_progress only steers and never opens a second receiver
   assert.deepEqual(await f.services.jobs.settled(published.jobId), {
     status: 'completed',
     result: '一次到位',
-    detail: 'reported by S2',
+    detail: '由 S2 回报',
   })
 
   await assert.rejects(
     () => report.execute({ summary: 'again' }, f.agentExec()),
-    /already reported/,
+    /已经回报过/,
   )
 })
 
@@ -272,19 +272,19 @@ test('append refuses cancelled and failed commissions and points at a new commis
   cancelled.services.jobs.kill(published.jobId, 'user cancelled')
   await assert.rejects(
     () => cancelled.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'x' }, cancelled.clientExec()),
-    error => /cancelled/.test(error.message) && /publish a new commission/.test(error.message),
+    error => /cancelled/.test(error.message) && /发布新的委托/.test(error.message),
   )
 
   const failed = fixture({ promptDeliveryFailure: true })
   await assert.rejects(
     () => failed.tools.get('guild_publish_commission').execute(publishArgs, failed.clientExec()),
-    /was not delivered/,
+    /需求未投递/,
   )
   // The failed publish never returned its id; the list still shows the record.
   const failedListed = await failed.tools.get('guild_list_commissions').execute({}, failed.clientExec())
   await assert.rejects(
     () => failed.tools.get('guild_append').execute({ commissionId: failedListed.commissions[0].commissionId, message: 'x' }, failed.clientExec()),
-    error => /failed/.test(error.message) && /publish a new commission/.test(error.message),
+    error => /failed/.test(error.message) && /发布新的委托/.test(error.message),
   )
 })
 
@@ -297,7 +297,7 @@ test('append after completed fails before reopening when no job can carry the ne
   f.services.jobs.start = () => { throw new Error('jobs unavailable') }
   await assert.rejects(
     () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'x' }, f.clientExec()),
-    error => /could not open round 2/.test(error.message) && /session S2/.test(error.message),
+    error => /无法在会话 S2 中开启第 2 轮/.test(error.message) && /没有后台任务可以承载其回报/.test(error.message),
   )
   assert.equal(f.prompts.length, promptsBefore, 'the follow-up was not delivered')
   const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
@@ -318,7 +318,7 @@ test('a failed round-2 delivery rolls the record back to the completed round', a
   }
   await assert.rejects(
     () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'x' }, f.clientExec()),
-    /did not receive the follow-up/,
+    /未收到追加指令/,
   )
 
   const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
@@ -328,7 +328,7 @@ test('a failed round-2 delivery rolls the record back to the completed round', a
   assert.equal(collected.commissions[0].summary, '第一轮', 'the previous round answer survives the rollback')
   assert.deepEqual(await f.services.jobs.settled('guild-commission-2'), {
     status: 'failed',
-    detail: 'round 2 delivery failed: delivery refused',
+    detail: '第 2 轮投递失败：delivery refused',
   })
 })
 
@@ -374,7 +374,7 @@ test('G6: an archived agent of a completed commission can resume → append roun
   // The refusal names the executable path: resume with this commission's id.
   await assert.rejects(
     () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: '补一下边界' }, f.clientExec()),
-    error => error.message.includes(`guild_resume with commissionIds ["${published.commissionId}"]`),
+    error => error.message.includes(`guild_resume 并传入 commissionIds ["${published.commissionId}"]`),
   )
   assert.equal(
     (await f.tools.get('guild_list_commissions').execute({}, f.clientExec())).commissions[0].status,
@@ -392,7 +392,7 @@ test('G6: an archived agent of a completed commission can resume → append roun
   const wake = f.prompts.at(-1)
   assert.equal(wake.sessionId, 'S2')
   assert.match(wake.content[0].text, /guild_append/, 'the wake says what the session is waiting for')
-  assert.doesNotMatch(wake.content[0].text, /guild_report 汇报/, 'a settled round must not invite another report')
+  assert.doesNotMatch(wake.content[0].text, /guild_report/, 'a settled round must not invite another report')
   assert.equal(
     (await f.tools.get('guild_list_commissions').execute({}, f.clientExec())).commissions[0].status,
     'completed',
@@ -408,7 +408,7 @@ test('G6: an archived agent of a completed commission can resume → append roun
   assert.deepEqual(await f.services.jobs.settled(appended.jobId), {
     status: 'completed',
     result: '第二轮结论',
-    detail: 'reported by S2',
+    detail: '由 S2 回报',
   })
 
   // Cold rebuild: resume wrote no commission/report block, so the same blocks

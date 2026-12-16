@@ -81,6 +81,7 @@ ctx.sessionGuild.listImplementations()
 
 ## 文档与写作
 
+- 语言：除由 i18n 管理的面向用户文案（`locale/*.json`、带 `zh`/`en` 的审批提示等本地化结构）外，所有不直接面向用户的文本一律使用中文，包括工具描述与参数说明、实现描述、skill 的 `description` 等模型提示词、错误信息、工具结果中的 `note` / `notes`、注入会话的提示文案、日志与告警。字段名、枚举值、协议标记、命令、代码标识符与专有名词（如 `commissionId`、`in_progress`、Guild Server）保持原文；代码注释不在此约束内。
 - `docs/` 保持中文；`README.md` 与 `README.zh-CN.md` 的术语和字段要保持同步。
 - 术语表：commission（委托）、questClient/client（委托方）、questAgent/agent（处理方）、commissionSession（承接会话）、implementation（契约实现）、Guild Server。
 - 文档中不要用“目标扩展”“目标注册表”“Hub”指代契约实现或 Guild Server；需要表达目的地时再用“目标工作区 / 目标节点”。

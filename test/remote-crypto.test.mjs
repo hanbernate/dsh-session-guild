@@ -177,7 +177,7 @@ test('malformed auth tokens are rejected before signature verification', async t
       nonceCache: createNonceCache(),
     })
     assert.equal(result.ok, false, token)
-    assert.match(result.reason, /malformed auth token/u, token)
+    assert.match(result.reason, /认证令牌格式错误：/u, token)
   }
 })
 
@@ -271,11 +271,11 @@ test('an existing key whose algorithm disagrees with auth fails instead of downg
   loadOrCreateIdentity({ file, algorithm: 'ed25519' })
   assert.throws(
     () => loadOrCreateIdentity({ file, algorithm: 'rsa' }),
-    /is ed25519 but auth is rsa/u,
+    /算法是 ed25519，但 auth 为 rsa/u,
   )
   assert.throws(
     () => loadOrCreateIdentity({ file, algorithm: 'dilithium' }),
-    /not supported/u,
+    /auth "dilithium" 不受支持/u,
   )
 })
 
@@ -283,11 +283,11 @@ test('public keys of unsupported algorithms are rejected at parse time', async t
   const { generateKeyPairSync } = await import('node:crypto')
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
   const pem = publicKey.export({ type: 'spki', format: 'pem' })
-  assert.throws(() => parsePublicKey(pem), /unsupported algorithm "ec"/u)
+  assert.throws(() => parsePublicKey(pem), /公钥使用了不受支持的算法 "ec"/u)
   // And signing with an unsupported key type fails closed too.
   const { signRequest: signWith } = { signRequest }
   assert.throws(
     () => signWith({ nodeId: 'x', privateKey, fingerprint: 'f', method: 'GET', path, body: '' }),
-    /unsupported signing key type "ec"/u,
+    /不支持的签名密钥类型 "ec"/u,
   )
 })

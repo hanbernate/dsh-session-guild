@@ -148,8 +148,8 @@ Guild Server 配置：
 
 公钥获取：
 
-- 插件首次启动会在日志打印 `session-guild: <auth> identity <fingerprint> ...`
-  （`auth: ed25519` 时为 `ed25519 identity`，`rsa` 时为 `rsa identity`）；
+- 插件首次启动会在日志打印 `session-guild: <auth> 身份 <fingerprint>（私钥 ...，公钥 ...）`
+  （`auth: ed25519` 时为 `ed25519 身份`，`rsa` 时为 `rsa 身份`）；
 - 公钥文件就是 `$DSH_HOME/session-guild/node-key.pub`（一行 base64url）；
 - 也可以 `GET /guild-remote/v1/identity`（公开；**仅插件直连对端**）拿 `publicKey` +
   `fingerprint`。Guild Server 不提供协议 identity，server-mode 也不需要它。
@@ -330,7 +330,7 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 1. 校验协议版本、`commissionId`、workspace 是否存在、本机有可选权限目录、body 大小；
 2. 用 `sessionController.create({ workspaceId })` 创建**普通会话**；
 3. 写入**本机默认权限**；questClient 的 `sandboxPermission` 只作为需求声明写进投递文案；
-4. 重命名为 `📜 <title> (from <来源>)`；
+4. 重命名为 `📜 <title>（来自 <来源>）`；
 5. 把需求原文、远端执行规则和 `guild.commission` 块投递进去；
 6. 把 `commissionId → commissionSessionId` 写入幂等账本后返回。
 
@@ -1043,7 +1043,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 3. 远端新建会话的标题为：
 
    ```
-   📜 远端E2E (from 另一台机器)
+   📜 远端E2E（来自 另一台机器）
    ```
 
    它作为普通会话出现在远端的会话存储和侧栏中（`<DSH_HOME>/sessions/.../session-05511fed-...`）。
@@ -1095,7 +1095,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
      "commissionSessionId": "session-05511fed-db31-4cf3-856a-a9a28ef94196",
      "status": "completed",
      "round": 1,
-     "title": "📜 远端E2E (from 另一台机器)",
+     "title": "📜 远端E2E（来自 另一台机器）",
      "archived": false,
      "running": false,
      "active": true
@@ -1149,17 +1149,19 @@ worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链�
 | `sign` | 本机签名（Ed25519/RSA-PSS）被直连对端接受（Guild Server 无此端点） | 对端没登记本机公钥、fingerprint 不匹配、时钟偏差 |
 | `pair` | 本机 trust 表登记了对端公钥 | 收不到对端推送的报告（入站验签缺公钥） |
 
-对端 401 的 `error` 文本 → 断点对照：
+对端 401 的 `error` 文本 → 断点对照（验签失败时完整文本以
+`对端 "<id>" 的签名被拒绝：` 开头）：
 
 | 对端返回 | 断在哪 |
 |---|---|
-| `missing X-Guild-Auth header` | 本机请求没带签名头（插件版本过旧，或中间层删了头） |
-| `malformed auth token` | `X-Guild-Auth` 不是 `v1.<ts>.<nonce>.<fingerprint>.<signature>` 五段 |
-| `node "<id>" is not registered or disabled` / `is not in the trusted public-key list` | 对端没登记本机节点，或 id 与 `receiver.nodeId` 不一致 |
-| `key fingerprint does not match the registered public key` | 对端存的本机公钥不是本机当前密钥 |
-| `<keyType> signature failed to verify`（如 `ed25519 …` / `rsa …`） | 对端存的公钥与本机私钥不配对 |
-| `timestamp outside the allowed clock skew` | 时钟偏差 > 5 分钟 |
-| `nonce was already used` | 中间层重放了请求 |
+| `缺少 X-Guild-Auth 请求头` | 本机请求没带签名头（插件版本过旧，或中间层删了头） |
+| `认证令牌格式错误：…` | `X-Guild-Auth` 不是 `v1.<ts>.<nonce>.<fingerprint>.<signature>` 五段 |
+| `节点 "<id>" 不在受信任公钥列表中` | 对端没登记本机节点，或 id 与 `receiver.nodeId` 不一致 |
+| `密钥 fingerprint 与受信任公钥不匹配` | 对端存的本机公钥不是本机当前密钥 |
+| `<keyType> signature 验证失败`（如 `ed25519 signature 验证失败` / `rsa signature 验证失败`） | 对端存的公钥与本机私钥不配对 |
+| `timestamp 超出允许的时钟偏差范围` | 时钟偏差 > 5 分钟 |
+| `nonce 已被使用过` | 中间层重放了请求 |
+| `缺少 X-Guild-Node 请求头；每个对端都会携带自己的节点 id 和签名令牌` | 本机请求没带节点 id 头（`receiver.nodeId` 为空） |
 
 ### 14.1 本次真实部署（2026-12-12，LAN）
 

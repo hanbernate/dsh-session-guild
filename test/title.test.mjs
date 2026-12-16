@@ -18,15 +18,15 @@ test('commissionLabel prefers title, accepts description, then the first commiss
 })
 
 test('a title that fits keeps the full attribution', () => {
-  assert.equal(commissionSessionTitle('下载按钮', 'alpha', 80), '📜 下载按钮 (from alpha)')
+  assert.equal(commissionSessionTitle('下载按钮', 'alpha', 80), '📜 下载按钮（来自 alpha）')
 })
 
 test('a long title shortens the attribution instead of being cut', () => {
-  const label = '修'.repeat(20)
-  const full = `📜 ${label} (from dsh-workspace-guild)`
+  const label = '修'.repeat(18)
+  const full = `📜 ${label}（来自 dsh-workspace-guild）`
   assert.ok(sizeOf(full) > 80)
   const title = commissionSessionTitle(label, 'dsh-workspace-guild', 80)
-  assert.equal(title, `📜 ${label} (from dsh-…)`, 'the workspace name gives way')
+  assert.equal(title, `📜 ${label}（来自 dsh-w…）`, 'the workspace name gives way')
   assert.equal(sizeOf(title), 80)
 })
 

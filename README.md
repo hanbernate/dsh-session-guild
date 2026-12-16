@@ -281,8 +281,9 @@ You describe the commission
 1. Ask your assistant to publish the commission. Name the repo, plugin, service, or
    path; if the target is ambiguous, it lists the registered workspaces first.
 2. A fresh **ordinary session** is created in that workspace and titled
-   `📜 <title> (from <source workspace>)`, where the title is the publishing
-   model's `title` argument. It is not a hidden sub-agent: you can open it, talk
+   `📜 <title>（来自 <source workspace>）` (full-width parentheses, with the
+   Chinese word 来自 meaning "from"), where the title is the publishing model's
+   `title` argument. It is not a hidden sub-agent: you can open it, talk
    to it, and change its permission at any time.
 3. The agent starts **read-only by default**. How it plans and executes is
    its concern; when it needs write access, it asks, and you grant it in that
@@ -363,7 +364,7 @@ Config lives in the profile patch for the plugin row:
 | Key | Default | What it controls |
 |---|---|---|
 | `defaultPermissionPreset` | `read-only` | Initial permission of the commission session. `null` inherits the caller's current permission. |
-| `titleMaxBytes` | `80` | UTF-8 byte budget for the commission session title. The `(from …)` attribution gives way first; the title itself is cut only after it is gone. Keep it equal to or below the deployment's `session-title` `maxTitleBytes`. |
+| `titleMaxBytes` | `80` | UTF-8 byte budget for the commission session title. The `（来自 …）` attribution gives way first; the title itself is cut only after it is gone. Keep it equal to or below the deployment's `session-title` `maxTitleBytes`. |
 | `requireApproval` | `false` | Whether to show a confirmation card before opening the commission session. |
 | `approveAppend` | `false` | Whether to confirm every follow-up message sent to a agent. |
 | `auth` | `ed25519` | This node's signature algorithm; only `ed25519` and `rsa` (RSA-PSS/SHA-256, 2048 bits) are accepted. Any other value is a configuration error that disables the remote features outright — no silent downgrade. |
@@ -376,7 +377,7 @@ Configuration problems are logged one by one under four lists: `configErrors`
 `guildServerErrors`, and `receiverErrors`. The legacy `peers` and `control` keys
 were replaced by the split `remote[]` / `guildServer[]` / `receiver` sections and
 are not migrated silently — writing an old key only produces a configuration
-error that names its replacement ("peers was split…" / "control was renamed to
+error that names its replacement (in Chinese: "peers 已拆分…" / "control 已改名为
 receiver…"). `control.auth` became the top-level `auth`, `control.peers` became
 the `remote[]` entries that carry a public key (`receiver.trustedPeers` is
 derived from them), and `control.allowedPermissions` was removed: this node no

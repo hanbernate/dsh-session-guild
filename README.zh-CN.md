@@ -224,7 +224,7 @@ questClient 主动打开的 SSE 长连接推回；断线时任务保持 `in_prog
 1. 让助手把任务委托出去。说清仓库、插件、服务或路径；目标不明确时，它会先列出
    已注册的工作区。
 2. questAgent 工作区里会出现一个**普通会话**，标题形如
-   `📜 <标题> (from <来源工作区>)`；标题由发起委托的模型在 `title` 参数里给出。
+   `📜 <标题>（来自 <来源工作区>）`；标题由发起委托的模型在 `title` 参数里给出。
    它不是隐藏的子 agent：你可以打开它、和它对话、随时改它的权限。
 3. commissionSession 默认以**只读**权限启动；怎么计划和执行是它的事，需要写权限时它会提出，
    你在那个会话里放权即可。
@@ -285,7 +285,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `defaultPermissionPreset` | `read-only` | commissionSession 初始权限；`null` 表示继承调用方当前权限 |
-| `titleMaxBytes` | `80` | commissionSession 标题的 UTF-8 字节预算；放不下时先截 `(from 工作区)`，标题本身最后才截。应与部署里 `session-title` 的 `maxTitleBytes` 保持一致或更小 |
+| `titleMaxBytes` | `80` | commissionSession 标题的 UTF-8 字节预算；放不下时先截 `（来自 工作区）`，标题本身最后才截。应与部署里 `session-title` 的 `maxTitleBytes` 保持一致或更小 |
 | `requireApproval` | `false` | 新建 commissionSession 前是否弹确认卡 |
 | `approveAppend` | `false` | 每条追加指令是否也要确认 |
 | `auth` | `ed25519` | 本节点签名算法，只接受 `ed25519` 与 `rsa`（RSA-PSS/SHA-256、2048 位）；写别的值会得到配置错误并整体禁用远端功能，不静默降级 |
@@ -296,7 +296,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 配置错误分四类逐条打印：`configErrors`（顶层，含跨表重复 id）、`remoteErrors`、
 `guildServerErrors`、`receiverErrors`。旧键 `peers` 与 `control` 已改为拆分后的
 `remote[]` / `guildServer[]` / `receiver`，不再被静默迁移——写旧键只会得到一条指明替换物的
-配置错误（“peers was split…” / “control was renamed to receiver…”）；`control.auth` 已改为
+配置错误（“peers 已拆分…” / “control 已改名为 receiver…”）；`control.auth` 已改为
 顶层 `auth`，`control.peers` 已改为带公钥的 `remote[]` 条目（`receiver.trustedPeers` 由它
 派生），`control.allowedPermissions` 已删除：本机不再声明权限上限，接收会话按
 `guild-receive` skill 自行判断。

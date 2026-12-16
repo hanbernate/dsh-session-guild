@@ -1,6 +1,6 @@
 ---
 name: guild-remote
-description: Configure and diagnose a remote guild link between two DSH nodes — identity keys, the receiver route, remote/guildServer implementations, listen, the first verified commission, and 401/403/timeout/offline troubleshooting. Load before the first remote commission or when a peer is unreachable.
+description: 配置并诊断两台 DSH 节点之间的远端 guild 链路——身份密钥、接收端路由、remote/guildServer 实现、listen、首条通过验签的委托，以及 401/403/超时/离线排查。首次发布远端委托前或对端不可达时加载。
 whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥、验证链路，或排查 401/403/超时/离线。
 ---
 

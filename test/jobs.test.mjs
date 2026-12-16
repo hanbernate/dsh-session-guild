@@ -199,7 +199,7 @@ test('guild_report settles the job result instead of prompting the client', asyn
   assert.deepEqual(await f.services.jobs.settled(published.jobId), {
     status: 'completed',
     result: '改好了',
-    detail: 'reported by S2',
+    detail: '由 S2 回报',
   })
 
   const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
@@ -209,7 +209,7 @@ test('guild_report settles the job result instead of prompting the client', asyn
 
   await assert.rejects(
     () => f.tools.get('guild_report').execute({ summary: 'again' }, f.agentExec()),
-    /already reported/,
+    /已经回报过/,
   )
 })
 
@@ -236,7 +236,7 @@ test('commission and report lengths are model-decided: no plugin-side caps', asy
   assert.deepEqual(await f.services.jobs.settled(published.jobId), {
     status: 'completed',
     result: longSummary,
-    detail: 'reported by S2',
+    detail: '由 S2 回报',
   })
   const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
   assert.equal(collected.commissions[0].summary, longSummary, 'the whole summary survives into the commission record')
@@ -343,7 +343,7 @@ test('reportDelivery: job refuses to publish without a jobs service', async () =
   const f = fixture({ jobs: false, config: { reportDelivery: 'job' } })
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec()),
-    /no background job could carry its report/,
+    /没有后台任务可以承载其回报/,
   )
   assert.equal(f.prompts.length, 0)
 })

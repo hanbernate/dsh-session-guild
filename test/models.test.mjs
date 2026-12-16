@@ -224,7 +224,7 @@ test('G2: an unknown provider fails before delivery and names the session', asyn
   const f = fixture()
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute({ ...base, provider: 'nope', model: 'x' }, f.clientExec()),
-    error => /session S2/.test(error.message) && /not in the host model catalog/.test(error.message),
+    error => /会话 S2/.test(error.message) && /不在宿主模型目录中/.test(error.message),
   )
   assert.equal(f.prompts.length, 0, 'no requirement reached the agent')
   assert.equal(f.agentAgent.model.selected, undefined)
@@ -240,7 +240,7 @@ test('G2: an unknown model and an unsupported effort fail before delivery', asyn
       { ...base, provider: 'opencode-go', model: 'gpt-9' },
       unknownModel.clientExec(),
     ),
-    error => /session S2/.test(error.message) && /not available under provider/.test(error.message),
+    error => /会话 S2/.test(error.message) && /provider "opencode-go" 下没有模型 "gpt-9"/.test(error.message),
   )
   assert.equal(unknownModel.prompts.length, 0)
 
@@ -250,7 +250,7 @@ test('G2: an unknown model and an unsupported effort fail before delivery', asyn
       { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'ultra' },
       unknownEffort.clientExec(),
     ),
-    error => /session S2/.test(error.message) && /reasoning effort "ultra" is not supported/.test(error.message),
+    error => /会话 S2/.test(error.message) && /不支持 reasoning effort "ultra"/.test(error.message),
   )
   assert.equal(unknownEffort.prompts.length, 0)
 
@@ -261,7 +261,7 @@ test('G2: an unknown model and an unsupported effort fail before delivery', asyn
       { ...base, provider: 'opencode-go', model: 'mimo-v2.6-flash', reasoningEffort: 'high' },
       noReasoning.clientExec(),
     ),
-    /advertises no reasoning effort/,
+    /未声明任何 reasoning effort/,
   )
   assert.equal(noReasoning.prompts.length, 0)
 })
@@ -270,15 +270,15 @@ test('provider and model must be given together, before anything is created', as
   const f = fixture()
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute({ ...base, provider: 'opencode-go' }, f.clientExec()),
-    /provider and model must be given together/,
+    /provider 和 model 必须同时提供/,
   )
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute({ ...base, model: 'deepseek-v4.1-flash' }, f.clientExec()),
-    /provider and model must be given together/,
+    /provider 和 model 必须同时提供/,
   )
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute({ ...base, reasoningEffort: 'high' }, f.clientExec()),
-    /reasoningEffort requires provider and model/,
+    /reasoningEffort 需要同时提供 provider 和 model/,
   )
   assert.equal(f.created.length, 0, 'a precondition failure creates no Session')
   assert.equal(f.prompts.length, 0)
@@ -317,7 +317,7 @@ test('a host with no selection capability refuses instead of running the default
       { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
       f.clientExec(),
     ),
-    error => /session S2/.test(error.message) && /neither agent\.model\.select nor sessionController\.selectModel/.test(error.message),
+    error => /会话 S2/.test(error.message) && /既未提供 agent\.model\.select，也未提供 sessionController\.selectModel/.test(error.message),
   )
   assert.equal(f.prompts.length, 0, 'nothing was delivered, so no wrong model ran')
 })
@@ -345,7 +345,7 @@ test('without a catalog the llm registry validates the route', async () => {
       { ...base, provider: 'opencode-go', model: 'gpt-9' },
       rejected.clientExec(),
     ),
-    error => /session S2/.test(error.message) && /unknown route/.test(error.message),
+    error => /会话 S2/.test(error.message) && /unknown route/.test(error.message),
   )
   assert.equal(rejected.prompts.length, 0)
 })

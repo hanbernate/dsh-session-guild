@@ -233,7 +233,7 @@ test('a publish result exposes only delegator fields and unknown implementations
   assert.equal(block.round, 1)
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute({ implementation: 'nope', workspace: 'beta', commission: 'y' }, f.exec()),
-    /unknown implementation "nope"; use one of: local, remote, guild-server/,
+    /未知的契约实现 "nope"；可选值：local, remote, guild-server/,
   )
   assert.equal(f.created.length, 1, 'an unknown implementation must not create another session')
 })
@@ -254,7 +254,7 @@ test('only guild_publish_commission carries implementation; the other tools deri
   // A local workspace cannot be reached through the remote module.
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute({ implementation: 'remote', workspace: 'beta', commission: 'y' }, f.exec()),
-    /unknown workspace/,
+    /未知工作区/,
   )
 
   // The record-derived tools follow the cached record, with no implementation argument.
@@ -384,9 +384,9 @@ test('a third-party plugin registers an implementation through sessionGuild and 
 
   const collected = await f.tools.get('guild_collect').execute({}, f.exec())
   const open = collected.commissions.find(item => item.title === 'acme second')
-  assert.match(open.note, /implementation "acme" is not installed/)
+  assert.match(open.note, /契约实现 "acme" 未安装或已卸载/)
   await assert.rejects(
     () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'next' }, f.exec()),
-    /implementation "acme" is not installed/,
+    /契约实现 "acme" 未安装或已卸载/,
   )
 })

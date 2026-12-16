@@ -1,6 +1,6 @@
 ---
 name: guild-receive
-description: Acceptance policy for a remote guild commission that arrives on this machine from another DSH node — what to verify before starting, when to decline, and how to report or refuse. Load when a remote commission lands here or its delivered text asks for guild-receive.
+description: 本机收到来自另一台 DSH 节点的远端委托时的接收策略——开工前核实什么、何时拒绝，以及如何回报或拒收。当远端委托投递到本机，或投递文本要求加载 guild-receive 时加载。
 whenToUse: 本会话收到另一台机器的远端委托、被要求先加载 guild-receive，或用户问这台机器该不该接远端工作。
 ---
 

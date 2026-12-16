@@ -1,6 +1,6 @@
 ---
 name: guild-workflow
-description: How the dsh-session-guild tools fit together — publish, wait for the agent, collect the report, append a round, resume after a restart, and how a workflow can delegate individual steps. Load when coordinating several guild tools or when a commission's state is unclear.
+description: dsh-session-guild 各工具的配合方式——发布、等待处理方、收集回报、追加一轮、重启后恢复，以及工作流如何把单个步骤委派出去。当需要协调多个 guild 工具，或不确定委托处于哪一步时加载。
 whenToUse: 要串起发布、等待、收集、续轮、恢复，规划并行委托，或不确定某封委托现在处于哪一步、该用哪个 guild 工具。
 ---
 

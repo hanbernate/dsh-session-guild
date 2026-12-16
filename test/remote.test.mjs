@@ -454,21 +454,21 @@ test('config: invalid remote entries are dropped; token and server flags are ref
   assert.equal(settings.remote.length, 2, 'the valid entry and the token entry survive; bad id and server flag do not')
   assert.deepEqual(settings.remote.map(entry => entry.id), ['ok', 'legacy'])
   assert.equal(settings.remote[0].url, 'http://localhost:2')
-  assert.ok(settings.remoteErrors.some(message => message.includes('bad id')))
-  assert.ok(settings.remoteErrors.some(message => message.includes('static-token auth was removed')))
-  assert.ok(settings.remoteErrors.some(message => message.includes('server flag')))
+  assert.ok(settings.remoteErrors.some(message => message.includes('的 id "bad id" 无效')))
+  assert.ok(settings.remoteErrors.some(message => message.includes('静态令牌认证已移除')))
+  assert.ok(settings.remoteErrors.some(message => message.includes('设置了 server 标志')))
 
   const tokenOnly = normalizeConfig({
     remote: [{ id: 'legacy', name: 'legacy', url: 'http://localhost:3', token: 'legacy-token-123456' }],
   })
   assert.equal(tokenOnly.remote.length, 1, 'a remote entry without a public key is outbound-only')
   assert.equal(tokenOnly.remote[0].publicKey, undefined)
-  assert.ok(tokenOnly.remoteErrors.some(message => message.includes('static-token auth was removed')))
+  assert.ok(tokenOnly.remoteErrors.some(message => message.includes('静态令牌认证已移除')))
 
   // Legacy section names produce migration errors instead of silent behaviour.
   const legacy = normalizeConfig({ peers: [], control: { enabled: true } })
-  assert.ok(legacy.configErrors.some(message => message.includes('peers was split')))
-  assert.ok(legacy.configErrors.some(message => message.includes('control was renamed to receiver')))
+  assert.ok(legacy.configErrors.some(message => message.includes('peers 已拆分')))
+  assert.ok(legacy.configErrors.some(message => message.includes('control 已改名为 receiver')))
 })
 
 test('discovery merges local and peer workspaces with a peer ref and node label', async t => {
@@ -831,7 +831,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
     () => publisher.tools.get('guild_publish_commission').execute({
       workspace: 'win/winbox/w-video', commission: 'x', title: 'x', provider: 'opencode-go', model: 'deepseek-v4.1-flash',
     }, publisher.exec()),
-    /remote commissions always use the target deployment default model/,
+    /远端委托始终使用目标部署的默认模型/,
   )
 })
 
@@ -857,7 +857,7 @@ test('publish creates a peer session and the pushed report settles the local job
   assert.match(receiver.prompts[0].content[0].text, /远端执行规则/)
   assert.match(receiver.prompts[0].content[0].text, /guild-receive/)
   assert.match(receiver.prompts[0].content[0].text, /questClient 请求权限 "workspace-write"/)
-  assert.match(agent.title, /渲染预告片.*来自「另一台机器」|渲染预告片.*from/)
+  assert.match(agent.title, /渲染预告片.*来自 另一台机器/)
 
   const reported = await runReport(receiver, agent, {
     summary: '渲染完成',
@@ -1222,7 +1222,7 @@ test('the same commission id is idempotent on the peer', async t => {
   assert.equal(receiver.created.length, 1)
   await assert.rejects(
     () => requestJson(peer, { method: 'POST', route: '/commissions', body: { ...body, commission: '不同内容' }, auth }),
-    /409|different content/,
+    /409|内容不同/,
   )
 })
 
@@ -1232,7 +1232,7 @@ test('a request signed by an untrusted key fails clearly and creates nothing', a
   const stranger = loadOrCreateIdentity({ file: join(tmp, 'stranger.pem') })
   await assert.rejects(
     () => requestJson(peer, { route: '/workspaces', auth: authFor(stranger, HUB_ID) }),
-    /401|not in the trusted|signature/,
+    /401|不在受信任公钥列表|签名被拒绝/,
   )
   assert.equal(receiver.created.length, 0)
 })
@@ -1255,7 +1255,7 @@ test('an unreachable peer fails fast instead of hanging', async t => {
     () => publisher.tools.get('guild_publish_commission').execute({
       workspace: 'down/w-video', commission: 'x', title: 'x',
     }, publisher.exec()),
-    /无法连接|unreachable/,
+    /无法连接/,
   )
 })
 
@@ -1283,7 +1283,7 @@ test('a declined report settles the job as failed with the reason', async t => {
   assert.equal(declined.outcome, 'declined')
   const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
   assert.equal(outcome.status, 'failed')
-  assert.match(outcome.detail, /declined/)
+  assert.match(outcome.detail, /由对端 win 拒绝/)
   assert.match(outcome.detail, /没有 GPU/)
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
   assert.equal(collected.commissions[0].status, 'declined')
@@ -1355,7 +1355,7 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
 test('a remote-only publisher without a local workspace registry still discovers and publishes', async t => {
   const { publisher } = await pair(t, { publisherOptions: { omitRegistry: true } })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
-  assert.match(listed.localError, /workspaceRegistry is not mounted/)
+  assert.match(listed.localError, /此部署未挂载 workspaceRegistry/)
   assert.ok(listed.workspaces.some(workspace => workspace.peer === 'win'))
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x',
@@ -1374,7 +1374,7 @@ test('the sender pre-checks files against its own receiver limits before uploadi
     () => publisher.tools.get('guild_publish_commission').execute({
       workspace: 'win/w-video', commission: 'x', title: 'x', files: [file],
     }, publisher.exec()),
-    /per-file limit|receiver\.maxFileBytes/,
+    /单文件上限|receiver\.maxFileBytes/,
   )
   assert.equal(receiver.created.length, 0, 'nothing is created when the local pre-check fails')
   assert.equal(receiver.stagedFiles.length, 0, 'no bytes are uploaded when the local pre-check fails')
@@ -1392,7 +1392,7 @@ test('the receiver re-checks files against its own receiver limits', async t => 
     () => publisher.tools.get('guild_publish_commission').execute({
       workspace: 'win/w-video', commission: 'x', title: 'x', files: [first, second],
     }, publisher.exec()),
-    /too many files|maxFilesPerSet/,
+    /文件数量过多|文件过多|maxFilesPerSet/,
   )
   assert.equal(receiver.created.length, 0, 'the receiver rejects the set before creating a session')
 })
@@ -1527,13 +1527,13 @@ test('config: receiver.listen requires a concrete interface and a valid port', (
     receiver: { ...base, listen: { host: '0.0.0.0', port: 3099 } },
   })
   assert.equal(wildcard.receiver.listen, undefined)
-  assert.ok(wildcard.receiverErrors.some(message => message.includes('wildcard')))
+  assert.ok(wildcard.receiverErrors.some(message => message.includes('不能使用通配地址')))
   const hostname = normalizeConfig({
     ...trust,
     receiver: { ...base, listen: { host: 'localhost', port: 3099 } },
   })
   assert.equal(hostname.receiver.listen, undefined)
-  assert.ok(hostname.receiverErrors.some(message => message.includes('literal')))
+  assert.ok(hostname.receiverErrors.some(message => message.includes('地址字面量')))
 })
 
 test('receiver.listen opens a dedicated listener even when a host web server exists', async t => {
@@ -1649,7 +1649,7 @@ test('config: receiver requires trusted peer public keys; auth lives at the top 
     receiver: { enabled: true, nodeId: 'hub' },
   })
   assert.equal(empty.receiver.enabled, false)
-  assert.ok(empty.receiverErrors.some(message => message.includes('remote[] entry with publicKey')))
+  assert.ok(empty.receiverErrors.some(message => message.includes('带 publicKey/publicKeyFile 的 remote[] 条目')))
 
   const hubOnly = normalizeConfig({
     receiver: { enabled: true, nodeId: 'win' },
@@ -1665,8 +1665,8 @@ test('config: receiver requires trusted peer public keys; auth lives at the top 
   })
   assert.equal(badAuth.auth, null, 'an unsupported algorithm disables remote features instead of downgrading')
   assert.equal(badAuth.receiver.enabled, false)
-  assert.ok(badAuth.configErrors.some(message => message.includes('not supported')))
-  assert.ok(badAuth.receiverErrors.some(message => message.includes('top-level auth')))
+  assert.ok(badAuth.configErrors.some(message => message.includes('不受支持')))
+  assert.ok(badAuth.receiverErrors.some(message => message.includes('顶层 auth 不是受支持的算法')))
 
   // Legacy section names: explicit migration errors, no silent behaviour.
   const legacy = normalizeConfig({
@@ -1674,8 +1674,8 @@ test('config: receiver requires trusted peer public keys; auth lives at the top 
     peers: [{ id: 'winbox', publicKey: 'peer-public-key' }],
   })
   assert.equal(legacy.receiver.enabled, false, 'a legacy control block is not applied')
-  assert.ok(legacy.configErrors.some(message => message.includes('control was renamed to receiver')))
-  assert.ok(legacy.configErrors.some(message => message.includes('peers was split')))
+  assert.ok(legacy.configErrors.some(message => message.includes('control 已改名为 receiver')))
+  assert.ok(legacy.configErrors.some(message => message.includes('peers 已拆分')))
 })
 
 test('an invalid top-level auth disables remote features and creates no key', async t => {
@@ -1703,7 +1703,7 @@ test('an invalid top-level auth disables remote features and creates no key', as
     () => fixture.tools.get('guild_publish_commission').execute({
       workspace: 'win/local', commission: 'x', title: 'x',
     }, fixture.exec()),
-    /出站身份未配置|签名身份未加载|not-configured/u,
+    /出站身份未配置|签名身份未加载/u,
   )
 })
 

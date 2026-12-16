@@ -58,7 +58,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   也用它作为条目名，所以写成短标题（几个词，中文约 12 字以内），不要句子、不要复述需求、
   不带句末标点。`label` 只取 `title`；缺 `title` 时取 `commission` 首行前 40 字符。
 - 标题按 UTF-8 字节预算组装（`titleMaxBytes`，默认 80）：放不下时先截断
-  ` (from <来源工作区>)` 这一层——剩余空间够就保留缩短后的工作区名，不够就整个去掉——
+  `（来自 <来源工作区>）` 这一层——剩余空间够就保留缩短后的工作区名，不够就整个去掉——
   标题本身最后才截，截断处补 `…`。
 - 工作区解析顺序：精确 id、大小写不敏感的标题、路径 basename、symlink 感知的
   绝对路径。找不到时错误信息会列出可用工作区。
@@ -171,8 +171,9 @@ questClient/commissionSession id、工作区、路径、权限、轮次、回报
   `files`（可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）。
   不再接受 `sessionId`：所有实现都用 `commissionId` 定位委托。
 - 只有该委托的 questClient 会话可以发送。
-- commissionSession 已归档时拒绝，错误信息给出可执行路径：
-  `call guild_resume with commissionIds ["<commissionId>"] to restore it, then append again`
+- commissionSession 已归档时拒绝：本机实现报
+  `会话 <sessionId> 已归档；请调用 guild_resume 并传入 commissionIds ["<commissionId>"] 恢复后再追加`，
+  远端接收端报 `会话 <sessionId> 已归档；请先调用 guild_resume`。
   （没有 `unarchiveSession` 的 profile 会另外说明该路径不通，只能原地唤醒）。
 - `approveAppend: true` 时，投递前先请求审批。
 - 追加消息作为用户消息投递，并在 commissionSession 里开始一轮。

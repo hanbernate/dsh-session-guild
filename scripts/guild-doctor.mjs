@@ -189,30 +189,30 @@ async function request(url, options = {}, timeoutMs = STEP_TIMEOUT_MS) {
 function explainSignatureFailure(status, body) {
   const text = String(body?.error ?? '')
   if (status === 404) {
-    return '对端没有该 guild 控制端点。guild server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、receiver.enabled 或反向代理前缀'
+    return '对端没有该 guild 控制端点。Guild Server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、receiver.enabled 或反向代理前缀'
   }
-  if (/missing X-Guild-Auth/u.test(text)) {
+  if (/缺少 X-Guild-Auth/u.test(text)) {
     return '本机出站请求没带 X-Guild-Auth：检查插件版本，Ed25519 签名应写进这一个头'
   }
-  if (/malformed auth token/u.test(text)) {
+  if (/认证令牌格式错误/u.test(text)) {
     return '对端解析不了 X-Guild-Auth：期望 v1.<timestamp>.<nonce>.<fingerprint>.<signature>，检查中间层是否改写了请求头'
   }
-  if (/is not in the trusted public-key list/u.test(text)) {
+  if (/不在受信任公钥列表中/u.test(text)) {
     return '对端没有登记本机节点：把本机 node-key.pub 写进对端 remote[].publicKey，并确认 id 等于本机 receiver.nodeId'
   }
-  if (/timestamp outside the allowed clock skew/u.test(text)) {
+  if (/timestamp 超出允许的时钟偏差范围/u.test(text)) {
     return '对端时钟与本机偏差超过 300 秒：先对时（NTP），签名才可能通过'
   }
-  if (/fingerprint does not match the trusted public key/u.test(text)) {
+  if (/fingerprint 与受信任公钥不匹配/u.test(text)) {
     return '对端登记的本机公钥 fingerprint 与本机私钥不匹配：对端 profile 里的 publicKey 过期或写错了'
   }
-  if (/Ed25519 signature failed to verify/u.test(text)) {
+  if (/signature 验证失败/u.test(text)) {
     return '对端用登记的公钥验签失败：对端保存的不是本机这对密钥的公钥'
   }
-  if (/nonce was already used/u.test(text)) {
+  if (/nonce 已被使用过/u.test(text)) {
     return 'nonce 重放被拒：检查中间层是否重放了请求'
   }
-  if (/missing X-Guild-Node/u.test(text)) {
+  if (/缺少 X-Guild-Node/u.test(text)) {
     return '本机 receiver.nodeId 为空：出站请求没带 X-Guild-Node'
   }
   return `对端拒绝：HTTP ${status} ${text}`
@@ -418,7 +418,7 @@ function render(context, diagnosis) {
   }
   lines.push(
     diagnosis.ok
-      ? '结果: 通（可以 guild_list_workspaces / guild_publish_quest）'
+      ? '结果: 通（可以 guild_list_workspaces / guild_publish_commission）'
       : `结果: 不通 — 第一个失败段是 ${diagnosis.segments.find(segment => !segment.ok)?.name ?? '?'}`,
   )
   return lines.join('\n')

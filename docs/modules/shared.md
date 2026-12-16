@@ -1,6 +1,6 @@
 # shared 模块
 
-`lib/shared/` 存放所有实现共用的基础能力，不实现任何工具本身。宿主能力探测、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、peer 注册表、SSE 链路、渲染与重试都在这里；入口工具层与三个实现目录只调用它。
+`lib/shared/` 存放所有实现共用的基础能力，不实现任何工具本身。宿主能力探测、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、节点注册表、SSE 链路、渲染与重试都在这里；入口工具层与三个实现目录只调用它。
 
 边界上有一个例外：`lib/shared/peers.js` 从 `../remote/routes.js` 与 `../guild-server/client.js` 取得实现操作（`directTarget` / `guildServerTarget`）来组装注册表，所以 `lib/shared/` 并非严格位于传输层之下。
 
@@ -22,16 +22,16 @@
 | `lib/shared/files.js` | 文件源解析（attachments / fs / fileUploads）、限额、读取与 staging。 |
 | `lib/shared/signals.js` | 两个信号工厂：`commitSignal()` 返回全新、永不中止的 AbortSignal，给已产生副作用的投递/回报/观测；`turnSignal(exec)` 返回调用方 turn 的 `exec.signal`，给审批、追加、继续与请求前上传。 |
 | `lib/shared/client.js` | commissionClient HTTP + SSE + raw blob 传输（`node:http` / `node:https`，无信封知识）。 |
-| `lib/shared/peers.js` | 内置 peer 配置表（remote + guildServer 合并）、内置实现的解析（按 kind 限定解析）；从两个实现目录取直连/guild-server 操作实现。工具层的实现注册与分派已移到 `lib/contracts/`；本文件不再是实现扩展点。 |
-| `lib/shared/link.js` | 单个 peer 的 SSE 链路与重连状态。 |
+| `lib/shared/peers.js` | 内置节点配置表（remote + guildServer 合并）、内置实现的解析（按 kind 限定解析）；从两个实现目录取直连/guild-server 操作实现。工具层的实现注册与分派已移到 `lib/contracts/`；本文件不再是实现扩展点。 |
+| `lib/shared/link.js` | 单个节点的 SSE 链路与重连状态。 |
 | `lib/shared/inbox.js` | 链路管理、事件应用、重连对账；status/reconcile 由 index 注入。 |
-| `lib/shared/apply.js` | 把 peer 状态写进 cache / 结算 job。 |
-| `lib/shared/auth.js` | `SignedRequestAuth`（私钥签名出站；按信任对端公钥验签入站，ed25519/rsa 各按密钥类型分派）。 |
+| `lib/shared/apply.js` | 把节点状态写进 cache / 结算 job。 |
+| `lib/shared/auth.js` | `SignedRequestAuth`（私钥签名出站；按信任节点公钥验签入站，ed25519/rsa 各按密钥类型分派）。 |
 | `lib/shared/keys.js` | ed25519/rsa 密钥、签名、验签、nonce（`node:crypto`；RSA 用 PSS/SHA-256）。 |
 | `lib/shared/contracts.js` | 鉴权/权限契约（`AuthProvider` / `PermissionPolicy` / 决定类型）。 |
 | `lib/shared/policy.js` | `RemoteCatalogPolicy`：远端目录与默认权限；暴露范围之外的事交给 skill。 |
 | `lib/shared/protocol.js` | 错误类型、错误码、跨平台 workspace 匹配。 |
-| `lib/shared/blobs.js` | 内容寻址的文件 blob 存储（按 peer 命名空间，TTL 清理）。 |
+| `lib/shared/blobs.js` | 内容寻址的文件 blob 存储（按节点命名空间，TTL 清理）。 |
 | `lib/shared/bus.js` | 报告事件总线（`guild_report` → SSE 订阅者）。 |
 | `lib/shared/client-view.js` | commissionClient 可见投影辅助：`publicFiles`（只留 `name`/`bytes`）、`extraFields`（`sandboxPermission`/`group`/`access`/`selection` 收进 `extra`，调用方决定是否带上 `sandboxPermission`——guild-server 只上报请求提示，会传 `sandboxPermission: false`）。各实现的 publish/append `clientResult` 自行调用并产出已投影结果。 |
 | `lib/shared/publish-render.js` | 从内部 publish/append 结果构造持久化的 `guild.commission` 记录块；由各实现调用并作为 `pendingBlock` 返回，工具的 `projectContent` 再附加在工具结果 JSON 之后。 |

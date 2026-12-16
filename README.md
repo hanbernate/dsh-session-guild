@@ -13,7 +13,7 @@ the result. No user message is inserted into the client session.
 > version. The 0.0.3 feature set lives on `0.0.x`; install it from the local
 > path or publish it under the `beta` tag
 > (the npm `beta` tag still points at 0.0.2 until then). The tool contract may
-> still change between beta releases. 0.0.3 adds **remote peers**: publish a commission to a DSH
+> still change between beta releases. 0.0.3 adds **remote nodes**: publish a commission to a DSH
 > instance on another machine, keep it as a normal Session in that machine's
 > sidebar, and receive the report and artifact paths over a persistent event
 > stream. It also carries files: files attached to the commission are staged into the
@@ -77,10 +77,10 @@ stay there, and only the goal and the summary stay here.
 
 Commission tools dispatch through an implementation registry. `local`, `remote` and `guild-server` are bundled implementations; another plugin can inject the `sessionGuild` service and call `registerImplementation()` to add its own implementation. Implementations are registered by stable `kind` and a model-facing `label`, and each implementation receives a scoped API rather than the plugin's internal runtime. See [docs/contracts.md](docs/contracts.md).
 
-## Remote peers (0.0.3)
+## Remote nodes (0.0.3)
 
 Install this plugin on both machines and they can publish commissions to each other.
-The peer still creates a normal Session: it appears in that machine's sidebar,
+The node still creates a normal Session: it appears in that machine's sidebar,
 the user can open it, steer it, and change its permission. The plugin only moves
 the requirement there and the report back.
 
@@ -117,7 +117,7 @@ inbound route). The publisher fills `remote[]`; the receiver enables its
       nodeName: renderbox
       privateKeyFile: C:/Users/<you>/.dsh/session-guild/node-key.pem
       listen: true                                  # the desktop opens a LAN port
-    remote:                                         # one table: outbound implementation + trusted peer
+    remote:                                         # one table: outbound implementation + trusted node
       - id: guild-server
         name: guild-server
         url: http://deepseek-harness.hanbernate.internal
@@ -132,14 +132,14 @@ inbound route). The publisher fills `remote[]`; the receiver enables its
         url: https://guild.example.com
 ```
 
-Identity is **1 private key + n peer public keys**: the private key stays on
+Identity is **1 private key + n node public keys**: the private key stays on
 this node (`node-key.pem`, 0600) and its algorithm comes from the top-level
 `auth` (`ed25519` or `rsa`); `remote[].publicKey` / `publicKeyFile` are the
-peers' public keys. Requests are signed outbound and verified inbound; there is
-no shared token and no secret to send to a peer. Signing uses Ed25519 or RSA
+the nodes' public keys. Requests are signed outbound and verified inbound; there is
+no shared token and no secret to send to a node. Signing uses Ed25519 or RSA
 (RSA-PSS/SHA-256, 2048 bits) from `node:crypto` — only the two algorithms Node
 still recommends are accepted, and no algorithm is hand-written (Node built-in,
-no extra dependency); verification dispatches on the peer public key's own
+no extra dependency); verification dispatches on the node public key's own
 type, so the two sides may pick different `auth` values and the wire carries no
 algorithm field. Any other `auth` value is a configuration error that disables
 the remote features outright (no silent downgrade). Every signed request
@@ -216,11 +216,11 @@ trusted node may publish into which workspace is written in that machine's
 `guild-receive` skill (override it under `<project>/.dsh/skills/` or
 `~/.dsh/skills/`), so the correspondence is judged there, not enforced as a
 transport rejection. Reports arrive on the publisher's outbound SSE link; a disconnected
-peer leaves the commission `in_progress` and is reconciled on reconnect — never
+node leaves the commission `in_progress` and is reconciled on reconnect — never
 failed automatically. `guild_report` gains `outcome` (`completed`/`declined`)
 and `artifacts`: a receiver declines with the same tool, and artifacts travel
 as remote absolute paths plus existence/size by default; pass those paths in `files` to
-transfer the bytes themselves. A direct peer receives them over its blob route;
+transfer the bytes themselves. A direct node receives them over its blob route;
 a guild-server receiver uploads them with `POST /blobs`, puts descriptors in the
 report, and the initiator pulls them with
 `GET /commissions/{commissionId}/blobs/{digest}`. Text (summary and artifact locations)
@@ -240,7 +240,7 @@ two-instance end-to-end record.
 
 ## Requirements
 
-- Requires **DSH ≥ 0.3.0-rc.1** (Node.js ≥ 24.22.3); this package **0.0.3** adds remote peers and file transfer on top of local per-commission model selection, follow-up rounds, and byte-budgeted commission titles
+- Requires **DSH ≥ 0.3.0-rc.1** (Node.js ≥ 24.22.3); this package **0.0.3** adds remote nodes and file transfer on top of local per-commission model selection, follow-up rounds, and byte-budgeted commission titles
 - No runtime npm dependencies today; dependency adoption follows DSH's policy — prefer a maintained package over hand-rolled infrastructure when it genuinely removes owned code and tests (see [docs/architecture.md](docs/architecture.md#依赖政策))
 - Requires the DSH `permission-presets` plugin (`ctx.permissionPresets`)
 - Reports travel through the DSH background-job plugins (`@deepseek-ai/dsh-jobs` + `@deepseek-ai/dsh-tool-jobs`);
@@ -368,21 +368,16 @@ Config lives in the profile patch for the plugin row:
 | `requireApproval` | `false` | Whether to show a confirmation card before opening the commission session. |
 | `approveAppend` | `false` | Whether to confirm every follow-up message sent to a agent. |
 | `auth` | `ed25519` | This node's signature algorithm; only `ed25519` and `rsa` (RSA-PSS/SHA-256, 2048 bits) are accepted. Any other value is a configuration error that disables the remote features outright — no silent downgrade. |
-| `remote` | `[]` | Direct plugin↔plugin implementations and inbound trust. Entry fields: `id` (required, letters, digits, `.`, `_`, `-`), `name`, `url` (optional — without it the entry can only be trusted inbound), `publicKey` / `publicKeyFile` (optional — without it the entry can only be called outbound), plus `path`, `timeoutMs`, `connectTimeoutMs`, `idleTimeoutMs`, `reconnectMinMs`, `reconnectMaxMs`, `autoConnect`, `insecure`, `caFile`. At least one of `url` and `publicKey` is required. `workspace` selects a target as `peerId/workspaceId`; see [docs/remote.md](docs/remote.md). |
+| `remote` | `[]` | Direct plugin↔plugin implementations and inbound trust. Entry fields: `id` (required, letters, digits, `.`, `_`, `-`), `name`, `url` (optional — without it the entry can only be trusted inbound), `publicKey` / `publicKeyFile` (optional — without it the entry can only be called outbound), plus `path`, `timeoutMs`, `connectTimeoutMs`, `idleTimeoutMs`, `reconnectMinMs`, `reconnectMaxMs`, `autoConnect`, `insecure`, `caFile`. At least one of `url` and `publicKey` is required. `workspace` selects a target as `nodeId/workspaceId`; see [docs/remote.md](docs/remote.md). |
 | `guildServer` | `[]` | Guild Server implementations. Same network fields as `remote`, but `url` is required and `publicKey` / `publicKeyFile` are rejected (a Guild Server never calls this node back). The `server: true` marker was replaced by which table the entry lives in. See [docs/remote.md](docs/remote.md). |
-| `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path`, `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces`, `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `blobTtlMs`, `maxBlobBytesPerPeer`, `blobDir`, `ledgerTtlMs`, `ledgerFile`, `maxConcurrent`. `enabled: true` requires at least one `remote[]` entry that carries a public key; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
+| `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path`, `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces`, `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `blobTtlMs`, `maxBlobBytesPerNode`, `blobDir`, `ledgerTtlMs`, `ledgerFile`, `maxConcurrent`. `enabled: true` requires at least one `remote[]` entry that carries a public key; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
 
 Configuration problems are logged one by one under four lists: `configErrors`
 (top level, including duplicate ids across the two tables), `remoteErrors`,
-`guildServerErrors`, and `receiverErrors`. The legacy `peers` and `control` keys
-were replaced by the split `remote[]` / `guildServer[]` / `receiver` sections and
-are not migrated silently — writing an old key only produces a configuration
-error that names its replacement (in Chinese: "peers 已拆分…" / "control 已改名为
-receiver…"). `control.auth` became the top-level `auth`, `control.peers` became
-the `remote[]` entries that carry a public key (`receiver.trustedPeers` is
-derived from them), and `control.allowedPermissions` was removed: this node no
-longer declares a permission ceiling, and the receiving session judges each
-commission against the `guild-receive` skill.
+`guildServerErrors`, and `receiverErrors`. `receiver.trustedNodes` is derived
+from the `remote[]` entries that carry a public key, and this node no longer declares
+a permission ceiling: the receiving session judges each commission against the
+`guild-receive` skill.
 
 Commission text and report summaries have no plugin-side length limit: the model
 decides how long they need to be. The host's own tool-output policy still bounds
@@ -473,10 +468,10 @@ dsh plugin --profile <name> add /path/to/dsh-session-guild/0.0.x
 Enable it for the profile. The workspace registry and session services are
 provided by the Harness; no separate configuration is required.
 
-`0.0.2` is the first public beta and `0.0.1` was never published; `0.0.3` is the current beta and adds remote peers. Existing
+`0.0.2` is the first public beta and `0.0.1` was never published; `0.0.3` is the current beta and adds remote nodes. Existing
 installations keep working without the new arguments; a client that passes
 `provider`/`model` for a local commission, relies on follow-up rounds, or expects the byte-budgeted commission title needs
-`0.0.2` or newer, and remote peers need `0.0.3`. See the
+`0.0.2` or newer, and remote nodes need `0.0.3`. See the
 [compatibility notes](COMPATIBILITY.md) for the exact version boundary.
 
 ## Development

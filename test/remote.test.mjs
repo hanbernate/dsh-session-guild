@@ -465,10 +465,11 @@ test('config: invalid remote entries are dropped; token and server flags are ref
   assert.equal(tokenOnly.remote[0].publicKey, undefined)
   assert.ok(tokenOnly.remoteErrors.some(message => message.includes('静态令牌认证已移除')))
 
-  // Legacy section names produce migration errors instead of silent behaviour.
+  // Removed legacy section names are ignored, not carried into the normalized config.
   const legacy = normalizeConfig({ peers: [], control: { enabled: true } })
-  assert.ok(legacy.configErrors.some(message => message.includes('peers 已拆分')))
-  assert.ok(legacy.configErrors.some(message => message.includes('control 已改名为 receiver')))
+  assert.equal(Object.hasOwn(legacy, 'peers'), false)
+  assert.equal(Object.hasOwn(legacy, 'control'), false)
+  assert.equal(legacy.configErrors.some(message => message.includes('peers')), false)
 })
 
 test('discovery merges local and node workspaces with node references', async t => {
@@ -707,7 +708,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(published.extra.group, 'primary-group', 'the server-resolved effective group is stored')
   assert.deepEqual(published.extra.access, { owner: 'rwx', group: 'r-x', other: '---' })
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.commissions[0].peer, 'win')
+  assert.equal(collected.commissions[0].node, 'win')
   assert.equal(collected.commissions[0].group, 'primary-group')
   assert.deepEqual(collected.commissions[0].access, { owner: 'rwx', group: 'r-x', other: '---' })
   assert.equal(publishBody.client.description, '发起端描述（自由文本）')
@@ -891,9 +892,10 @@ test('publish creates a peer session and the pushed report settles the local job
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
   assert.equal(collected.commissions[0].status, 'completed')
   assert.equal(collected.commissions[0].summary, '渲染完成')
-  assert.equal(collected.commissions[0].peerName, '渲染机')
+  assert.equal(collected.commissions[0].nodeName, '渲染机')
   assert.equal(collected.commissions[0].artifacts[0].exists, true)
   assert.equal(collected.commissions[0].artifacts[0].bytes, Buffer.byteLength('video-bytes'))
+  assert.equal(collected.commissions[0].artifacts[0].artifactLine, `${artifact}（成片，存在，11 B）`)
 })
 
 test('remote append carries a file into the existing agent session', async t => {
@@ -1207,7 +1209,7 @@ test('exposure is configuration; the node × workspace matrix lives in the skill
   }, publisher.exec())
   assert.ok(published.commissionSessionId)
   const text = String(receiver.prompts.at(-1).content[0].text)
-  assert.match(text, /本机暴露给对端的工作区：w-video/, 'the exposure list reaches the receiving session')
+  assert.match(text, /本机暴露给节点的工作区：w-video/, 'the exposure list reaches the receiving session')
   assert.match(text, new RegExp(`节点「开发机」/ ${HUB_ID}`), 'the node the matrix must be looked up for is named')
   assert.match(text, /接不接按 guild-receive skill/, 'the judgement is delegated to the skill, not code')
 })
@@ -1300,7 +1302,7 @@ test('a declined report settles the job as failed with the reason', async t => {
   assert.equal(declined.outcome, 'declined')
   const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
   assert.equal(outcome.status, 'failed')
-  assert.match(outcome.detail, /由对端 win 拒绝/)
+  assert.match(outcome.detail, /由节点 win 拒绝/)
   assert.match(outcome.detail, /没有 GPU/)
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
   assert.equal(collected.commissions[0].status, 'declined')
@@ -1359,13 +1361,13 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
         round: 1,
         delivery: 'job',
         jobId: 'j-old',
-        remote: { role: 'client', peer: 'win', peerName: '渲染机', commissionId: 'q-old' },
+        remote: { role: 'client', node: 'win', nodeName: '渲染机', commissionId: 'q-old' },
       }),
     }],
   })
   const collected = await fixture.tools.get('guild_collect').execute({}, fixture.exec())
   assert.equal(collected.commissions[0].status, 'in_progress')
-  assert.equal(collected.commissions[0].peer, 'win')
+  assert.equal(collected.commissions[0].node, 'win')
   assert.match(collected.commissions[0].note, /不在本机 remote\/guildServer 配置/)
 })
 
@@ -1644,7 +1646,7 @@ test('config: receiver requires trusted peer public keys; auth lives at the top 
     remote: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
   })
   assert.equal(settings.receiver.enabled, true)
-  assert.deepEqual(settings.receiver.trustedPeers, [{
+  assert.deepEqual(settings.receiver.trustedNodes, [{
     id: 'winbox', name: '渲染机', publicKey: 'peer-public-key',
   }], 'remote[].publicKey is the trusted inbound identity')
   assert.equal(settings.remote[0].publicKey, 'peer-public-key')
@@ -1673,7 +1675,7 @@ test('config: receiver requires trusted peer public keys; auth lives at the top 
     guildServer: [{ id: 'hub', name: 'Hub', url: 'http://127.0.0.1:8080' }],
   })
   assert.equal(hubOnly.receiver.enabled, true, 'a guildServer[] target is enough to receive hub downlink events')
-  assert.deepEqual(hubOnly.receiver.trustedPeers, [])
+  assert.deepEqual(hubOnly.receiver.trustedNodes, [])
 
   const badAuth = normalizeConfig({
     auth: 'static',
@@ -1685,14 +1687,14 @@ test('config: receiver requires trusted peer public keys; auth lives at the top 
   assert.ok(badAuth.configErrors.some(message => message.includes('不受支持')))
   assert.ok(badAuth.receiverErrors.some(message => message.includes('顶层 auth 不是受支持的算法')))
 
-  // Legacy section names: explicit migration errors, no silent behaviour.
+  // Removed legacy section names are ignored, not applied.
   const legacy = normalizeConfig({
     control: { enabled: true, auth: 'ed25519', nodeId: 'hub', token: 'legacy-token-123456' },
     peers: [{ id: 'winbox', publicKey: 'peer-public-key' }],
   })
   assert.equal(legacy.receiver.enabled, false, 'a legacy control block is not applied')
-  assert.ok(legacy.configErrors.some(message => message.includes('control 已改名为 receiver')))
-  assert.ok(legacy.configErrors.some(message => message.includes('peers 已拆分')))
+  assert.equal(Object.hasOwn(legacy, 'peers'), false)
+  assert.equal(Object.hasOwn(legacy, 'control'), false)
 })
 
 test('an invalid top-level auth disables remote features and creates no key', async t => {

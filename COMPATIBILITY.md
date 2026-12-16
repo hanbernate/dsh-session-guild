@@ -29,12 +29,12 @@
 | `sessionController.create/prompt` | commissionClient 创建并投递 commissionSession；接收端创建 commissionSession | 不能创建/投递 commissionSession，不假装能委托（发现仍可用） |
 | `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是 commissionClient 硬依赖**：配置了 `remote[]` / `guildServer[]` 时远端发现/发布照常；本机发布报明确错误 |
 | `permissionPresets` | 接收端解析默认权限 preset（`defaultPermissionPreset`） | 接收端无法核定默认权限，publish 返回明确错误 |
-| `jobs` | commissionClient 回报通知载体 | 远端发布降级为 collect-only（对端已接收，不回滚）；本机保持原有降级 |
+| `jobs` | commissionClient 回报通知载体 | 远端发布降级为 collect-only（节点已接收，不回滚）；本机保持原有降级 |
 | `ctx.skills` 注册表 | 随包注册 `guild-workflow` / `guild-remote` / `guild-receive`，正文来自包内 `skills/` | 只打印一条警告，插件其余功能与工具说明不变 |
 | Node `node:http`/`node:https` | commissionClient unary + SSE、接收端 HTTP handler | 无（Node 内置） |
 
-远端链路不读取 commissionClient session 的权限，也不把 DSH 的浏览器 owner Cookie 发给 peer；
-控制面只接受请求签名（Ed25519 或 RSA，按对端公钥自己的类型分派；`X-Guild-Node` +
+远端链路不读取 commissionClient session 的权限，也不把 DSH 的浏览器 owner Cookie 发给节点；
+控制面只接受请求签名（Ed25519 或 RSA，按节点公钥自己的类型分派；`X-Guild-Node` +
 `X-Guild-Auth`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
 验签不需要 wire 上带算法字段。
 官方远程鉴权接入时替换 `AuthProvider`，不改工具与协议。
@@ -48,7 +48,7 @@
 报告/blob 命名空间，经 Guild Server 时由 server 转发时自己补 `guild`，实现用
 `guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
 `X-Guild-Node` + `X-Guild-Auth`；远端 wire 不带 `mode` / `selection`。
-直连对端使用 `GET /workspaces`、`POST /commissions`、`POST /commissions/status`；server-mode 使用
+直连节点使用 `GET /workspaces`、`POST /commissions`、`POST /commissions/status`；server-mode 使用
 guild-api v1 的 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /commissions/publish`、
 jsonbom `POST /commissions` 查询、append/resume、接收方上行
 `POST /commissions/{commissionId}/report`、`GET /events`、`POST /blobs`、
@@ -77,12 +77,12 @@ r-x / other ---），与 `sandboxPermission` 是两套概念；实际授予的 s
 |---|---|---|
 | `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进 commissionSession | 本机：降级为只读路径清单 + note；远端接收端：带文件的发布在创建会话前明确拒绝 |
 | `ctx.attachments.readFileStream` / `ctx.fs` | 读取触发消息里的附件或显式路径 | 附件读取失败或路径不可读时，整个调用失败，不产生半成品 |
-| 对端 blob 路由（本插件同版本） | 跨机传输文件字节；Guild Server 走 `POST /blobs` 上传 + `GET /commissions/{commissionId}/blobs/{digest}` 拉取 | 对端 `/blobs`、`/commissions` 或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
+| 节点 blob 路由（本插件同版本） | 跨机传输文件字节；Guild Server 走 `POST /blobs` 上传 + `GET /commissions/{commissionId}/blobs/{digest}` 拉取 | 节点 `/blobs`、`/commissions` 或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
 | `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.blobTtlMs` | 接收端开关、限额与 blob 保留 | `receiver.acceptFiles: false` 视为不支持文件 |
 
 `fileUploads`/`attachments` 属于 DSH 0.3.0 宿主契约；
 跨机文件要求两端插件都包含 blob 路由；限额只来自各自本机的 `receiver` 配置——发送端
-预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测对端。插件自己的 `/health`
+预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测节点。插件自己的 `/health`
 只用于直连插件与 `guild-doctor`；Guild Server 没有协议 `/health`（进程探活走 Spring
 Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路断开。
 

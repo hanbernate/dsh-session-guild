@@ -65,7 +65,7 @@ ctx.sessionGuild = {
 
 - `pendingBlock` 是各实现用 `lib/shared/publish-render.js` 的 `publishCommissionBlock()` 生成的持久化
   `guild.commission` 内容块，至少包含 `commissionId`、`workspace`、`notes`、`implementation`，并可携带
-  `sessionId`、`path`、`clientSessionId`、`round`、`peer`/`peerName`、`sandboxPermission`、
+  `sessionId`、`path`、`clientSessionId`、`round`、`remote`、`sandboxPermission`、
   `selection`、`files`、`group`/`access`、`jobId` 等字段。`implementation` 由实现自己从
   `runtime.implementation` 或执行上下文 `context.kind` 写入；工具只把该块附加在结果 JSON 之后，
   不解析或重写它。
@@ -103,7 +103,7 @@ ctx.sessionGuild = {
 | `observeCommissionSession` | 本机 commissionSession 的归档/运行观测 |
 | `logger` | 插件日志 |
 
-`commissions.add`、`commissions.patch`、`commissions.replace` 会把当前实现的 `kind` 写进记录；实现不能借这些入口修改成其他实现的记录，也不能直接访问内部 cache。`context` 不提供 peer 配置、私钥或另一个实现的状态；需要鉴权/发现时由实现自己的插件配置和传输层负责。
+`commissions.add`、`commissions.patch`、`commissions.replace` 会把当前实现的 `kind` 写进记录；实现不能借这些入口修改成其他实现的记录，也不能直接访问内部 cache。`context` 不提供节点配置、私钥或另一个实现的状态；需要鉴权/发现时由实现自己的插件配置和传输层负责。
 
 ## 记录与生命周期
 
@@ -125,10 +125,10 @@ ctx.sessionGuild = {
 | kind | label | 模块 | 能力 |
 |---|---|---|---|
 | `local` | `local` | `lib/local` | 本机工作区发布与生命周期 |
-| `remote` | `remote` | `lib/remote` | 直连插件↔插件对端 |
+| `remote` | `remote` | `lib/remote` | 直连插件↔插件节点 |
 | `server` | `guild-server` | `lib/guild-server` | Guild Server |
 
-内置实现由 `lib/contracts/builtins.js` 注册，仍可通过闭包使用插件内部的 peer 配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。第三方实现只能使用上面的 `context`，拿不到这些内部对象。
+内置实现由 `lib/contracts/builtins.js` 注册，仍可通过闭包使用插件内部的节点配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。第三方实现只能使用上面的 `context`，拿不到这些内部对象。
 
 ## 第一阶段不做的
 

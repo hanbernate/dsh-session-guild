@@ -43,7 +43,7 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 
 | 工具 | 谁调 | 在流程里的位置 |
 |---|---|---|
-| `guild_list_workspaces` | commissionClient | 开始前：发现本机工作区与远端 peer 的 `peerId/workspaceId` |
+| `guild_list_workspaces` | commissionClient | 开始前：发现本机工作区与远端节点的 `nodeId/workspaceId` |
 | `guild_publish_commission` | commissionClient | 第一步：建 commissionSession、写入权限、投递需求，返回 `commissionId`（实现特有元数据在 `extra`，如模型/权限/ACL） |
 | `guild_list_commissions` | commissionClient | 任何时候：列本会话的 commission 与状态 |
 | `guild_collect` | commissionClient | 报告到达后（或用户问“那件事怎么样了”）：读回报、对账远端 |
@@ -90,24 +90,24 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 - 不要用 shell / 读 / 写工具去碰那个工作区——委托出去，让那边的人或 agent 做。
 - 同一台机器上的并行任务共享 checkout：明确告诉用户，或改用不同工作区。
 
-## 序列 C：远端 peer
+## 序列 C：远端节点
 
-`workspace` 写 `peerId/workspaceId`——选它是因为只有那台机器上的人和 agent 能接触到所需资源。
+`workspace` 写 `nodeId/workspaceId`——选它是因为只有那台机器上的人和 agent 能接触到所需资源。
 首次发起远端委托前先加载 `guild-remote` skill；差异只有三点，配置与排错也见该 skill：
 
 - commissionAgent 在**另一台机器**上，权限由那台机器的策略核定，`sandboxPermission` 省略时用它的默认值。
-- 报告经 commissionClient 维持的 SSE 链路推回；对端离线时 commission 保持 `in_progress` 并附说明，**不会自动判失败**。
+- 报告经 commissionClient 维持的 SSE 链路推回；节点离线时 commission 保持 `in_progress` 并附说明，**不会自动判失败**。
 - `artifacts` 默认只有绝对路径、存在性和大小；把路径放进 `files` 才会传输文件本体
-  （直连走对端 blob 路由；guild-server 先上传 Guild Server，发起方再拉取）。
+  （直连走节点 blob 路由；guild-server 先上传 Guild Server，发起方再拉取）。
 
 ## 等待与收集
 
 - `guild_collect` 是**对账入口，不是轮询器**：不阻塞、不轮询、不开回合。用它处理 job 通知、页面重载、
   用户提问、以及 job 已经消失的旧 commission。
-- `in_progress` 是正常等待态。委托可能正在执行，也可能在等对端用户确认，别据此重发。
+- `in_progress` 是正常等待态。委托可能正在执行，也可能在等节点用户确认，别据此重发。
 - 结果里如果提示某个已完成 commission 的 job 还没结算，按它给出的清理动作处理，不要把这条委托当成失败。
 - 报告默认经 background job 送达（`reportDelivery: auto`）；宿主没有 jobs 时退回消息投递，
-  远端委托则降级为 collect-only——对端已经接了，不会回滚。
+  远端委托则降级为 collect-only——节点已经接了，不会回滚。
 - 产物：`artifacts` 只回路径与存在性/大小；需要文件本体时 commissionAgent 把同一批绝对路径再放进
   `files`，commissionClient 收到只读附件，文本报告本身不落聊天消息。
 
@@ -137,7 +137,7 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 | 有人要参与/拍板，或要落到别的工作区、另一台机器，或用户要一个能打开的子会话 | 委托 |
 | 多步、有依赖或要并行聚合 | workflow 编排，每步再按上面三行选 |
 
-回报纪律由委托正文表达：需要对端确认时，在 `commission` 里写「先确认再回报」；插件不会自动
+回报纪律由委托正文表达：需要节点确认时，在 `commission` 里写「先确认再回报」；插件不会自动
 追加或解释回报模式。
 
 **唯一的组合约束是异步**：委托的结果是异步回来的（`guild_collect` 刻意不阻塞）。

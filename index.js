@@ -175,7 +175,7 @@ function createRuntime(ctx, settings) {
         root: receiver.blobDir ?? defaultBlobDir(),
         ttlMs: receiver.blobTtlMs,
         maxFileBytes: receiver.maxFileBytes,
-        maxBytesPerPeer: receiver.maxBlobBytesPerPeer,
+        maxBytesPerNode: receiver.maxBlobBytesPerNode,
         logger: host.logger,
       })
     : undefined

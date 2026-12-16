@@ -62,7 +62,7 @@ ctx.sessionGuild.listImplementations()
 - `guild_append`：`delivered`、`running`、`commissionId`、`commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`files?`、`extra?`。
 - `extra` 收拢各实现特有字段：`sandboxPermission`、`group`、`access`、`selection`。`guild-server` 实现不把请求的 `sandboxPermission` 当作已授予值返回。
 - `status`、`round` 不是 publish 的公开返回字段；publish 后状态由 `guild_list_commissions` / `guild_collect` 读取，幂等重放的状态写在 `notes`。
-- `clientSessionId`、`path`、`implementation`、`peer`/`peerName`、文件 `digest`/`sha256` 等内部字段不进入公开 output schema，也不进入第一段工具结果 JSON。
+- `clientSessionId`、`path`、`implementation`、文件 `digest`/`sha256` 等内部字段不进入公开 output schema，也不进入第一段工具结果 JSON。
 - 第一段工具结果是结果对象的紧凑 JSON，包含 `commissionId` 等字段，不包含插件的自然语言回执；持久化记录 `{"kind":"guild.commission",…}` 由 `projectContent` 在 JSON 之后追加，不在 `output.schema` 中，供 Session 重建 cache。用户向说明由模型按用户语言生成。
 
 持久化记录：

@@ -30,7 +30,7 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
 ## 委托流程
 
 1. 解析 commissionAgent 目标。当前工作区也是合法目标：委托会在同一个工作区里开一个并列子会话。
-   目标也可以是 `peerId/workspaceId`：远端在自己的 `sessionController` 里创建普通会话，
+   目标也可以是 `nodeId/workspaceId`：远端在自己的 `sessionController` 里创建普通会话，
    权限由远端目录核定（永不继承 commissionClient 权限），报告通过 commissionClient 的常驻 SSE 或一次对账收回。
 2. 解析初始权限（显式参数、配置默认值，或继承调用方权限）。
 3. 可选地请求审批（`requireApproval: true`）。

@@ -1,23 +1,23 @@
 #!/usr/bin/env node
 /**
- * `guild-doctor`: 一条命令自检「本机 → 某个 guild 对端」的链路，按段输出失败位置。
+ * `guild-doctor`: 一条命令自检「本机 → 某个 guild 节点」的链路，按段输出失败位置。
  *
  * 分段（顺序执行，某段失败时后续依赖段会明确标注“跳过”）：
  *
- *   config  本机 profile 里的目标配置：url、auth、本机私钥、对端公钥
- *   dns     对端主机名解析（IP 字面量时跳过）
+ *   config  本机 profile 里的目标配置：url、auth、本机私钥、节点公钥
+ *   dns     节点主机名解析（IP 字面量时跳过）
  *   tcp     到 host:port 的 TCP 握手
- *   http    GET {base}/identity（公开端点）：对端 nodeId、auth、公钥
- *   clock   本机与对端 Date 头的时钟偏差（签名允许 ±300s）
- *   keys    本机私钥权限；配置里的对端公钥 vs 对端 /identity 的公钥
- *   sign    用本机私钥签一个 GET /health：对端真的验签通过才算配对成立
- *   pair    回程配置（本机 trust 表里的对端公钥）+ 说明报告走哪条连接回来
+ *   http    GET {base}/identity（公开端点）：节点 nodeId、auth、公钥
+ *   clock   本机与节点 Date 头的时钟偏差（签名允许 ±300s）
+ *   keys    本机私钥权限；配置里的节点公钥 vs 节点 /identity 的公钥
+ *   sign    用本机私钥签一个 GET /health：节点真的验签通过才算配对成立
+ *   pair    回程配置（本机 trust 表里的节点公钥）+ 说明报告走哪条连接回来
  *
  * 退出码：0 = 全通；2 = 有段失败；1 = 用法/配置读取错误。
  *
  * 用法：
- *   node scripts/guild-doctor.mjs                # 第一个配置的 peer
- *   node scripts/guild-doctor.mjs winbox         # 指定 peer id 或显示名
+ *   node scripts/guild-doctor.mjs                # 第一个配置的节点
+ *   node scripts/guild-doctor.mjs winbox         # 指定节点的 id 或显示名
  *   node scripts/guild-doctor.mjs winbox --json  # 机器可读输出
  *
  * 只读：本脚本不会创建/修改密钥、profile 或任何文件。
@@ -92,7 +92,7 @@ function loadGuildRow(file) {
   return normalizeConfig(row.config)
 }
 
-/** One peer's configured identity fingerprint without trusting it. */
+/** One node's configured identity fingerprint without trusting it. */
 function configuredPeerKey(peer) {
   if (typeof peer.publicKey === 'string' && peer.publicKey.trim() !== '') {
     return parsePublicKey(peer.publicKey)
@@ -189,25 +189,25 @@ async function request(url, options = {}, timeoutMs = STEP_TIMEOUT_MS) {
 function explainSignatureFailure(status, body) {
   const text = String(body?.error ?? '')
   if (status === 404) {
-    return '对端没有该 guild 控制端点。Guild Server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、receiver.enabled 或反向代理前缀'
+    return '节点没有该 guild 控制端点。Guild Server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、receiver.enabled 或反向代理前缀'
   }
   if (/缺少 X-Guild-Auth/u.test(text)) {
     return '本机出站请求没带 X-Guild-Auth：检查插件版本，Ed25519 签名应写进这一个头'
   }
   if (/认证令牌格式错误/u.test(text)) {
-    return '对端解析不了 X-Guild-Auth：期望 v1.<timestamp>.<nonce>.<fingerprint>.<signature>，检查中间层是否改写了请求头'
+    return '节点解析不了 X-Guild-Auth：期望 v1.<timestamp>.<nonce>.<fingerprint>.<signature>，检查中间层是否改写了请求头'
   }
   if (/不在受信任公钥列表中/u.test(text)) {
-    return '对端没有登记本机节点：把本机 node-key.pub 写进对端 remote[].publicKey，并确认 id 等于本机 receiver.nodeId'
+    return '目标节点没有登记本机节点：把本机 node-key.pub 写进该节点的 remote[].publicKey，并确认 id 等于本机 receiver.nodeId'
   }
   if (/timestamp 超出允许的时钟偏差范围/u.test(text)) {
-    return '对端时钟与本机偏差超过 300 秒：先对时（NTP），签名才可能通过'
+    return '节点时钟与本机偏差超过 300 秒：先对时（NTP），签名才可能通过'
   }
   if (/fingerprint 与受信任公钥不匹配/u.test(text)) {
-    return '对端登记的本机公钥 fingerprint 与本机私钥不匹配：对端 profile 里的 publicKey 过期或写错了'
+    return '节点登记的本机公钥 fingerprint 与本机私钥不匹配：节点 profile 里的 publicKey 过期或写错了'
   }
   if (/signature 验证失败/u.test(text)) {
-    return '对端用登记的公钥验签失败：对端保存的不是本机这对密钥的公钥'
+    return '节点用登记的公钥验签失败：节点保存的不是本机这对密钥的公钥'
   }
   if (/nonce 已被使用过/u.test(text)) {
     return 'nonce 重放被拒：检查中间层是否重放了请求'
@@ -215,11 +215,11 @@ function explainSignatureFailure(status, body) {
   if (/缺少 X-Guild-Node/u.test(text)) {
     return '本机 receiver.nodeId 为空：出站请求没带 X-Guild-Node'
   }
-  return `对端拒绝：HTTP ${status} ${text}`
+  return `节点拒绝：HTTP ${status} ${text}`
 }
 
 /**
- * Run every segment for one peer.
+ * Run every segment for one node.
  * @param {{ peer: object, settings: object, receiver: object }} context
  * @returns {Promise<{ segments: object[], ok: boolean }>}
  */
@@ -237,13 +237,13 @@ async function diagnose({ peer, settings, receiver }) {
   try {
     peerKey = configuredPeerKey(peer)
   } catch (error) {
-    push('config', false, `对端公钥无法解析：${String(error?.message ?? error)}`)
+    push('config', false, `节点公钥无法解析：${String(error?.message ?? error)}`)
   }
   const identity = localIdentity(receiver)
   const configProblems = []
   if (identity?.error !== undefined) configProblems.push(identity.error)
   if (peerKey === undefined) {
-    configProblems.push(`remote[] (${peer.id}) 没有 publicKey/publicKeyFile：无法校验对端身份`)
+    configProblems.push(`remote[] (${peer.id}) 没有 publicKey/publicKeyFile：无法校验节点身份`)
   }
   if (configProblems.length > 0) {
     push('config', false, configProblems.join('；'))
@@ -252,7 +252,7 @@ async function diagnose({ peer, settings, receiver }) {
       'config',
       true,
       `auth=${auth} node=${receiver.nodeId}；本机私钥 ${identity.file} ${identity.mode === undefined ? '' : `mode=${identity.mode.toString(8)}`}；`
-      + `对端公钥 ${peerKey?.fingerprint?.slice(0, 12) ?? '?'}…`,
+      + `节点公钥 ${peerKey?.fingerprint?.slice(0, 12) ?? '?'}…`,
     )
   }
 
@@ -289,8 +289,8 @@ async function diagnose({ peer, settings, receiver }) {
         false,
         `TCP ${host}:${port} 失败：${code}`,
         code === 'ECONNREFUSED'
-          ? '端口没人监听：对端 DSH 没起、receiver.listen 端口不对，或被防火墙拒绝'
-          : '检查对端是否开机、防火墙入站规则、是否在同一 LAN/VPN',
+          ? '端口没人监听：节点 DSH 没起、receiver.listen 端口不对，或被防火墙拒绝'
+          : '检查节点是否开机、防火墙入站规则、是否在同一 LAN/VPN',
       )
     }
   }
@@ -318,20 +318,20 @@ async function diagnose({ peer, settings, receiver }) {
         push('http', false, `GET ${identityUrl} → HTTP ${result.status} ${result.text.slice(0, 160)}`)
       }
     } catch (error) {
-      push('http', false, `GET ${identityUrl} 失败：${String(error?.message ?? error)}`, '对端可能只开了 GUI 端口但没挂 guild 路由')
+      push('http', false, `GET ${identityUrl} 失败：${String(error?.message ?? error)}`, '节点可能只开了 GUI 端口但没挂 guild 路由')
     }
   }
 
   // ── clock ─────────────────────────────────────────────────────────────────
   if (peerDate === undefined) {
-    push('clock', false, '跳过（拿不到对端 Date 头）')
+    push('clock', false, '跳过（拿不到节点 Date 头）')
   } else {
     const skew = Math.round(Date.parse(peerDate) / 1000 - Date.now() / 1000)
     const ok = Math.abs(skew) <= MAX_SKEW_SECONDS
     push(
       'clock',
       ok,
-      `本机 vs 对端偏差 ${skew >= 0 ? '+' : ''}${skew}s（签名允许 ±${MAX_SKEW_SECONDS}s）`,
+      `本机 vs 节点偏差 ${skew >= 0 ? '+' : ''}${skew}s（签名允许 ±${MAX_SKEW_SECONDS}s）`,
       ok ? undefined : '偏差超限：对时（NTP）后重试，否则签名一定会被拒',
     )
   }
@@ -340,27 +340,27 @@ async function diagnose({ peer, settings, receiver }) {
   if (identity?.error !== undefined) {
     push('keys', false, identity.error)
   } else if (peerKey === undefined) {
-    push('keys', false, `没有对端公钥：remote[] (${peer.id}) 增 publicKey/publicKeyFile`)
+    push('keys', false, `没有节点公钥：remote[] (${peer.id}) 增 publicKey/publicKeyFile`)
   } else if (peerFacts?.publicKey !== undefined) {
     let reported
     try {
       reported = parsePublicKey(peerFacts.publicKey)
     } catch (error) {
       reported = undefined
-      push('keys', false, `对端 /identity 的公钥无法解析：${String(error?.message ?? error)}`)
+      push('keys', false, `节点 /identity 的公钥无法解析：${String(error?.message ?? error)}`)
     }
     if (reported !== undefined) {
       const match = reported.fingerprint === peerKey.fingerprint
       push(
         'keys',
         match,
-        `本机 ${identity.fingerprint.slice(0, 12)}…；配置的对端公钥 ${peerKey.fingerprint.slice(0, 12)}…；`
-        + `对端自报 ${reported.fingerprint.slice(0, 12)}… ${match ? '一致' : '不一致'}`,
-        match ? undefined : '配置里保存的对端公钥不是对端当前私钥的公钥：重新取 node-key.pub 更新本机 remote[].publicKey',
+        `本机 ${identity.fingerprint.slice(0, 12)}…；配置的节点公钥 ${peerKey.fingerprint.slice(0, 12)}…；`
+        + `节点自报 ${reported.fingerprint.slice(0, 12)}… ${match ? '一致' : '不一致'}`,
+        match ? undefined : '配置里保存的节点公钥不是节点当前私钥的公钥：重新取 node-key.pub 更新本机 remote[].publicKey',
       )
     }
   } else {
-    push('keys', true, `本机 ${identity.fingerprint.slice(0, 12)}…；配置的对端公钥 ${peerKey.fingerprint.slice(0, 12)}…（对端未公开公钥，跳过比对）`)
+    push('keys', true, `本机 ${identity.fingerprint.slice(0, 12)}…；配置的节点公钥 ${peerKey.fingerprint.slice(0, 12)}…（节点未公开公钥，跳过比对）`)
   }
 
   // ── sign ──────────────────────────────────────────────────────────────────
@@ -380,7 +380,7 @@ async function diagnose({ peer, settings, receiver }) {
       })
       const result = await request(`${url.protocol}//${url.host}${path}`, { headers })
       if (result.status === 200 && result.body?.ok === true) {
-        push('sign', true, `签名 GET ${path} → 200（对端接受本机签名）`)
+        push('sign', true, `签名 GET ${path} → 200（节点接受本机签名）`)
       } else {
         push('sign', false, `签名 GET ${path} → HTTP ${result.status}：${result.body?.error ?? result.text.slice(0, 160)}`, explainSignatureFailure(result.status, result.body))
       }
@@ -390,15 +390,15 @@ async function diagnose({ peer, settings, receiver }) {
   }
 
   // ── pair ──────────────────────────────────────────────────────────────────
-  const trusted = (receiver.trustedPeers ?? []).find(entry => entry.id === peer.id)
+  const trusted = (receiver.trustedNodes ?? []).find(entry => entry.id === peer.id)
   const peerKnown = trusted !== undefined
     && (trusted.publicKey !== undefined || trusted.publicKeyFile !== undefined)
   push(
     'pair',
     peerKnown,
     peerKnown
-      ? `本机 trust 表已登记 ${peer.id} 的公钥（入站可验签）；报告沿本机到对端的常驻事件流回来，不需要反向可达`
-      : `本机 trust 表没有 ${peer.id} 的公钥：对端即使验签通过，本机也无法校验对端推送的报告`,
+      ? `本机 trust 表已登记 ${peer.id} 的公钥（入站可验签）；报告沿本机到节点的常驻事件流回来，不需要反向可达`
+      : `本机 trust 表没有 ${peer.id} 的公钥：节点即使验签通过，本机也无法校验节点推送的报告`,
     peerKnown ? undefined : `remote[] 里给 ${peer.id} 加 publicKey/publicKeyFile`,
   )
 
@@ -424,15 +424,15 @@ function render(context, diagnosis) {
   return lines.join('\n')
 }
 
-const USAGE = `用法: node scripts/guild-doctor.mjs [peer] [--json] [--config <file>] [--url <url>]
+const USAGE = `用法: node scripts/guild-doctor.mjs [<node>] [--json] [--config <file>] [--url <url>]
 
-  peer             remote[]/guildServer[] 里的 id 或显示名；省略时取第一个
+  <node>           remote[]/guildServer[] 里的 id 或显示名；省略时取第一个
   --json           输出机器可读 JSON（适合塞进监控/CI）
   --config <file>  profile patch 文件；默认 $DSH_PROFILE_DIR/cordis.patch.yml
-  --url <url>      临时覆盖 peer.url，用来试另一个地址/端口而不用改 profile
+  --url <url>      临时覆盖目标节点的 url，用来试另一个地址/端口而不用改 profile
   --help           打印本说明`
 
-/** Minimal flag parser: one positional peer id plus long options. */
+/** Minimal flag parser: one positional node id plus long options. */
 function parseArgs(argv) {
   const options = { json: false, help: false, config: undefined, url: undefined, wanted: undefined }
   for (let index = 0; index < argv.length; index += 1) {
@@ -513,8 +513,8 @@ async function main() {
     ? JSON.stringify({
         at: new Date().toISOString(),
         config: configFile,
-        node: { id: settings.receiver.nodeId, auth: settings.auth },
-        peer: { id: target.id, name: target.name, url: target.url },
+        local: { id: settings.receiver.nodeId, auth: settings.auth },
+        node: { id: target.id, name: target.name, url: target.url },
         ok: diagnosis.ok,
         segments: diagnosis.segments,
       }, null, 2)

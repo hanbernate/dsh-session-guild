@@ -1,6 +1,6 @@
 {
   "meta": {
-    "description": "Publish a commission to a fresh ordinary session: it works out the detailed plan itself, does the work in its own context, and — after the user in that session confirms — reports a summary back to the session that delegated it. Commissions can cross workspaces and machines: the peer still runs an ordinary Session, and reports and artifact paths return over a persistent event stream.",
+    "description": "Publish a commission to a fresh ordinary session: it works out the detailed plan itself, does the work in its own context, and — after the user in that session confirms — reports a summary back to the session that delegated it. Commissions can cross workspaces and machines: the node still runs an ordinary Session, and reports and artifact paths return over a persistent event stream.",
     "detail": "README.md"
   }
 }

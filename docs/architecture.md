@@ -20,7 +20,7 @@
 
 | 模块 | 目录 | 职责 | 模块文档 |
 |---|---|---|---|
-| `shared` | `lib/shared/` | 跨实现复用的基础能力：宿主契约（只由实现使用）、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、peer 注册表、SSE 链路与 inbox、渲染与重试 | [modules/shared.md](modules/shared.md) |
+| `shared` | `lib/shared/` | 跨实现复用的基础能力：宿主契约（只由实现使用）、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、节点注册表、SSE 链路与 inbox、渲染与重试 | [modules/shared.md](modules/shared.md) |
 | `contracts` | `lib/contracts/` | 实现注册表与 `sessionGuild` 服务、契约执行上下文、三个内置实现的适配注册；工具入口通过它分派，不直接引用实现 | [contracts.md](contracts.md) |
 | `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_commission` 带动态生成的 `implementation`（默认 `local`），其余按记录的 `implementation` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
 | `local` | `lib/local/` | 本机工作区委托的工具实现与生命周期（会话归档级联）：创建普通会话、权限/模型、文件、回报任务与归档恢复 | [modules/local.md](modules/local.md) |
@@ -80,7 +80,7 @@ apply(ctx, config)
 插件**不持久化委托状态**；使用 Guild Server 实现时，委托状态由 Guild Server
 持久化，插件这一侧仍然不写。委托事实全部来自 Session 派生的模型可见消息，进程内只保留
 一个可重建的 cache；磁盘上只有两个受控的本地缓存：接收端的幂等账本与文件 blob 存储
-（后者是内容寻址、按 peer 隔离、带 TTL 的缓存，不承载委托事实）：
+（后者是内容寻址、按节点隔离、带 TTL 的缓存，不承载委托事实）：
 
 | 事实 | 来源 |
 |---|---|
@@ -89,7 +89,7 @@ apply(ctx, config)
 | 完成 | 进程内 `guild_report` 直接 patch cache；重启后由 commissionSession 工具结果里的 `guild.report` 块（含 `summary`）重建，或由冷读历史页恢复。`prompt` 投递的旧委托仍以 client 会话中的 `report:<commissionId>` 用户消息为证据 |
 | 汇报载体 | 当前轮 `guild.commission` 块里的 `jobId` / `delivery`；`guild-commission` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |
 | commissionAgent 侧身份 | agent 会话中投递消息里的 `guild.commission` 块 |
-| 跨机身份 | `guild.commission` 块的可选 `remote: { role, peer, peerName, url?, commissionId }`；commissionClient `role: "client"`，agent 端 `role: "agent"` |
+| 跨机身份 | `guild.commission` 块的可选 `remote: { role, node, nodeName, url?, commissionId }`；commissionClient `role: "client"`，agent 端 `role: "agent"` |
 | 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
 | 文件元数据 | `guild.commission` / `guild.report` 块的可选 `files`（`name`/`bytes`/`sha256`），只含元数据不含字节；字节在传输期间落在 `$DSH_HOME/session-guild/blobs` |
 | 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-commissions.json`（0600）：`commissionId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Guild Server；wire 上没有 commissionSession `sessionId`，两端各自维护 `commissionId → 会话` |
@@ -114,7 +114,7 @@ Guild Server 实现不改变这条规则，但持久化的位置不同：委托�
 `Commission.group` / `Commission.access`、目标节点、轮次与状态）由 **Guild Server 持久化**，回报由它
 记录并推送 `commission.reported`，`POST /commissions` 的状态查询也读这份状态。插件不复制这份状态，
 本节点仍然只有 Session log 里的结构化块与可重建的 cache。Guild Server 是独立服务，它的
-存储不在本插件的状态模型里；直连 peer 之间没有这个中心，两端同样只靠各自的
+存储不在本插件的状态模型里；直连节点之间没有这个中心，两端同样只靠各自的
 Session log。
 
 两个例外都是“传输事实”，不是“委托状态”：
@@ -123,7 +123,7 @@ Session log。
   在接收端创建第二个会话。它只保存 id、workspace、权限与请求哈希，不保存委托正文或
   凭据，7 天 TTL，写入失败只告警。
 - 接收端的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它按
-  `peerId` 命名空间隔离、内容寻址、受 `receiver.maxBlobBytesPerPeer` 与 `blobTtlMs`
+  `nodeId` 命名空间隔离、内容寻址、受 `receiver.maxBlobBytesPerNode` 与 `blobTtlMs`
   约束，启动后和每小时清理过期项，不是可查询的委托记录。
 
 代价是：

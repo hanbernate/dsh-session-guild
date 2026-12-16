@@ -96,9 +96,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 ## 跨机委托
 
 - **文件默认只回路径，显式 `files` 才传输。** 远端报告默认只回传 `artifacts` 的绝对
-  路径、`exists/bytes`；把路径也写进 `files` 时，文件会通过对端 blob 路由传输。限额只
+  路径、`exists/bytes`；把路径也写进 `files` 时，文件会通过节点 blob 路由传输。限额只
   来自各自本机的 `receiver.maxFileBytes` / `maxFilesPerSet` / `maxFileSetBytes` 与
-  `fileTimeoutMs`：发送端预检、接收端再校验，blob 在 `blobTtlMs` 后清理。对端不接受
+  `fileTimeoutMs`：发送端预检、接收端再校验，blob 在 `blobTtlMs` 后清理。节点不接受
   文件时请求会明确报错，不会静默丢文件；本地客户端没有 `fileUploads` 时降级为只读路径
   清单。
 - **一次发布一个实现。** `remote`/`guildServer` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
@@ -117,8 +117,8 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   如果用户希望主动放弃，`job_kill` 会尽力通知远端取消当前 turn；远端不可达时本地仍
   完成取消。
 - **节点密钥是 1 私钥 + n 公钥，不是 per-pair。** 每个节点一个私钥（ed25519 或 rsa，
-  由顶层 `auth` 决定），所有信任它的对端保存同一个公钥；私钥泄露时生成新 keypair 并在
-  所有对端更新。per-pair 密钥未实现。
+  由顶层 `auth` 决定），所有信任它的节点保存同一个公钥；私钥泄露时生成新 keypair 并在
+  所有节点更新。per-pair 密钥未实现。
 - **签名不加密正文。** 签名（Ed25519/RSA）只保证身份/完整性；委托正文、报告仍依赖
   TLS/VPN。端到端 payload 加密未实现。
 - **时钟偏差 > 5 分钟会拒绝签名。** 需要 NTP；错误会指出 timestamp。
@@ -146,7 +146,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   里（prompt 投递下留在 commissionClient 会话的日志里）；委托元数据、`round`、`jobId` 与本地
   委托的 `selection` 来自 `guild_publish_commission` / `guild_append` 结果里的结构化
   `guild.commission` 块（经派生消息读取）。磁盘上只有两个受控缓存：接收端的幂等账本与
-  文件 blob 存储（内容寻址、按 peer 隔离、带 TTL），都不承载委托状态。
+  文件 blob 存储（内容寻址、按节点隔离、带 TTL），都不承载委托状态。
 - 插件不追加自定义 Session 事件。未标记的事件类型会让会话在重启后拒绝加载。
 - 插件没有网络请求，只用 Node 内置模块。
 - 禁用插件不会删除 commissionSession 或委托记录。commissionSession 是普通会话，会保留自己的状态；但

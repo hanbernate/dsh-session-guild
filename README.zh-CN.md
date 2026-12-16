@@ -96,7 +96,7 @@
       nodeName: 渲染机
       privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
       listen: true                                  # 桌面版自开 LAN 端口
-    remote:                                         # 同一张表：出站实现 + 信任对端
+    remote:                                         # 同一张表：出站实现 + 信任节点
       - id: guild-server
         name: 开发机
         url: http://deepseek-harness.hanbernate.internal
@@ -111,11 +111,11 @@
         url: https://guild.example.com
 ```
 
-身份模型是 **1 个私钥 + n 个对端公钥**：私钥只在本机（`node-key.pem`，0600），算法由
-顶层 `auth` 决定（`ed25519` 或 `rsa`）；`remote[].publicKey` / `publicKeyFile` 是各对端
+身份模型是 **1 个私钥 + n 个节点公钥**：私钥只在本机（`node-key.pem`，0600），算法由
+顶层 `auth` 决定（`ed25519` 或 `rsa`）；`remote[].publicKey` / `publicKeyFile` 是各节点
 的公钥。出站用私钥签名，入站用公钥验签；没有共享 token，也没有 secret 需要传给对方。
 签名用 `node:crypto` 的 Ed25519 或 RSA（RSA-PSS/SHA-256、2048 位）——只接受 Node 仍然
-推荐的这两个算法，不手写算法（Node 内置能力，无需额外依赖）；验签按对端公钥自己的类型
+推荐的这两个算法，不手写算法（Node 内置能力，无需额外依赖）；验签按节点公钥自己的类型
 分派，所以两端可以选不同的 `auth`，wire 上没有算法字段。`auth` 写成别的值会得到一条
 配置错误并整体禁用远端功能（不静默降级）。每个签名请求只带 `X-Guild-Node` 与一个
 `X-Guild-Auth` token（`v1.<ts>.<nonce>.<fingerprint>.<sig>` 五段，格式不变）。文件限额
@@ -162,7 +162,7 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 验证联通，Guild Server 再发一条回程委托，配对完成。
 
 之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `node` 引用，
-且只有名称——对端看不到本机路径，也只能看到本机暴露的工作区），
+且只有名称——节点看不到本机路径，也只能看到本机暴露的工作区），
 `guild_publish_commission` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承 commissionClient
 权限：commissionSession 一律用**远端**默认权限启动，显式 `sandboxPermission` 只是需求声明，真正需要更高
 权限时由那个会话里的人放行。`receiver.allowedWorkspaces` 只是**暴露**范围；“哪个信任节点
@@ -289,17 +289,13 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 | `requireApproval` | `false` | 新建 commissionSession 前是否弹确认卡 |
 | `approveAppend` | `false` | 每条追加指令是否也要确认 |
 | `auth` | `ed25519` | 本节点签名算法，只接受 `ed25519` 与 `rsa`（RSA-PSS/SHA-256、2048 位）；写别的值会得到配置错误并整体禁用远端功能，不静默降级 |
-| `remote` | `[]` | 直连插件↔插件实现与入站信任；条目字段 `id`（必填，字母数字 `.` `_` `-`）、`name`、`url`（可省略，省略时只能入站）、`publicKey` / `publicKeyFile`（可省略，省略时只能出站）、`path`、`timeoutMs`、`connectTimeoutMs`、`idleTimeoutMs`、`reconnectMinMs`、`reconnectMaxMs`、`autoConnect`、`insecure`、`caFile`；`url` 与 `publicKey` 至少有一个。`workspace` 用 `peerId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
+| `remote` | `[]` | 直连插件↔插件实现与入站信任；条目字段 `id`（必填，字母数字 `.` `_` `-`）、`name`、`url`（可省略，省略时只能入站）、`publicKey` / `publicKeyFile`（可省略，省略时只能出站）、`path`、`timeoutMs`、`connectTimeoutMs`、`idleTimeoutMs`、`reconnectMinMs`、`reconnectMaxMs`、`autoConnect`、`insecure`、`caFile`；`url` 与 `publicKey` 至少有一个。`workspace` 用 `nodeId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
 | `guildServer` | `[]` | Guild Server 实现；网络字段同 `remote`，但 `url` 必填、不允许 `publicKey` / `publicKeyFile`（server 不反向调用本节点）。原 `server: true` 标记已改为由所在表决定。详见 [docs/remote.md](docs/remote.md) |
-| `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`blobTtlMs`、`maxBlobBytesPerPeer`、`blobDir`、`ledgerTtlMs`、`ledgerFile`、`maxConcurrent`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
+| `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`blobTtlMs`、`maxBlobBytesPerNode`、`blobDir`、`ledgerTtlMs`、`ledgerFile`、`maxConcurrent`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
 
 配置错误分四类逐条打印：`configErrors`（顶层，含跨表重复 id）、`remoteErrors`、
-`guildServerErrors`、`receiverErrors`。旧键 `peers` 与 `control` 已改为拆分后的
-`remote[]` / `guildServer[]` / `receiver`，不再被静默迁移——写旧键只会得到一条指明替换物的
-配置错误（“peers 已拆分…” / “control 已改名为 receiver…”）；`control.auth` 已改为
-顶层 `auth`，`control.peers` 已改为带公钥的 `remote[]` 条目（`receiver.trustedPeers` 由它
-派生），`control.allowedPermissions` 已删除：本机不再声明权限上限，接收会话按
-`guild-receive` skill 自行判断。
+`guildServerErrors`、`receiverErrors`。`receiver.trustedNodes` 由带公钥的 `remote[]`
+条目派生；本机不再声明权限上限，接收会话按 `guild-receive` skill 自行判断。
 
 委托文本和回报摘要没有插件层的长度上限，需要多长由模型自行决定；宿主自身的
 工具输出策略仍会限制单次工具结果展示给模型的大小。
@@ -330,13 +326,13 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   把路径也写进 `guild_report` 的 `files` 时，文件经 blob 路由跨机传输（受两端限额与
   `blobTtlMs` 约束）。跨机报告回收依赖 commissionClient 的常驻事件流/对账；远端离线时委托保持
   `in_progress`，不会自动判失败。
-- **对等直连需要网络可达。** commissionClient 只做出站连接，因此 commissionClient 在 NAT 后没问题；远端在 NAT
+- **节点直连需要网络可达。** commissionClient 只做出站连接，因此 commissionClient 在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
   `ctx.webServer` 或 `receiver.listen`；commissionClient 需要 `sessionController`。
 - **官方远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
-  签名请求，私钥不出本机、对端只存公钥）；鉴权/权限契约已独立在
+  签名请求，私钥不出本机、节点只存公钥）；鉴权/权限契约已独立在
   `lib/shared/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
-- **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <peer>` 的 `<peer>` 取
+- **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <node>` 的 `<node>` 取
   `remote[]` / `guildServer[]` 合并列表里的 id 或显示名（省略时取第一个），按
   config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见
   [docs/remote.md](docs/remote.md) §14。

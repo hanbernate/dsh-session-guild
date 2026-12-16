@@ -40,10 +40,10 @@
   headless/纯 `file://` 两者都没有，接收端禁用。
 - **commissionClient**需要 `sessionController` 来创建并投递 commissionSession；shipped `headless` profile
   默认不挂载它，因此不能作为 commissionClient。本机 `workspaceRegistry` 不是远端发布的硬依赖：
-  `guild_list_workspaces` 会返回 `localError` 并照常列 peer；`guild_publish_commission` 的
-  `peer/workspace` 实现不读本机 registry，本机实现仍需要它。
+  `guild_list_workspaces` 会返回 `localError` 并照常列节点；`guild_publish_commission` 的
+  远端工作区引用不读本机 registry，本机实现仍需要它。
 - **`jobs`** 是回报的通知载体：缺失时 `reportDelivery: "auto"` 退回 prompt 消息投递，
-  远端委托在 `"job"` 下降级为 collect-only（不回滚已经被对端接收的委托），本机 `"job"`
+  远端委托在 `"job"` 下降级为 collect-only（不回滚已经被节点接收的委托），本机 `"job"`
   发布失败。
 - **鉴权/权限**：控制路由只接受 Ed25519/RSA 请求签名（`X-Guild-Node` + `X-Guild-Auth`），
   由 `SignedRequestAuth` 与 `RemoteCatalogPolicy` 处理，与 DSH 浏览器 owner Cookie 无关。

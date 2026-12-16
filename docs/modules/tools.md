@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `guild_list_workspaces` | 任意会话 | `apply` 时始终注册 | 列出本机与节点的工作区，标出当前工作区与远端 `node` 引用 |
 | `guild_publish_commission` | commissionClient | Session 服务就绪后 | 新建本机或远端 commissionSession、写入初始权限、按需选模型、保存委托、投递任务 |
-| `guild_list_commissions` | commissionClient | Session 服务就绪后 | 查看委托状态、peer 与（本机）commissionSession 实时观测 |
+| `guild_list_commissions` | commissionClient | Session 服务就绪后 | 查看委托状态、节点与（本机）commissionSession 实时观测 |
 | `guild_collect` | commissionClient | Session 服务就绪后 | 不等待地读取委托回报（含重启/远端离线后的对账） |
 | `guild_append` | commissionClient | Session 服务就绪后 | 投递追加指令（本机或远端）；已完成时开下一轮并登记新的回报任务 |
 | `guild_resume` | commissionClient | Session 服务就绪后 | 用户要求后恢复/唤醒 commissionSession（本机或远端；显式指定 commissionIds 时含已结委托，供追加） |
@@ -34,7 +34,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 
 ## `guild_list_workspaces`
 
-- 输入：可选的 `group`（guild-server 节点组过滤；直连对端没有组，不受影响）。
+- 输入：可选的 `group`（guild-server 节点组过滤；直连节点没有组，不受影响）。
 - 输出：`{ workspaces: [{ id, title, path?, current, implementation, node? }], nodes?: [{ id, name, url, groups?, implementation }], implementations?: [{ implementation, kind }], localError? }`。
   `implementation` 引用 implementations 中的条目，`node` 引用 nodes 中的条目；workspace 行不再重复节点的名称等描述信息或 implementation 的元数据。`implementations` 只列出完成本次发现的实现，`nodes` 只列出可达的节点。不可用的实现或节点直接省略，不返回状态字段。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
@@ -78,7 +78,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   `sandboxPermission` 仅在已知实际值时出现（`guild-server` 不返回，避免把请求值当成
   授予值）。`status`、`round` 不再作为发布结果的字段：发布后状态由 `guild_list_commissions`
   / `guild_collect` 反映，幂等重放的状态写在 `notes` 里。`clientSessionId`、`path`、
-  `implementation`、`peer`/`peerName`、文件 `digest`/`sha256` 等内部字段也不再出现在输出
+  `implementation`、`remote` 等内部字段也不再出现在输出
   的 schema 或工具结果 JSON 中。commissionClient = 发起委托的会话（commissionClient/commissionAgent 是角色名，
   简称 client/agent）；承接委托的会话 = commissionSession。
 - **持久化记录**：完整旧字段仍保存在工具结果的第二段 `{"kind":"guild.commission",…}` 文本块。
@@ -135,11 +135,11 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
     `guild_list_commissions` 会显示模型。
 - 本机实现用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
-- 远端实现走 `lib/remote/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由对端创建普通会话并投递；commissionClient 记录
-  `remote: { role: "client", peer, peerName, commissionId }`，并打开/复用该 peer 的 SSE
+- 远端实现走 `lib/remote/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由节点创建普通会话并投递；commissionClient 记录
+  `remote: { role: "client", node, nodeName, commissionId }`，并打开/复用该节点的 SSE
   链路。guild-server 的 `commissionId` 是唯一标识，wire 上没有 commissionSession `sessionId`，因此
   记录的 `commissionSessionId` 为空，后续用 `commissionId` 追加/继续。远端回报通过推送或
-  `guild_collect` 对账写回；本机没有 `jobs` 时降级为 collect-only（对端已经接收，不能
+  `guild_collect` 对账写回；本机没有 `jobs` 时降级为 collect-only（节点已经接收，不能
   回滚发布）。
 - 投递使用全新的、永不中止的信号：停止 commissionClient turn 不会取消一个已经创建了会话的
   委托。
@@ -157,7 +157,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - 输入：无。
 - 输出：`{ commissions: [...] }`，包含调用方创建过的每条记录，按消息顺序（委托先后）排列。
 - `status` 是委托状态：`in_progress`、`completed`、`declined`、`failed` 或 `cancelled`。
-  远端记录额外带 `peer`/`peerName`；链路离线/鉴权失败会作为 `note` 出现，不改变状态。重建时 report 用户
+  远端记录额外带 `node`/`nodeName`；链路离线/鉴权失败会作为 `note` 出现，不改变状态。重建时 report 用户
   消息（`report:<commissionId>` / `report:<commissionId>:r<n>` / `guild.report` 块）会按轮次把记录置为
   `completed`。
 - `round` 是当前轮次（publish 为 1，每次重开加 1）；`model` 是发布时指定的模型
@@ -216,7 +216,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - 输入：`summary`（必填，不能为空）、`outcome`（可选，`completed`/`declined`，默认
   `completed`）、`artifacts`（可选，`[{ path, description? }]`，路径元数据）、
   `files`（可选，绝对路径清单，传输文件本体）。本机委托作为只读附件 staging；直连
-  远端走对端 blob 路由；guild-server 先 `POST /blobs` 上传，report 里带
+  远端走节点 blob 路由；guild-server 先 `POST /blobs` 上传，report 里带
   `{digest,name,bytes}`，发起方按 `GET /commissions/{commissionId}/blobs/{digest}` 拉取。
   **文本/摘要/产物位置走 SSE，附件字节走拉取**。
 - 只有收到过委托的 commissionSession 可以回报。
@@ -243,6 +243,8 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   请求身份按轮次区分：第 1 轮是 `report:<commissionId>`，第 n 轮是 `report:<commissionId>:r<n>`。
 - `artifacts` 在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；要回传文件本体，
   把路径也写进 `files`：本机客户端作为附件投递，远端走 blob 传输。
+- 每个 artifact 带 `artifactLine` 属性：由路径、描述、存在性、大小与目录标记生成的单行文本，
+  工具渲染直接读取，不再各自拼接。
 - 跨机 commissionSession（`remote.role === "agent"`）不向本地 commissionClient 投递：它写入本会话的
   `guild.report` 块与内存 cache，并通过进程内事件总线通知接收端的 SSE 订阅者。commissionClient
   从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
@@ -263,10 +265,10 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   时，`note` 会点名该任务并给出清理动作：`job_kill` 释放名额——它只结算任务本身，
   不会改动这条已完成的委托记录。
 - 解释性 `note` 会说明 commissionSession 未加载、历史读取失败等无法确认的情况。
-- 远端记录：未完成时向 peer 做**一次**状态对账（不是周期轮询）。成功则写入
-  `completed`/`declined`、摘要与 `artifacts`；peer 不可达时返回
+- 远端记录：未完成时向节点做**一次**状态对账（不是周期轮询）。成功则写入
+  `completed`/`declined`、摘要与 `artifacts`；节点不可达时返回
   “暂时不可达、仍保持 in_progress、恢复后自动对账”的 `note`，不把委托判失败。
-  输出额外带 `peer`/`peerName`/`outcome`/`artifacts`；有 ACL 时带 `group`/`access`。
+  输出额外带 `node`/`nodeName`/`outcome`/`artifacts`；有 ACL 时带 `group`/`access`。
 
 ## 注册细节
 

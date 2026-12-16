@@ -82,7 +82,7 @@ ctx.sessionGuild = {
 `commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`extra?`、`files?`）。
 实现不要返回自定义的渲染结果，实现特有说明放在 `notes`/`note` 里。
 
-`listWorkspaces` 返回 `{ workspaces, peers?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`。core 会合并所有实现的结果，并为每行标上来源实现的 `implementation` 标签。
+`listWorkspaces` 返回 `{ workspaces, nodes?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`，`nodes` 只包含可用节点，不携带状态字段。core 会合并成功实现的结果，只输出 `id`/`title`/`path?`/`current`/`implementation`/`node?`，并为每行标上来源实现的 `implementation` 标签；抛错或返回 `error` 的实现不会出现在 `implementations` 中。
 
 ## 执行上下文
 

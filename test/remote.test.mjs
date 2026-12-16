@@ -471,17 +471,37 @@ test('config: invalid remote entries are dropped; token and server flags are ref
   assert.ok(legacy.configErrors.some(message => message.includes('control 已改名为 receiver')))
 })
 
-test('discovery merges local and peer workspaces with a peer ref and node label', async t => {
+test('discovery merges local and node workspaces with node references', async t => {
   const { publisher } = await pair(t)
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   assert.equal(listed.workspaces[0].id, 'local')
   assert.equal(listed.workspaces[0].current, true)
-  const remote = listed.workspaces.find(workspace => workspace.peer === 'win')
-  assert.equal(remote.ref, 'win/w-video')
-  assert.equal(remote.peerName, '渲染机')
+  const remote = listed.workspaces.find(workspace => workspace.node === 'win')
+  assert.equal(remote.node, 'win')
   assert.equal(remote.current, false)
-  assert.equal(listed.peers[0].ok, true)
-  assert.equal(listed.peers[0].workspaceCount, 2)
+  assert.deepEqual(Object.keys(remote).sort(), ['current', 'id', 'implementation', 'node', 'title'])
+  assert.equal(listed.nodes.find(node => node.id === remote.node)?.name, '渲染机')
+  assert.deepEqual(Object.keys(listed.nodes[0]).sort(), ['id', 'implementation', 'name', 'url'])
+})
+
+test('unavailable nodes are omitted from discovery instead of reported with status', async t => {
+  const { publisher } = await pair(t, {
+    publisherConfig: {
+      remote: [{
+        id: 'down',
+        name: '离线机',
+        url: 'http://127.0.0.1:1',
+        timeoutMs: 200,
+        connectTimeoutMs: 200,
+      }],
+    },
+  })
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
+  assert.deepEqual(listed.nodes.map(node => node.id), ['win'])
+  assert.equal(listed.workspaces.some(workspace => workspace.node === 'down'), false)
+  assert.equal(Object.hasOwn(listed.nodes[0], 'ok'), false)
+  assert.equal(Object.hasOwn(listed.nodes[0], 'workspaceCount'), false)
+  assert.equal(Object.hasOwn(listed.nodes[0], 'error'), false)
 })
 
 test('a guild-server publish reads the envelope and server commissionId, filters by group, and shows node groups', async t => {
@@ -666,13 +686,10 @@ test('a guild-server publish reads the envelope and server commissionId, filters
     await rm(tmp, { recursive: true, force: true })
   })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
-  const remoteRow = listed.workspaces.find(workspace => workspace.peer === 'win')
+  const remoteRow = listed.workspaces.find(workspace => workspace.node === 'win')
   assert.equal(remoteRow.id, 'winbox/w-video', 'the workspace routing key is the node-qualified id from the hub')
-  assert.equal(remoteRow.ref, 'win/winbox/w-video')
-  assert.equal(remoteRow.nodeId, 'winbox')
-  assert.equal(remoteRow.nodeName, '渲染机')
-  assert.deepEqual(remoteRow.nodeGroups, ['render-team', 'ops'])
-  assert.deepEqual(listed.peers[0].groups, ['render-team', 'ops'])
+  assert.deepEqual(Object.keys(remoteRow).sort(), ['current', 'id', 'implementation', 'node', 'title'])
+  assert.deepEqual(listed.nodes[0].groups, ['render-team', 'ops'])
   const availableBody = availableBodies.at(-1)
   assert.equal(Object.hasOwn(availableBody, 'group'), false, 'an omitted group filter is not sent')
   assert.deepEqual(availableBody.bom.nodes.groups, [], 'groups are requested through the bom tree')
@@ -1181,7 +1198,7 @@ test('exposure is configuration; the node × workspace matrix lives in the skill
     receiverConfig: { receiver: { allowedWorkspaces: ['w-video'] } },
   })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
-  const remote = listed.workspaces.filter(workspace => workspace.peer === 'win')
+  const remote = listed.workspaces.filter(workspace => workspace.node === 'win')
   assert.deepEqual(remote.map(workspace => workspace.id), ['w-video'], 'only the exposed workspace is discoverable')
   assert.equal(remote[0].path, undefined, 'a peer exposes names only, never paths')
 
@@ -1356,7 +1373,7 @@ test('a remote-only publisher without a local workspace registry still discovers
   const { publisher } = await pair(t, { publisherOptions: { omitRegistry: true } })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   assert.match(listed.localError, /此部署未挂载 workspaceRegistry/)
-  assert.ok(listed.workspaces.some(workspace => workspace.peer === 'win'))
+  assert.ok(listed.workspaces.some(workspace => workspace.node === 'win'))
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())

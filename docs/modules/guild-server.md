@@ -11,7 +11,7 @@
 |---|---|
 | `lib/guild-server/client.js` | guild-api v1 客户端：统一信封、availableNodes/publish/commissions/append/resume/report/blob（无 download/cancel）。 |
 | `lib/guild-server/upload.js` | 出站文件上传：把已解析的文件源变成 publish/append 载荷携带的元数据（上传本身在 `client.js`）。 |
-| `lib/guild-server/tools/list-workspaces.js` | 通过 `POST /availableNodes` 发现：每个 `guildServer[]` 实现问一次，失败实现变成显式错误的 `peers` 行；可达节点返回其工作区与 group 列表。 |
+| `lib/guild-server/tools/list-workspaces.js` | 通过 `POST /availableNodes` 发现：每个 `guildServer[]` 实现问一次，失败实现从 `nodes` 中省略；可达节点返回其工作区与 group 列表。 |
 | `lib/guild-server/tools/publish.js` | 发布：server 解析有效 group、commissionSession 与 commissionId 并转发；本端不发送 protocol 字段、不自造 commission id、不带 `guild` 块。 |
 | `lib/guild-server/tools/list-commissions.js` | 报告 link/status pass 记录的 archived/running 事实；不改变委托状态，刷新交给 `guild_collect`。 |
 | `lib/guild-server/tools/collect.js` | 用 `POST /commissions` 状态路由读一次并 `applyRemoteStatus`；not-found 与暂不可达都变成 note。 |

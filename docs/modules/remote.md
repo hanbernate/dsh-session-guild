@@ -12,7 +12,7 @@
 | `lib/remote/routes.js` | direct 四路由契约（`GET /workspaces`、`POST /commissions`、`GET /commissions/{id}`、`POST /commissions/status`）以及 append / resume / cancel；raw 响应与 legacy protocol 校验也在这里。 |
 | `lib/remote/ledger.js` | 直连接收端的 `commissionId → sessionId` 幂等账本（唯一持久化）：只存 id、workspace、权限与请求哈希，7 天 TTL，不存委托正文或凭据。 |
 | `lib/remote/receiver.js` | 直连接收端 receiver 路由（鉴权 → 权限 → 操作，SSE）；也向 guild-server 链路暴露 `acceptServerEvent`。 |
-| `lib/remote/tools/list-workspaces.js` | 通过 `GET /workspaces` 发现：对端只暴露 id/title，不暴露路径；失败的 peer 变成带错误的 `peers` 行，不影响其他实现。 |
+| `lib/remote/tools/list-workspaces.js` | 通过 `GET /workspaces` 发现：对端只暴露 id/title，不暴露路径；失败的节点从 `nodes` 中省略，不影响其他实现。 |
 | `lib/remote/tools/publish.js` | 对端创建 commissionSession；本端发送自包含请求，把委托记进本会话日志并登记回报接收端。 |
 | `lib/remote/tools/list-commissions.js` | 报告 link 状态与最近一次 status 观测；不建立连接、不改变委托状态。 |
 | `lib/remote/tools/collect.js` | 读一次 `GET /commissions/{id}?sessionId=`，用 `applyRemoteStatus` 应用，让断链期间完成的报告与推送的行为一致。 |

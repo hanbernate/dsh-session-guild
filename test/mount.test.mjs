@@ -359,7 +359,15 @@ test('a third-party plugin registers an implementation through sessionGuild and 
 
   const listed = await f.tools.get('guild_list_workspaces').execute({}, f.exec())
   assert.equal(listed.workspaces.find(row => row.implementation === 'acme')?.id, 'w-acme')
-  assert.equal(listed.implementations.find(row => row.implementation === 'acme')?.ok, true)
+  assert.deepEqual(
+    Object.keys(listed.workspaces.find(row => row.implementation === 'acme')).sort(),
+    ['current', 'id', 'implementation', 'title'],
+    'workspace rows expose reference fields only',
+  )
+  assert.equal(listed.implementations.find(row => row.implementation === 'acme')?.kind, 'acme')
+  for (const row of listed.implementations) {
+    assert.deepEqual(Object.keys(row).sort(), ['implementation', 'kind'])
+  }
 
   const published = await f.tools.get('guild_publish_commission').execute({
     implementation: 'acme',
@@ -400,5 +408,82 @@ test('a third-party plugin registers an implementation through sessionGuild and 
   await assert.rejects(
     () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'next' }, f.exec()),
     /implementation "acme" 未安装或已卸载/,
+  )
+})
+
+test('a failing discovery implementation is omitted from the result', async () => {
+  const f = fixture()
+  const service = f.provided.get('sessionGuild')
+  service.registerImplementation({
+    kind: 'broken',
+    label: 'broken',
+    listWorkspaces: async () => {
+      throw new Error('offline')
+    },
+  })
+  service.registerImplementation({
+    kind: 'reported-error',
+    label: 'reported-error',
+    listWorkspaces: async () => ({
+      workspaces: [{ id: 'ignored', title: 'Ignored', current: false }],
+      error: 'unavailable',
+    }),
+  })
+
+  const listed = await f.tools.get('guild_list_workspaces').execute({}, f.exec())
+  assert.equal(listed.implementations.some(row => row.implementation === 'broken'), false)
+  assert.equal(listed.implementations.some(row => row.implementation === 'reported-error'), false)
+  assert.equal(listed.workspaces.some(row => row.implementation === 'reported-error'), false)
+  assert.equal(listed.implementations.some(row => row.implementation === 'local'), true)
+})
+
+test('discovery rows keep only references to nodes and implementations', async () => {
+  const f = fixture()
+  const service = f.provided.get('sessionGuild')
+  service.registerImplementation({
+    kind: 'chatty',
+    label: 'chatty',
+    listWorkspaces: async () => ({
+      workspaces: [{
+        id: 'w-chatty',
+        title: 'Chatty',
+        current: false,
+        node: 'n',
+        peerName: 'duplicated',
+        ref: 'p/w-chatty',
+        nodeName: 'duplicated node',
+      }],
+      nodes: [{
+        id: 'n',
+        name: 'Peer',
+        url: 'http://peer.invalid',
+        groups: ['g'],
+        ok: false,
+        workspaceCount: 3,
+        error: 'duplicated status',
+      }],
+    }),
+  })
+
+  const listed = await f.tools.get('guild_list_workspaces').execute({}, f.exec())
+  assert.deepEqual(
+    listed.workspaces.find(row => row.implementation === 'chatty'),
+    {
+      id: 'w-chatty',
+      title: 'Chatty',
+      current: false,
+      implementation: 'chatty',
+      node: 'n',
+    },
+  )
+  assert.deepEqual(
+    listed.nodes.find(row => row.implementation === 'chatty'),
+    {
+      id: 'n',
+      name: 'Peer',
+      url: 'http://peer.invalid',
+      groups: ['g'],
+      implementation: 'chatty',
+    },
   )
 })

@@ -204,7 +204,7 @@ commission and the pair is verified. The desktop host's own web server
 is loopback-only, so a desktop receiver must set `receiver.listen`; a `dsh web`
 receiver needs no `listen`.
 `guild_list_workspaces` then lists local and remote workspaces side by side
-(remote rows carry `peer`/`ref` and only the workspace **name** — a peer never
+(remote rows carry a `node` reference and only the workspace **name** — a node never
 sees this machine's filesystem paths, and only the workspaces its
 declared scopes expose), and `guild_publish_commission` accepts
 `workspace: "winbox/<workspaceId>"`. The receiver never inherits the

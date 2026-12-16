@@ -578,8 +578,8 @@ plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{i
 - 响应不再有 `ok`；节点归属由父节点表达，workspace 只有 `id` 和 `title`。
 - `workspaces[].id` 是路由键 `nodeId/remoteId`，publish 时原样使用。
 - 节点的 `groups` 是所属组列表；`group` 过滤只返回属于该组的节点。
-- 插件把每个 workspace 展平时会带上父节点的 `nodeId`/`nodeName` 与 `nodeGroups`，
-  供 `guild_list_workspaces` 展示；wire 上不重复这些字段。
+- 插件把每个 workspace 展平时只保留 `id`/`title`；`guild_list_workspaces`
+  的 workspace 行只用 `node` 引用配置的 Guild Server，不再重复节点信息。
 
 ```json
 // POST /commissions（按 commissionIds 对账/查询）
@@ -884,7 +884,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 | 工具 | 两端一致 | 远端化方式 |
 |---|---|---|
-| `guild_list_workspaces` | 是 | 内部 `listWorkspaces`；本地 + peer 并列，远端项带 `peer`/`peerName`/`ref` |
+| `guild_list_workspaces` | 是 | 内部 `listWorkspaces`；本地 + 节点并列，远端项带 `node` 引用 |
 | `guild_publish_commission` | 是 | 内部 `GuildEndpoint.publish`；`workspace` 可写 `peerId/workspaceId` |
 | `guild_list_commissions` | 是 | 本地记录 + 推送/对账更新；远端项显示 peer 与链路状态 |
 | `guild_collect` | 是 | 推送已到位读缓存；断线/重启做一次对账 |
@@ -947,7 +947,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 降级行为：
 
-- 发现：单 peer 失败只标 `peers[].ok=false` 和明确错误，不影响本地/其他 peer。
+- 发现：不可用的实现或节点从结果中省略，不影响本地/其他节点。
 - 发布：默认 15s 超时；失败直接抛错，不创建本地记录/任务。
 - 中途失联：保持 `in_progress`，重连后对账；不自动失败。
 - 鉴权/协议/配置错误：立即终态并给出可操作错误。
@@ -1175,7 +1175,7 @@ worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链�
 
 验证结果：
 
-- `guild_list_workspaces` 列出 `winbox/default-workspace`（`ref: winbox/d19022a6-…`），与 6 个本机工作区并列且带 `[渲染机]` 归属；
+- `guild_list_workspaces` 列出 `winbox/default-workspace`（publish 时写 `winbox/d19022a6-…`），与 6 个本机工作区并列且带 `[渲染机]` 归属；
 - 从 Guild Server `guild_publish_commission` 发布 `q-beb2a911`（`read-only`），桌面侧新建普通会话
   `session-bb4e18aa-…` 真实执行；
 - 报告经推送回到 Guild Server，`guild_collect` 拿到 hostname / OS 版本 / DSH 版本 / cwd；

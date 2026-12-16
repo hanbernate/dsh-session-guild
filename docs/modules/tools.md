@@ -7,7 +7,7 @@
 
 | 工具 | 调用方 | 注册时机 | 作用 |
 |---|---|---|---|
-| `guild_list_workspaces` | 任意会话 | `apply` 时始终注册 | 列出本机与 peer 的工作区，标出当前工作区与远端 `ref` |
+| `guild_list_workspaces` | 任意会话 | `apply` 时始终注册 | 列出本机与节点的工作区，标出当前工作区与远端 `node` 引用 |
 | `guild_publish_commission` | commissionClient | Session 服务就绪后 | 新建本机或远端 commissionSession、写入初始权限、按需选模型、保存委托、投递任务 |
 | `guild_list_commissions` | commissionClient | Session 服务就绪后 | 查看委托状态、peer 与（本机）commissionSession 实时观测 |
 | `guild_collect` | commissionClient | Session 服务就绪后 | 不等待地读取委托回报（含重启/远端离线后的对账） |
@@ -35,16 +35,17 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 ## `guild_list_workspaces`
 
 - 输入：可选的 `group`（guild-server 节点组过滤；直连对端没有组，不受影响）。
-- 输出：`{ workspaces: [{ id, title, path, current, implementation, peer?, peerName?, nodeId?, nodeName?, nodeGroups?, ref? }], peers?, implementations?, localError? }`。
-  `implementation` 是产生该行的实现 label；`implementations` 按实现汇总 `ok` / `workspaceCount` / `error`；`peers` 仍是内置 remote/server 的节点行。未配置任何实现时，与旧版相比只多出 `implementation`/`implementations` 这两个附加字段。
+- 输出：`{ workspaces: [{ id, title, path?, current, implementation, node? }], nodes?: [{ id, name, url, groups?, implementation }], implementations?: [{ implementation, kind }], localError? }`。
+  `implementation` 引用 implementations 中的条目，`node` 引用 nodes 中的条目；workspace 行不再重复节点的名称等描述信息或 implementation 的元数据。`implementations` 只列出完成本次发现的实现，`nodes` 只列出可达的节点。不可用的实现或节点直接省略，不返回状态字段。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
-- 配了 peer 时，远端项带 `peer`/`peerName`/`ref`（`peerId/workspaceId`）；guild-server
-  的 workspace id 本身是 `nodeId/remoteId`，所以 ref 形如
-  `peerId/nodeId/remoteId`。它可直接作为 `guild_publish_commission` 的 `workspace`。
-  guild-server 节点还会带 `nodeGroups`，`peers[].groups` 是节点组的并集。单个 peer
-  失败只出现在 `peers[].ok=false` + `error`，不影响本机和其他 peer。
-- `workspaceRegistry` 未挂载时：没有 peer 仍然报错；配了 peer 时本机列表为空，并在
+- 配了节点时，远端项只带 `node` 引用；调用 `guild_publish_commission` 时把
+  `workspace` 写成 `<node>/<id>`。guild-server 的 workspace id 本身是
+  `<guild 节点 id>/<远端 workspace id>`，所以最终形如
+  `<配置节点 id>/<guild 节点 id>/<远端 workspace id>`。
+  guild-server 的 `nodes[].groups` 是节点组的并集；单个节点不可用时会被省略，
+  不影响本机和其他节点。
+- `workspaceRegistry` 未挂载时：没有节点仍然报错；配了节点时本机列表为空，并在
   `localError` 中说明，远端发现照常工作。
 
 ## `guild_publish_commission`

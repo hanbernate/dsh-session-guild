@@ -161,7 +161,7 @@ append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`
 DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好对方公钥后，桌面端先发一条委托到 Guild Server
 验证联通，Guild Server 再发一条回程委托，配对完成。
 
-之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`，
+之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `node` 引用，
 且只有名称——对端看不到本机路径，也只能看到本机暴露的工作区），
 `guild_publish_commission` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承 commissionClient
 权限：commissionSession 一律用**远端**默认权限启动，显式 `sandboxPermission` 只是需求声明，真正需要更高

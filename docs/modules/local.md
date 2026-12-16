@@ -2,7 +2,7 @@
 
 `lib/local/tools/` 实现 local 内置实现（本机工作区）的工具步骤。委托落在本机 DSH 的一个新普通会话里：创建会话、写入权限、选择模型、staging 文件、登记回报任务、唤醒与归档恢复。入口工具层负责参数与记录解析，本目录负责本机生命周期检查与轮次语义。
 
-`lib/local/lifecycle.js` 拥有本机生命周期：questClient 会话归档时把**本机**commissionSession 一起归档
+`lib/local/lifecycle.js` 拥有本机生命周期：commissionClient 会话归档时把**本机**commissionSession 一起归档
 （远端/guild-server 的 commissionSession 在别的节点，不由这里的归档事件处理）。宿主契约
 （`lib/shared/compat.js`，含两个归档事件）只在具体实现里使用，工具层不读取。
 
@@ -13,7 +13,7 @@
 
 | 文件 | 用途 |
 |---|---|
-| `lib/local/lifecycle.js` | 订阅 `workspace/session-archived` 与 `workspace/session-stop`；questClient 会话归档时用 `{ stopActivity: true }` 级联归档其本机 commissionSession，远端/guild-server 记录跳过。 |
+| `lib/local/lifecycle.js` | 订阅 `workspace/session-archived` 与 `workspace/session-stop`；commissionClient 会话归档时用 `{ stopActivity: true }` 级联归档其本机 commissionSession，远端/guild-server 记录跳过。 |
 | `lib/local/tools/list-workspaces.js` | 本机已注册工作区，标出调用会话的当前工作区；headless/remote-only 宿主可能没有本地 registry，失败返回 `localError` 而不是抛错，由入口判断是否致命。 |
 | `lib/local/tools/publish.js` | 在本机工作区创建 commissionSession，写入权限、选择模型、staging 文件、cache 委托并投递需求。 |
 | `lib/local/tools/list-commissions.js` | 从 live commissionSession 刷新 cache 并报告 live 的归档/运行事实；不改变委托状态。 |

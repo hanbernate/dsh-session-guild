@@ -1,6 +1,6 @@
 ---
 name: guild-workflow
-description: dsh-session-guild 各工具的配合方式——发布、等待处理方、收集回报、追加一轮、重启后恢复，以及工作流如何把单个步骤委派出去。当需要协调多个 guild 工具，或不确定委托处于哪一步时加载。
+description: dsh-session-guild 各工具的配合方式——发布、等待 commissionAgent、收集回报、追加一轮、重启后恢复，以及工作流如何把单个步骤委派出去。当需要协调多个 guild 工具，或不确定委托处于哪一步时加载。
 whenToUse: 要串起发布、等待、收集、续轮、恢复，规划并行委托，或不确定某封委托现在处于哪一步、该用哪个 guild 工具。
 ---
 
@@ -10,10 +10,10 @@ whenToUse: 要串起发布、等待、收集、续轮、恢复，规划并行委
 
 ## 委托是什么
 
-委托 = 把**目标与需求**交给另一个有能力的智能，并约定怎么回报。questClient 不规定执行细节，
+委托 = 把**目标与需求**交给另一个有能力的智能，并约定怎么回报。commissionClient 不规定执行细节，
 只交代要什么、做到什么算完成、以及边界条件。
 
-questAgent 是一个人、一个 agent，或者同一个会话里的人和 agent 协作——questClient 不关心是哪一种，
+commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 agent 协作——commissionClient 不关心是哪一种，
 只关心它能不能做、做完了没有、结果是什么。委托正文、验收标准、回报纪律是这个会话的
 共同上下文，人打开会话就能接手、插话或改权限。
 
@@ -28,27 +28,27 @@ questAgent 是一个人、一个 agent，或者同一个会话里的人和 agent
 
 ## 两个角色，一份状态
 
-- **questClient 会话**：调用 `guild_publish_commission` 的那一侧。它持有 commission 记录，负责收报告、续轮、恢复。
-- **questAgent（agent）**：接收委托的智能。落点是目标工作区里新建的普通 Session；会话里的
+- **commissionClient 会话**：调用 `guild_publish_commission` 的那一侧。它持有 commission 记录，负责收报告、续轮、恢复。
+- **commissionAgent（agent）**：接收委托的智能。落点是目标工作区里新建的普通 Session；会话里的
   agent、会话里的人，或两者协作来完成任务。它只看到投递过去的委托正文（回报要求也写在
   正文里），
-  看不到 questClient 的对话、文件或会话状态。
+  看不到 commissionClient 的对话、文件或会话状态。
 - 每个 commission 有一份记录：`commissionId`、`workspace`、`sandboxPermission`、`round`、状态；直连/本机
   记录还带 commissionSession 的 `commissionSessionId`，guild-server 记录没有（wire 上以 `commissionId` 为唯一标识）。
   状态只有两种：`in_progress`（还没有回报）和 `completed`（已回报）。
 - **commission 状态与 commissionSession 自身的状态解耦**：会话 idle、等审批、被中断、甚至被归档，commission 仍是
-  `in_progress`；只有 questAgent 调用 `guild_report` 才会变成 `completed`。
+  `in_progress`；只有 commissionAgent 调用 `guild_report` 才会变成 `completed`。
 
 ## 工具地图
 
 | 工具 | 谁调 | 在流程里的位置 |
 |---|---|---|
-| `guild_list_workspaces` | questClient | 开始前：发现本机工作区与远端 peer 的 `peerId/workspaceId` |
-| `guild_publish_commission` | questClient | 第一步：建 commissionSession、写入权限、投递需求，返回 `commissionId`（实现特有元数据在 `extra`，如模型/权限/ACL） |
-| `guild_list_commissions` | questClient | 任何时候：列本会话的 commission 与状态 |
-| `guild_collect` | questClient | 报告到达后（或用户问“那件事怎么样了”）：读回报、对账远端 |
-| `guild_append` | questClient | 用 `commissionId` 追加：进行中是 steering，已完成则开新一轮 |
-| `guild_resume` | questClient | 重启/归档后：恢复 commissionSession 并唤醒，不新建会话 |
+| `guild_list_workspaces` | commissionClient | 开始前：发现本机工作区与远端 peer 的 `peerId/workspaceId` |
+| `guild_publish_commission` | commissionClient | 第一步：建 commissionSession、写入权限、投递需求，返回 `commissionId`（实现特有元数据在 `extra`，如模型/权限/ACL） |
+| `guild_list_commissions` | commissionClient | 任何时候：列本会话的 commission 与状态 |
+| `guild_collect` | commissionClient | 报告到达后（或用户问“那件事怎么样了”）：读回报、对账远端 |
+| `guild_append` | commissionClient | 用 `commissionId` 追加：进行中是 steering，已完成则开新一轮 |
+| `guild_resume` | commissionClient | 重启/归档后：恢复 commissionSession 并唤醒，不新建会话 |
 | `guild_report` | agent 端 | 收尾：完成或拒收，一轮一次 |
 
 `guild_publish_commission` 与 `guild_append` 的工具结果是紧凑的结构化 JSON，插件不生成用户向的自然语言回执。
@@ -80,6 +80,8 @@ questAgent 是一个人、一个 agent，或者同一个会话里的人和 agent
 3. 收到 job 通知（或用户来问）时 `guild_collect`，读 `summary` 与 `artifacts`。
 4. 要补要求就 `guild_append`；要收尾就基于报告回复用户。
 
+当前工作区的子会话与本会话共享同一份 checkout；不要让它和本会话同时修改同一批文件。
+
 ## 序列 B：跨工作区
 
 同上，区别是 `workspace` 指向另一个工作区——选它是因为那边才有能执行的人或 agent。
@@ -91,10 +93,10 @@ questAgent 是一个人、一个 agent，或者同一个会话里的人和 agent
 ## 序列 C：远端 peer
 
 `workspace` 写 `peerId/workspaceId`——选它是因为只有那台机器上的人和 agent 能接触到所需资源。
-差异只有三点，配置与排错见 `guild-remote` skill：
+首次发起远端委托前先加载 `guild-remote` skill；差异只有三点，配置与排错也见该 skill：
 
-- questAgent 在**另一台机器**上，权限由那台机器的策略核定，`sandboxPermission` 省略时用它的默认值。
-- 报告经 questClient 维持的 SSE 链路推回；对端离线时 commission 保持 `in_progress` 并附说明，**不会自动判失败**。
+- commissionAgent 在**另一台机器**上，权限由那台机器的策略核定，`sandboxPermission` 省略时用它的默认值。
+- 报告经 commissionClient 维持的 SSE 链路推回；对端离线时 commission 保持 `in_progress` 并附说明，**不会自动判失败**。
 - `artifacts` 默认只有绝对路径、存在性和大小；把路径放进 `files` 才会传输文件本体
   （直连走对端 blob 路由；guild-server 先上传 Guild Server，发起方再拉取）。
 
@@ -106,16 +108,16 @@ questAgent 是一个人、一个 agent，或者同一个会话里的人和 agent
 - 结果里如果提示某个已完成 commission 的 job 还没结算，按它给出的清理动作处理，不要把这条委托当成失败。
 - 报告默认经 background job 送达（`reportDelivery: auto`）；宿主没有 jobs 时退回消息投递，
   远端委托则降级为 collect-only——对端已经接了，不会回滚。
-- 产物：`artifacts` 只回路径与存在性/大小；需要文件本体时 questAgent 把同一批绝对路径再放进
-  `files`，questClient 收到只读附件，文本报告本身不落聊天消息。
+- 产物：`artifacts` 只回路径与存在性/大小；需要文件本体时 commissionAgent 把同一批绝对路径再放进
+  `files`，commissionClient 收到只读附件，文本报告本身不落聊天消息。
 
 ## 续轮、恢复与收尾
 
 - **续轮**：`guild_append`。进行中只投递（steering），不新开 round、不新登记 job；已完成则开下一轮，
-  重新登记一个回报 job，questAgent 对新 round 再报一次。
+  重新登记一个回报 job，commissionAgent 对新 round 再报一次。
 - **恢复**：重启后 commissionSession 若被归档，先 `guild_resume`。它只恢复并唤醒已有会话，绝不新建；
   对已完成的 commission 传 id 只做恢复，不改状态、round 或 job，用来给后面的 append 铺路。
-- **归档级联**：questClient 会话被归档时，它的 commissionSession 会一起归档（宿主支持归档事件时）。
+- **归档级联**：commissionClient 会话被归档时，它的 commissionSession 会一起归档（宿主支持归档事件时）。
 - **收尾**：确认报告、产物路径和用户要的下一步都齐了再回话；没有必要时不要留一堆 `in_progress`。
 
 ## publish、subagent 与 workflow 是不同层，不互斥
@@ -124,7 +126,7 @@ questAgent 是一个人、一个 agent，或者同一个会话里的人和 agent
 - **谁执行某一步**是另一个问题：一次普通工具调用、一个 subagent、或一封委托（`guild_publish_commission`）。
 - 所以 `guild_publish_commission` 不是 workflow 的替代品，而是 workflow 里某一步的执行载体。
   同一个工作流完全可以：自己读文件 → 把“需要人拍板的设计”委托给设计工作区的会话 →
-  把“批量验证”交给 subagent → 汇总。反过来，一封委托的 questAgent 内部也可能跑自己的 workflow。
+  把“批量验证”交给 subagent → 汇总。反过来，一封委托的 commissionAgent 内部也可能跑自己的 workflow。
 
 按**这一步的需要**选载体：
 
@@ -147,6 +149,6 @@ questAgent 是一个人、一个 agent，或者同一个会话里的人和 agent
 
 - 同一任务重复 publish：先 `guild_list_commissions`，已有委托就 append，不要新建。
 - 报告没到就 append 追问进度：那只是又一条消息；进度看 `guild_collect` 和 commissionSession 本身。
-- 把 `guild_report` 当聊天回复：它不向 questClient 发消息，只结算 round 和 job。
+- 把 `guild_report` 当聊天回复：它不向 commissionClient 发消息，只结算 round 和 job。
 - 并发几封委托却只 collect 一封：每个 commissionId 都要收，或一次不带参数收全部。
-- 把 commission 正文写成执行计划：questAgent 自己决定做法，给它目标和验收标准即可。
+- 把 commission 正文写成执行计划：commissionAgent 自己决定做法，给它目标和验收标准即可。

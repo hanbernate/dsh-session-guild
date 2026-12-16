@@ -88,8 +88,8 @@ apply(ctx, config)
 | 轮次 | `guild.commission` 块的 `round`（publish 为 1，append 重开时递增）；`guild.report` 块带同一 `round`，重建时按消息顺序折叠 |
 | 完成 | 进程内 `guild_report` 直接 patch cache；重启后由 commissionSession 工具结果里的 `guild.report` 块（含 `summary`）重建，或由冷读历史页恢复。`prompt` 投递的旧委托仍以 client 会话中的 `report:<commissionId>` 用户消息为证据 |
 | 汇报载体 | 当前轮 `guild.commission` 块里的 `jobId` / `delivery`；`guild-commission` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |
-| questAgent 侧身份 | agent 会话中投递消息里的 `guild.commission` 块 |
-| 跨机身份 | `guild.commission` 块的可选 `remote: { role, peer, peerName, url?, commissionId }`；questClient `role: "client"`，agent 端 `role: "agent"` |
+| commissionAgent 侧身份 | agent 会话中投递消息里的 `guild.commission` 块 |
+| 跨机身份 | `guild.commission` 块的可选 `remote: { role, peer, peerName, url?, commissionId }`；commissionClient `role: "client"`，agent 端 `role: "agent"` |
 | 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
 | 文件元数据 | `guild.commission` / `guild.report` 块的可选 `files`（`name`/`bytes`/`sha256`），只含元数据不含字节；字节在传输期间落在 `$DSH_HOME/session-guild/blobs` |
 | 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-commissions.json`（0600）：`commissionId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Guild Server；wire 上没有 commissionSession `sessionId`，两端各自维护 `commissionId → 会话` |
@@ -106,7 +106,7 @@ DSH 的 Session log 本身已经是可回放的持久事实。插件再维护一
 
 - 委托元数据放在 `guild_publish_commission` / `guild_append` 结果的模型可见内容里（结构化 block）；
 - 完成证据是 report 用户消息的 `report:<commissionId>`（或 `:r<n>`）请求身份与 `guild.report` 块；
-- questAgent 侧只需要投递消息里的 `guild.commission` 块；
+- commissionAgent 侧只需要投递消息里的 `guild.commission` 块；
 - 重启后 cache 从 `Session.deriveMessages()`（DSH 已为下一次请求算好的 surface 投影）
   按需重建：不扫事件日志、不使用已弃用的同步历史读 API、不做文本正则。
 
@@ -119,7 +119,7 @@ Session log。
 
 两个例外都是“传输事实”，不是“委托状态”：
 
-- 直连接收端的跨机幂等账本：questClient 在响应丢失后可能重试同一个 `commissionId`，没有账本就会
+- 直连接收端的跨机幂等账本：commissionClient 在响应丢失后可能重试同一个 `commissionId`，没有账本就会
   在接收端创建第二个会话。它只保存 id、workspace、权限与请求哈希，不保存委托正文或
   凭据，7 天 TTL，写入失败只告警。
 - 接收端的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它按
@@ -141,7 +141,7 @@ Session log。
 
 | 写入 | 信号 | 原因 |
 |---|---|---|
-| 投递任务 | `commitSignal()`（全新、永不中止） | questClient turn 停止不能让已创建的会话收不到任务 |
+| 投递任务 | `commitSignal()`（全新、永不中止） | commissionClient turn 停止不能让已创建的会话收不到任务 |
 | 投递摘要 | `commitSignal()` | commissionSession turn 正在被拆除时，摘要也必须送达 |
 | 追加指令 | `turnSignal(exec)` | 用户停止时，未投递的追加指令应被取消；abort 会回滚重开的轮次 |
 | 继续操作 | `turnSignal(exec)` | 同追加指令 |

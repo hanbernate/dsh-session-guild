@@ -10,8 +10,8 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
 没有公会服务器、没有中继、没有共享数据库：两个节点直连，各自配置信任对方；两端的会话、
 工作区、权限、沙箱都由各自的本机策略决定。工具之间的流转见 `guild-workflow` skill。
 
-远端只是“谁能执行”的一种可达面：委托本身不因为跨机而改变形状。questAgent 仍是那台机器上的
-会话所代表的智能——人可以自己做，可以指挥 agent，也可以两者协作；questClient 只关心目标、验收
+远端只是“谁能执行”的一种可达面：委托本身不因为跨机而改变形状。commissionAgent 仍是那台机器上的
+会话所代表的智能——人可以自己做，可以指挥 agent，也可以两者协作；commissionClient 只关心目标、验收
 和回报。配对配置回答的只是“两边的委托能不能互相送达”。
 
 ## 心智模型
@@ -56,7 +56,7 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
 `dsh web` 可以，桌面版不行；headless / 纯 `file://` 宿主两者都没有，**不能当接收端**。
 `receiver.enabled: true` 还要求 `remote[]` 至少有一条带 `publicKey` 的条目，否则配置报错。
 
-**questClient**：
+**commissionClient**：
 
 ```yaml
 - id: session-guild
@@ -100,14 +100,14 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
 - 对端只暴露工作区**名称**，不暴露路径；暴露哪些是对方的配置项。所以“列表里有”不等于
   “本节点能发”——对方按它 `guild-receive` skill 里的「节点 × 工作区」对应关系判断，
   不对应就会 `declined`。没暴露的工作区在工具层解析不到 ref，不要凭空猜 id。
-- **权限由接收端决定，不由 questClient 指定**：commissionSession 一律用接收端的 `defaultPermissionPreset`
-  启动（插件默认 `read-only`），**永不继承**questClient 会话的权限；投递里的 `sandboxPermission` 只是
+- **权限由接收端决定，不由 commissionClient 指定**：commissionSession 一律用接收端的 `defaultPermissionPreset`
+  启动（插件默认 `read-only`），**永不继承**commissionClient 会话的权限；投递里的 `sandboxPermission` 只是
   需求声明，需要更高权限时由那个会话里的人放行。
 - `receiver.allowedWorkspaces` 是接收端的**暴露**声明，会写进投递文案，由接收侧判断是否接；
   本机不再声明权限上限（旧 `allowedPermissions` 已删除），也不在传输层拒绝，不会返回 403。
 - 远端没有人能临时放权，任务实际按接收端默认权限执行。需要写文件等更高权限时，要么改
   接收端的 `defaultPermissionPreset`，要么在 `commission` 里请那边的人在该会话中放行。
-- 报告经 questClient 持有的 SSE 链路推回；对端离线时 commission 保持 `in_progress` 并附说明，
+- 报告经 commissionClient 持有的 SSE 链路推回；对端离线时 commission 保持 `in_progress` 并附说明，
   恢复后按需对账，**不会自动判失败**。
 - 产物默认只回传接收端绝对路径与存在性/大小；直连时把路径也写进 `guild_report` 的 `files`
   时才跨机传文件。文件限额只读本机 `receiver.maxFile*`：发送端预检、接收端按自己的配置
@@ -132,5 +132,5 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
 - 文件默认只给路径；显式 `files` 才传字节（直连走对端 blob 路由，guild-server 走
   Guild Server 上传 + 拉取）。无端到端加密（签名只保证身份与完整性，正文靠 TLS/VPN）。
 - 一次发布一个实现：没有广播、竞价、撮合或评价。
-- questClient 需要 `sessionController`；接收端需要 `ctx.webServer` 或 `receiver.listen`。
+- commissionClient 需要 `sessionController`；接收端需要 `ctx.webServer` 或 `receiver.listen`。
 - 节点密钥是 1 私钥 + n 公钥，不是 per-pair；私钥泄露就换 keypair 并更新所有对端。

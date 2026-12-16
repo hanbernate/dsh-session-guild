@@ -4,26 +4,27 @@
 
 ## 术语
 
-| 概念 | 英文标识 | 中文 | 说明 |
-|---|---|---|---|
-| 委托任务 | **commission** / `commissionId` | 委托 | 不再使用 `quest` 作为任务名词 |
-| 委托方 | **questClient**，简称 **client** | 委托方 | 发起委托的会话；其会话 id 是 `clientSessionId` |
-| 处理方 agent | **questAgent**，简称 **agent** | 处理方 | `remote.role` 的值是 `"agent"`，不是 `"contractor"` |
-| 承接会话 | **commissionSession** / `commissionSessionId` | 承接会话 | agent 工作的普通会话 |
-| 契约实现 | **implementation** | 契约实现 | 提供某个操作契约的实现，例如 local / remote / guild-server |
-| 契约模块 | **contracts** | 契约模块 | 代码目录是 `lib/contracts/`；不再是 `lib/targets/` |
-| Guild Server | **Guild Server** | Guild Server | 文档与对外说明一律写 Guild Server，不写 Hub |
+| 概念 | 英文标识 | 说明 |
+|---|---|---|
+| 委托任务 | **commission** / `commissionId` | 一次委托任务；不再使用 `quest` 作为任务名词 |
+| commissionClient | **commissionClient**，简称 **client** | 发起委托的会话；其会话 id 是 `clientSessionId` |
+| commissionAgent | **commissionAgent**，简称 **agent** | 处理委托的 agent；`remote.role` 的值是 `"agent"`，不是 `"contractor"` |
+| commissionSession | **commissionSession** / `commissionSessionId` | commissionAgent 工作的普通会话 |
+| implementation | **implementation** | 提供某个操作契约的实现，例如 local / remote / guild-server |
+| contracts 模块 | **contracts** | 代码目录是 `lib/contracts/`；不再是 `lib/targets/` |
+| Guild Server | **Guild Server** | 文档与对外说明一律写 Guild Server，不写 Hub |
 
 命名边界：
 
-- `target` 只表示“目标工作区 / 目标节点 / 目标机器”这类目的地；不要用它指代契约实现。
+- `target` 只表示“目标工作区 / 目标节点 / 目标机器”这类目的地；不要用它指代 implementation。
 - `guild-server` 是模型可见的 implementation label/kind，保留小写连字符；`guildServer[]` 是配置键。
 - 节点 id 示例（如 `guild-hub`、`hub-dev`）是配置值，不是服务名；中文/英文说明仍写 Guild Server。
-- 禁止的旧名：`guild.quest`、`guild_publish_quest`、`guild_list_quests`、`questId`、`questIds`、`contractor`、`contractorSessionId`、`targetKind`、`target` 参数、`registerTarget()`、`listTargets()`、`lib/targets/`。
+- 禁止的旧名：`questClient`、`questAgent`、`子 agent`、`guild.quest`、`guild_publish_quest`、`guild_list_quests`、`questId`、`questIds`、`contractor`、`contractorSessionId`、`targetKind`、`target` 参数、`registerTarget()`、`listTargets()`、`lib/targets/`。
+- 专业术语使用英文规范名：`commissionClient`、`commissionAgent`、`commissionSession`、`implementation`、`subagent` 等；不写成“子 agent”这类中英混合形式，也不翻译成中文后与英文标识混用。
 
 ## 模块与契约
 
-- `lib/contracts/` 是契约模块：实现注册表、操作契约、执行上下文、内置实现适配。
+- `lib/contracts/` 是 contracts 模块：实现注册表、操作契约、执行上下文、内置实现适配。
 - `lib/tools/` 只做入口定义、参数校验、记录归属校验、分派与 output 渲染，不直接 import 某个实现的具体实现。
 - `lib/local/`、`lib/remote/`、`lib/guild-server/` 是三个内置实现。
 - 对外服务：
@@ -55,7 +56,7 @@ ctx.sessionGuild.listImplementations()
 - `guild_collect` 用 `commissionId`；`guild_resume` 用 `commissionIds`。
 - `guild_list_workspaces` 每行带 `implementation`，汇总数组是 `implementations`。
 
-公开返回（questClient 可见）：
+公开返回（commissionClient 可见）：
 
 - `guild_publish_commission`：`commissionId`、`commissionSessionId?`、`workspace`、`notes`，可选 `files`（`name`/`bytes`）、`jobId` 与 `extra`。
 - `guild_append`：`delivered`、`running`、`commissionId`、`commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`files?`、`extra?`。
@@ -83,8 +84,8 @@ ctx.sessionGuild.listImplementations()
 
 - 语言：除由 i18n 管理的面向用户文案（`locale/*.json`、带 `zh`/`en` 的审批提示等本地化结构）外，所有不直接面向用户的文本一律使用中文，包括工具描述与参数说明、实现描述、skill 的 `description` 等模型提示词、错误信息、工具结果中的 `note` / `notes`、注入会话的提示文案、日志与告警。字段名、枚举值、协议标记、命令、代码标识符与专有名词（如 `commissionId`、`in_progress`、Guild Server）保持原文；代码注释不在此约束内。
 - `docs/` 保持中文；`README.md` 与 `README.zh-CN.md` 的术语和字段要保持同步。
-- 术语表：commission（委托）、questClient/client（委托方）、questAgent/agent（处理方）、commissionSession（承接会话）、implementation（契约实现）、Guild Server。
-- 文档中不要用“目标扩展”“目标注册表”“Hub”指代契约实现或 Guild Server；需要表达目的地时再用“目标工作区 / 目标节点”。
+- 术语表：commission、commissionClient/client、commissionAgent/agent、commissionSession、implementation、subagent、Guild Server。
+- 文档中不要用“目标扩展”“目标注册表”“Hub”指代 implementation 或 Guild Server；需要表达目的地时再用“目标工作区 / 目标节点”。
 - 每个模块文档的 `lib/...` 路径、函数名、字段名必须与代码一致；改名时全项目搜索并清理链接。
 - 文档不记录临时验证路径（`tmp/`）；一次性验证报告写进测试 checkout 的临时目录并删除，正式结论写入 `COMPATIBILITY.md` 或模块文档。
 

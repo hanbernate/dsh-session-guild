@@ -16,8 +16,8 @@
 ## 术语
 
 - **commission（委托）**：一次委托任务，`commissionId` 是它的唯一标识。
-- **questClient（简称 client）**：发起委托的会话（即你正在对话的这个会话）。
-- **questAgent（简称 agent）**：处理委托的那个 agent；它工作在 commissionSession 里。
+- **commissionClient（简称 client）**：发起委托的会话（即你正在对话的这个会话）。
+- **commissionAgent（简称 agent）**：处理委托的那个 agent；它工作在 commissionSession 里。
 - **commissionSession**：由 `guild_publish_commission` 新建的、承接 commission 的普通会话。
 
 ## 与标准 subagent 的对比
@@ -25,7 +25,7 @@
 标准 subagent 模式要求主会话先完成设计和计划；subagent 通常只负责执行，人很少
 介入，主会话必须一直维持这些上下文。公会把分工反过来：
 
-| | 标准 subagent | questAgent 子会话 |
+| | 标准 subagent | commissionAgent 子会话 |
 |---|---|---|
 | 主会话 | 完成设计与计划 | 只定目标和需求 |
 | 设计在哪里完善 | 主会话 | commissionSession |
@@ -40,7 +40,7 @@
 插件不再追加或解析回报模式，投递的需求就是调用方写下的原文。
 
 这三者不互斥：**workflow 编排的是步骤**，每一步的执行者可以是一次工具调用、一个 subagent，
-或者一封委托。一封委托的 questAgent 内部也可以跑自己的 workflow。唯一的组合约束是异步——
+或者一封委托。一封委托的 commissionAgent 内部也可以跑自己的 workflow。唯一的组合约束是异步——
 委托的结果稍后回来（`guild_collect` 刻意不阻塞），所以 workflow 可以发起一步委托，
 但不要在同一次编排里死等，结果留到后续轮次回收。
 
@@ -56,7 +56,7 @@
 任务就在当前工作区，但会话已经很长，或者你不想在这里跟进方案和执行细节。委托会在同一个
 工作区里并列开一个子会话：方案、读过的文件、改动都留在那边，这边只留目标和摘要。
 
-## 契约实现（0.0.3）
+## implementation（0.0.3）
 
 委托工具通过实现注册表分派。`local`、`remote`、`server` 是随插件发布的内置实现；其他插件可以注入 `sessionGuild` 服务并调用 `registerImplementation()` 注册自己的实现。实现用稳定的 `kind` 和模型可见的 `label` 标识，每个实现拿到的是一套受限的上下文 API，而不是插件的内部 runtime。详见 [docs/contracts.md](docs/contracts.md)。
 
@@ -66,11 +66,11 @@
 它出现在那台机器的侧栏里，人可以打开、插话、改权限；插件只负责把需求送过去、把报告收回来。
 
 配置分四节：顶层 `auth`（本节点签名算法）、`remote[]`（直连插件↔插件实现与入站信任）、
-`guildServer[]`（Guild Server 实现）与 `receiver`（接收端入站路由）。questClient 填 `remote[]`，
+`guildServer[]`（Guild Server 实现）与 `receiver`（接收端入站路由）。commissionClient 填 `remote[]`，
 接收端开 `receiver`（只配一边也能单向发布）：
 
 ```yaml
-# questClient（Guild Server）
+# commissionClient（Guild Server）
 - id: session-guild
   config:
     auth: ed25519                                  # 本节点签名算法：ed25519（默认）或 rsa
@@ -163,13 +163,13 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 
 之后 `guild_list_workspaces` 会并列返回本机与远端的 workspace（远端项带 `peer`/`ref`，
 且只有名称——对端看不到本机路径，也只能看到本机暴露的工作区），
-`guild_publish_commission` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承 questClient
+`guild_publish_commission` 的 `workspace` 写 `winbox/<workspaceId>` 即可。远端不继承 commissionClient
 权限：commissionSession 一律用**远端**默认权限启动，显式 `sandboxPermission` 只是需求声明，真正需要更高
 权限时由那个会话里的人放行。`receiver.allowedWorkspaces` 只是**暴露**范围；“哪个信任节点
 能往哪个工作区发委托”写在那台机器的 `guild-receive` skill 里（在
 `<项目>/.dsh/skills/` 或 `~/.dsh/skills/` 覆盖它），由接收侧判断，传输层不据此拒绝。
 报告通过
-questClient 主动打开的 SSE 长连接推回；断线时任务保持 `in_progress`，恢复后自动对账，**不自动
+commissionClient 主动打开的 SSE 长连接推回；断线时任务保持 `in_progress`，恢复后自动对账，**不自动
 判失败**。`guild_report` 新增 `outcome`（`completed`/`declined`）与 `artifacts`：接收方
 用同一个工具拒收，产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
 的 `files` 时，文件会跨机传输（发送端按本机 `receiver.maxFileBytes` 等限额预检，
@@ -198,13 +198,13 @@ questClient 主动打开的 SSE 长连接推回；断线时任务保持 `in_prog
 - 不需要学习新命令或新界面，助手会在你需要时使用插件
 - 默认情况下，所有已注册工作区都可以作为委托目标
 
-关系双方：**questClient**（client）在自己的会话里发起委托；**questAgent**（agent）
-在自己的子会话里执行——可以是人、agent，或两者协作；questClient 只关心目标、验收与回报。
+关系双方：**commissionClient**（client）在自己的会话里发起委托；**commissionAgent**（agent）
+在自己的子会话里执行——可以是人、agent，或两者协作；commissionClient 只关心目标、验收与回报。
 
 ## 安装后的工作方式
 
 ```
-你的会话（questClient）                        questAgent 工作区（questAgent）
+你的会话（commissionClient）                        commissionAgent 工作区（commissionAgent）
 ─────────────────                        ─────────────────────
 你描述任务
   │
@@ -223,9 +223,9 @@ questClient 主动打开的 SSE 长连接推回；断线时任务保持 `in_prog
 
 1. 让助手把任务委托出去。说清仓库、插件、服务或路径；目标不明确时，它会先列出
    已注册的工作区。
-2. questAgent 工作区里会出现一个**普通会话**，标题形如
+2. commissionAgent 工作区里会出现一个**普通会话**，标题形如
    `📜 <标题>（来自 <来源工作区>）`；标题由发起委托的模型在 `title` 参数里给出。
-   它不是隐藏的子 agent：你可以打开它、和它对话、随时改它的权限。
+   它不是隐藏的 subagent：你可以打开它、和它对话、随时改它的权限。
 3. commissionSession 默认以**只读**权限启动；怎么计划和执行是它的事，需要写权限时它会提出，
    你在那个会话里放权即可。
 4. commissionSession 完成后先把结果发在它自己的会话里，等你确认（或让它直接报）才回报。回报结算
@@ -328,11 +328,11 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   重复回报会被拒绝。cancelled/failed 的委托不能追加，需要新开一条委托。
 - **跨机文件默认只回路径，显式 `files` 才传输。** 报告默认只带远端路径与 `exists/bytes`；
   把路径也写进 `guild_report` 的 `files` 时，文件经 blob 路由跨机传输（受两端限额与
-  `blobTtlMs` 约束）。跨机报告回收依赖 questClient 的常驻事件流/对账；远端离线时委托保持
+  `blobTtlMs` 约束）。跨机报告回收依赖 commissionClient 的常驻事件流/对账；远端离线时委托保持
   `in_progress`，不会自动判失败。
-- **对等直连需要网络可达。** questClient 只做出站连接，因此 questClient 在 NAT 后没问题；远端在 NAT
+- **对等直连需要网络可达。** commissionClient 只做出站连接，因此 commissionClient 在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
-  `ctx.webServer` 或 `receiver.listen`；questClient 需要 `sessionController`。
+  `ctx.webServer` 或 `receiver.listen`；commissionClient 需要 `sessionController`。
 - **官方远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
   签名请求，私钥不出本机、对端只存公钥）；鉴权/权限契约已独立在
   `lib/shared/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
@@ -422,7 +422,7 @@ provenance，发布版本会链接回本仓库和提交。
 ## 文档
 
 - [docs/conventions.md](docs/conventions.md) — 0.0.x 项目的术语、模块、工具契约与验证规范
-- [docs/contracts.md](docs/contracts.md) — 契约实现点：注册第三方实现，以及插件自带的 local / remote / server 实现
+- [docs/contracts.md](docs/contracts.md) — implementation 点：注册第三方实现，以及插件自带的 local / remote / server 实现
 - [docs/modules/tools.md](docs/modules/tools.md) — 工具参考、可见性、注册与随包技能
 - [docs/lifecycle.md](docs/lifecycle.md) — 委托/会话生命周期、归档、恢复
 - [docs/architecture.md](docs/architecture.md) — 模块总览、调用关系与状态模型

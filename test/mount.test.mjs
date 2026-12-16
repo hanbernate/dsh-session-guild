@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
+import { publishCommissionBlock } from '../lib/shared/publish-render.js'
 
 function makeSession(id, cwd) {
   return {
@@ -202,6 +203,12 @@ test('the implementation parameter defaults to local and its enum comes from the
   assert.deepEqual(implementation.enum, ['local', 'remote', 'guild-server'])
 })
 
+test('the default permission text shows the localized preset label', () => {
+  const f = fixture()
+  const sandboxPermission = f.tools.get('guild_publish_commission').parameters.properties.sandboxPermission
+  assert.match(sandboxPermission.description, /以「仅可查看」启动/)
+})
+
 test('a publish result exposes only delegator fields and unknown implementations are rejected before side effects', async () => {
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
@@ -218,7 +225,11 @@ test('a publish result exposes only delegator fields and unknown implementations
     Object.keys(tool.output.schema.properties).sort(),
     ['commissionId', 'commissionSessionId', 'extra', 'files', 'jobId', 'notes', 'workspace'],
   )
-  assert.deepEqual(Object.keys(tool.output.schema.properties.extra.properties).sort(), ['access', 'group', 'sandboxPermission', 'selection'])
+  const extraSchema = tool.output.schema.properties.extra
+  assert.equal(extraSchema.type, undefined)
+  assert.equal(extraSchema.properties, undefined)
+  assert.equal(extraSchema.required, undefined)
+  assert.equal(extraSchema.additionalProperties, undefined)
   const receipt = tool.output.render({ workspace: 'beta', commission: 'x' }, published)
   assert.equal(receipt.length, 1)
   assert.deepEqual(JSON.parse(receipt[0].text), published)
@@ -233,7 +244,7 @@ test('a publish result exposes only delegator fields and unknown implementations
   assert.equal(block.round, 1)
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute({ implementation: 'nope', workspace: 'beta', commission: 'y' }, f.exec()),
-    /未知的契约实现 "nope"；可选值：local, remote, guild-server/,
+    /未知的 implementation "nope"；可选值：local, remote, guild-server/,
   )
   assert.equal(f.created.length, 1, 'an unknown implementation must not create another session')
 })
@@ -299,7 +310,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
         delivery: 'prompt',
         round: 1,
       })
-      const pendingRecord = {
+      const pendingBlock = publishCommissionBlock({
         commissionId,
         sessionId: commissionSessionId,
         clientSessionId: String(exec.agent.session.id),
@@ -308,10 +319,11 @@ test('a third-party plugin registers an implementation through sessionGuild and 
         sandboxPermission: 'read-only',
         status: 'in_progress',
         round: 1,
+        implementation: context.kind,
         notes: ['acme implementation'],
-      }
+      })
       return {
-        pendingRecord,
+        pendingBlock,
         result: {
           commissionId,
           ...(commissionSessionId === '' ? {} : { commissionSessionId }),
@@ -384,9 +396,9 @@ test('a third-party plugin registers an implementation through sessionGuild and 
 
   const collected = await f.tools.get('guild_collect').execute({}, f.exec())
   const open = collected.commissions.find(item => item.title === 'acme second')
-  assert.match(open.note, /契约实现 "acme" 未安装或已卸载/)
+  assert.match(open.note, /implementation "acme" 未安装或已卸载/)
   await assert.rejects(
     () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'next' }, f.exec()),
-    /契约实现 "acme" 未安装或已卸载/,
+    /implementation "acme" 未安装或已卸载/,
   )
 })

@@ -8,12 +8,12 @@
 | 状态 | 何时写入 | 含义 |
 |---|---|---|
 | `in_progress` | 投递前保存记录；`guild_append` 重开一轮时 | 当前轮（`round`）还没有回报 |
-| `completed` | commissionSession 调用 `guild_report` | 该轮摘要已记录：job 投递由 questClient `job_output` 读取，旧式 prompt 投递则是消息已送达 |
-| `declined` | commissionSession 调用 `guild_report(outcome: "declined")` | 接收方拒绝该轮；questClient 回报任务以失败结算并带原因。同一轮不再接受回报 |
-| `cancelled` | questClient 的 `guild-commission` 任务被终止（`job_kill`、owner 释放） | questClient 不再等待；commissionSession 当前 turn 会被尽力取消 |
+| `completed` | commissionSession 调用 `guild_report` | 该轮摘要已记录：job 投递由 commissionClient `job_output` 读取，旧式 prompt 投递则是消息已送达 |
+| `declined` | commissionSession 调用 `guild_report(outcome: "declined")` | 接收方拒绝该轮；commissionClient 回报任务以失败结算并带原因。同一轮不再接受回报 |
+| `cancelled` | commissionClient 的 `guild-commission` 任务被终止（`job_kill`、owner 释放） | commissionClient 不再等待；commissionSession 当前 turn 会被尽力取消 |
 | `failed` | 需求投递失败 | 会话可能存在，但委托从未开始 |
 
-commissionSession 执行中报错不会产生 `failed`。只有 commissionSession 主动回报，questClient 会话才知道；否则
+commissionSession 执行中报错不会产生 `failed`。只有 commissionSession 主动回报，commissionClient 会话才知道；否则
 需要去读 commissionSession。
 
 实时观测不是委托状态：
@@ -29,19 +29,19 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
 
 ## 委托流程
 
-1. 解析 questAgent 目标。当前工作区也是合法目标：委托会在同一个工作区里开一个并列子会话。
+1. 解析 commissionAgent 目标。当前工作区也是合法目标：委托会在同一个工作区里开一个并列子会话。
    目标也可以是 `peerId/workspaceId`：远端在自己的 `sessionController` 里创建普通会话，
-   权限由远端目录核定（永不继承 questClient 权限），报告通过 questClient 的常驻 SSE 或一次对账收回。
+   权限由远端目录核定（永不继承 commissionClient 权限），报告通过 commissionClient 的常驻 SSE 或一次对账收回。
 2. 解析初始权限（显式参数、配置默认值，或继承调用方权限）。
 3. 可选地请求审批（`requireApproval: true`）。
-4. 在 questAgent 工作区创建普通会话。
+4. 在 commissionAgent 工作区创建普通会话。
 5. 等待会话 live，写入权限。
 6. 可选（仅本地委托）：把发布时指定的 `provider` / `model` / `reasoningEffort` 只写到该会话
    （`agents.get(sessionId).model.select`）。可用性在这之前确认，不可用就在投递前
    失败；宿主没有 Agent 级选择时才退回 `sessionController.selectModel`（会改写部署
    默认模型，`notes` 里明说）。
 7. 重命名会话。
-8. 登记回报载体：默认在 questClient 会话名下开一个 `guild-commission` 后台任务（宿主没有
+8. 登记回报载体：默认在 commissionClient 会话名下开一个 `guild-commission` 后台任务（宿主没有
    `jobs` 服务时退化为消息投递），把 `jobId` / `delivery` / `round`（本地委托带模型
    时还有 `selection`）写进委托记录和 `guild.commission` 块。
 9. 用全新的、永不中止的信号投递需求原文；回报纪律由调用方写在 `commission` 里，插件不追加。
@@ -54,23 +54,23 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
 
 commissionSession 按委托正文里的要求调用 `guild_report(summary)`。默认（`delivery: "job"`）：
 
-1. 用摘要结算 questClient 会话的 `guild-commission` 任务：`JobOutcome.result = summary`。
+1. 用摘要结算 commissionClient 会话的 `guild-commission` 任务：`JobOutcome.result = summary`。
 2. 记录置为 `completed`，写入 `reportedAt` 与 `summary`。
 
-questClient 会话**不会**收到 `user/message`，也不会因为等待而进入 running：任务注册后
+commissionClient 会话**不会**收到 `user/message`，也不会因为等待而进入 running：任务注册后
 publish 立即返回，turn 正常结束；结果就绪时 Host 投递一条 notice（`form: "notice"`）
 唤醒会话，模型用 `job_output` 读到工具结果。若模型当时正 `job_output(wait)`，
 Host 会跳过 notice，结果由那次工具调用返回。
 
 接收任务找不到结算句柄时（重启、owner 释放、被终止、插件热重载，或宿主 `jobs` 服务
 被替换），第一步退化为"只记录"：状态与摘要写进 cache 和
-commissionSession 工具结果里的 `guild.report` 块，不推送任何消息；questClient 之后用
+commissionSession 工具结果里的 `guild.report` 块，不推送任何消息；commissionClient 之后用
 `guild_collect` 读取（live 会话走派生消息，冷会话走历史页）。工具结果的 `note` 会区分
 「任务仍在运行、只是句柄丢了」（名额仍被占用，可 `job_kill` 释放）与「任务已不存在/
 已终止」。HMR 热重载会重建插件实例，receiver map 只存在于实例内存，重载后的新实例
 无法结算重载前登记的任务——这类委托同样走上面的“只记录 + `guild_collect` 补读”路径。
 
-`reportDelivery: "prompt"` 保留旧行为：摘要作为 queue 模式的用户消息投递到 questClient
+`reportDelivery: "prompt"` 保留旧行为：摘要作为 queue 模式的用户消息投递到 commissionClient
 会话，请求身份是 `report:<commissionId>`（第 1 轮）或 `report:<commissionId>:r<n>`（第 n 轮），
 cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `completed`。摘要不截断，
 长度由模型决定。**一轮只能回报一次**：同一轮重复回报被拒绝；下一轮用
@@ -78,14 +78,14 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
 
 ## 追加指令与轮次
 
-`guild_append` 用新指令唤醒 commissionSession。它使用工具调用自己的信号，所以中止 questClient turn
+`guild_append` 用新指令唤醒 commissionSession。它使用工具调用自己的信号，所以中止 commissionClient turn
 会取消追加指令。行为取决于当前状态：
 
-- `in_progress`：当前轮还开着，只投递（steering）。不登记新任务、`round` 不变；questAgent
+- `in_progress`：当前轮还开着，只投递（steering）。不登记新任务、`round` 不变；commissionAgent
   会话这一轮的回报照旧结算原来那个 `guild-commission` 任务。
 - `completed`：开第 N+1 轮。顺序是**先**登记新的 `guild-commission` 后台任务（owner 仍是
-  questClient 会话），把记录改回 `in_progress`（带 `round` 与新 `jobId`），**再**投递追加
-  消息；消息里附 `guild.commission` 块（含 `round` / `jobId`）。因此 questClient 的 `job_output`
+  commissionClient 会话），把记录改回 `in_progress`（带 `round` 与新 `jobId`），**再**投递追加
+  消息；消息里附 `guild.commission` 块（含 `round` / `jobId`）。因此 commissionClient 的 `job_output`
   能在新一轮报告后
   拿到新摘要。
   - 登记不了新任务时，投递前就失败，记录保持 `completed`（不会留下一个没人能结算的
@@ -98,13 +98,13 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
 
 ## 停止、重启、归档与恢复
 
-- **用户停止 questClient turn。** 只取消这一轮；commissionSession 继续跑。投递使用的是不可取消
-  信号，所以委托仍会送达。questClient 的工具结果可能被标记为 aborted，但委托仍是
+- **用户停止 commissionClient turn。** 只取消这一轮；commissionSession 继续跑。投递使用的是不可取消
+  信号，所以委托仍会送达。commissionClient 的工具结果可能被标记为 aborted，但委托仍是
   `in_progress`。
 - **DSH 重启。** 插件启动时不扫描、不唤醒、不重放任何东西。委托保持
   `in_progress`；用户明确要求后，`guild_resume` 才逐个恢复。
-- **questClient 会话被归档。** 插件订阅两个归档事件（`workspace/session-archived` 与
-  `workspace/session-stop`），把该 questClient 的 commissionSession 用 `{ stopActivity: true }`
+- **commissionClient 会话被归档。** 插件订阅两个归档事件（`workspace/session-archived` 与
+  `workspace/session-stop`），把该 commissionClient 的 commissionSession 用 `{ stopActivity: true }`
   一起归档。
 - **commissionSession 被归档。** `guild_resume` 用 `unarchiveSession` 恢复原会话并唤醒，
   绝不新建替代会话。
@@ -116,10 +116,10 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
 - **commissionSession 已在执行。** `guild_resume` 跳过它，而不是排队重复的继续消息。
 - **工具调用未执行。** Host 报 `ABORTED_BEFORE_DISPATCH`，没有副作用。
 
-## 为什么用普通会话而不是子 agent
+## 为什么用普通会话而不是 subagent
 
-子 agent 不出现在普通侧栏，委派时审批策略又被固定为 `never`。这让预期工作流
-无法成立：子 agent 无法像普通会话那样先只读、再由用户放权。因此插件创建普通会话：它出现在
+subagent 不出现在普通侧栏，委派时审批策略又被固定为 `never`。这让预期工作流
+无法成立：subagent 无法像普通会话那样先只读、再由用户放权。因此插件创建普通会话：它出现在
 侧栏，可以接管，也可以在对话中途改权限。
 
 ## 权限

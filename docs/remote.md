@@ -11,14 +11,14 @@
 ```
 形态 A：对等节点（本期）
 
-  questClient DSH ── 出站 HTTP + SSE ──▶ 远端 DSH
+  commissionClient DSH ── 出站 HTTP + SSE ──▶ 远端 DSH
   本地会话                         普通 commissionSession（远端侧栏可见）
        ▲                                  │
        └────── commission.reported / 对账 ──────┘
 
 形态 B：公会服务（未来）
 
-  questClient DSH ──▶ 公会服务（节点注册 / 中继 / 离线队列 / 价格与评价）◀── 多个 DSH 节点
+  commissionClient DSH ──▶ 公会服务（节点注册 / 中继 / 离线队列 / 价格与评价）◀── 多个 DSH 节点
 ```
 
 两种形态共用同一组内部接口：
@@ -329,7 +329,7 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 
 1. 校验协议版本、`commissionId`、workspace 是否存在、本机有可选权限目录、body 大小；
 2. 用 `sessionController.create({ workspaceId })` 创建**普通会话**；
-3. 写入**本机默认权限**；questClient 的 `sandboxPermission` 只作为需求声明写进投递文案；
+3. 写入**本机默认权限**；commissionClient 的 `sandboxPermission` 只作为需求声明写进投递文案；
 4. 重命名为 `📜 <title>（来自 <来源>）`；
 5. 把需求原文、远端执行规则和 `guild.commission` 块投递进去；
 6. 把 `commissionId → commissionSessionId` 写入幂等账本后返回。
@@ -341,13 +341,13 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 
 | 场景 | 结果 |
 |---|---|
-| questClient 显式 `sandboxPermission` | 只是**需求声明**，不是授权：写进投递文案，由接收侧判断 |
+| commissionClient 显式 `sandboxPermission` | 只是**需求声明**，不是授权：写进投递文案，由接收侧判断 |
 | commissionSession 实际权限 | 一律用**接收端**的 `defaultPermissionPreset`（`null` 时回落 `read-only`）；需要更高权限时由该会话里的人放行 |
-| questClient 会话权限 | **永不继承**；远端没有调用方会话可读，也不会读 questClient 的权限 |
+| commissionClient 会话权限 | **永不继承**；远端没有调用方会话可读，也不会读 commissionClient 的权限 |
 | `receiver.allowedWorkspaces` | 本机**暴露**给对端的工作区（只有名称，不含路径），是配置项；它不是接收规则，publish 本身不被拒 |
 | 节点 × 工作区对应关系 | 写在本机的 `guild-receive` skill 里（随包默认为“任意信任节点可发到暴露范围内的任意工作区”；按节点限制时覆盖该 skill 的表） |
 | 权限上限（旧 `allowedPermissions`，**已删除**） | 本机不再声明权限上限；接收会话按 `guild-receive` skill 判断，代码不据此拒绝 |
-| 远端 sandbox / approval | 仍然生效；questClient 权限不能绕过接收端本机策略 |
+| 远端 sandbox / approval | 仍然生效；commissionClient 权限不能绕过接收端本机策略 |
 
 ### 接收规则用 skill 表达
 
@@ -372,7 +372,7 @@ skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错�
 
 | skill | 内容 | 触发时机 |
 |---|---|---|
-| `guild-workflow` | 工具之间怎么配合：发布 → 等报告 → `guild_collect` → `guild_append` / `guild_resume`，计划时先拆并行再排串行，以及 questClient/agent 端分工、`artifacts` 与 `files` 的区别 | 需要串多个工具、规划并行委托或状态不清时 |
+| `guild-workflow` | 工具之间怎么配合：发布 → 等报告 → `guild_collect` → `guild_append` / `guild_resume`，计划时先拆并行再排串行，以及 commissionClient/agent 端分工、`artifacts` 与 `files` 的区别 | 需要串多个工具、规划并行委托或状态不清时 |
 | `guild-remote` | 配对配置、公钥交换、`receiver.listen`、验证链路、401/403/超时排错 | 首次配对或对端连不上时 |
 | `guild-receive` | 接收判断顺序、拒收、回报纪律（含 `files` 回传） | 远端委托到达本机时 |
 
@@ -472,7 +472,7 @@ server-mode 也不需要 server 公钥。`description` 是自由文本，不含 
 
 | 实现 | 方言 | 响应形状 | `commissionId` |
 |---|---|---|---|
-| `remote[]` | 插件直连（对称四路由） | 插件旧形状 `{ok, protocol, ...}` | questClient 生成，接收端账本按 id 幂等 |
+| `remote[]` | 插件直连（对称四路由） | 插件旧形状 `{ok, protocol, ...}` | commissionClient 生成，接收端账本按 id 幂等 |
 | `guildServer[]` | guild-api 控制面 v1 | 统一信封 `{code, error, traceId, data}` | Guild Server 生成 |
 
 直连方言保留是为了兼容已部署的插件对端：`GET /workspaces`、`POST /commissions` 发布、
@@ -662,7 +662,7 @@ plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{i
   内容不同就是一条新委托。`commissionId` 由服务端生成，客户端不能拿它做重试去重。
 - `notes` 是 Guild Server 的说明；`relay` 是 Guild Server 扩展字段，插件忽略。
 
-`client` 是**原始 questClient**：目标节点用它展示委托来源、按 `guild-receive` 的「节点 ×
+`client` 是**原始 commissionClient**：目标节点用它展示委托来源、按 `guild-receive` 的「节点 ×
 工作区」判断是否接收。`client.nodeId` 不是认证凭据：认证仍只来自 `X-Guild-Node` +
 `X-Guild-Auth`；Guild Server 用认证后的 principal 填 `client.nodeId`，请求里的该字段只作为
 展示提示。经 Guild Server 时，目标节点用 `guild.nodeId` 作为报告文件的 peer/blob
@@ -671,7 +671,7 @@ plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{i
 wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `commission` 表达，目标节点固定
 使用自己的部署默认模型，不会应用远端指定的模型。
 
-直连发 `POST /commissions`；guild-server 发 `POST /commissions/publish`。直连方言仍由 questClient 生成
+直连发 `POST /commissions`；guild-server 发 `POST /commissions/publish`。直连方言仍由 commissionClient 生成
 `commissionId` 并携带 `protocol: 1`，接收端按 id 做幂等；这是插件接收端自己的契约，
 不是 guild-api v1 的发布语义。
 
@@ -719,7 +719,7 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 `commissionId → 会话` 台账解析。append 的 `round` 是发起方要打开的轮次；服务端不再回显，
 插件以本地轮次为准。report 是接收方回报的唯一入口；`artifacts` 只给位置
 （`path` / `exists` / `bytes`），不带文件字节；`files` 只给
-`digest/name/bytes`，字节必须先经 `POST /blobs` 上传。`sessionId`（questClient 自己的会话）只在 `client` 信息里；agent 会话 id 是 `commissionSessionId`，不在任何一侧的
+`digest/name/bytes`，字节必须先经 `POST /blobs` 上传。`sessionId`（commissionClient 自己的会话）只在 `client` 信息里；agent 会话 id 是 `commissionSessionId`，不在任何一侧的
 wire 上出现。
 
 ### 5.6 工作区上报与附件拉取
@@ -773,7 +773,7 @@ X-Guild-Auth: v1.<ts>.<nonce>.<fingerprint>.<signature>   # 签名覆盖空 body
 
 ## 6. 推送，而不是轮询
 
-questClient 和接收方都各自维护一条 SSE 长连接（上行 HTTP，下行 SSE）：
+commissionClient 和接收方都各自维护一条 SSE 长连接（上行 HTTP，下行 SSE）：
 
 ```
 GET /guild-remote/v1/events
@@ -855,7 +855,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - `POST {path}/blobs`：原始字节流，一个文件一次。签名使用空 body，**先验签、后读 body**；
   接收端边收边算 sha256，落在 `<DSH_HOME>/session-guild/blobs/<peerId>/<sha256hex>`，
   直连方言返回顶层 `{digest, bytes}`；guild-server 返回信封，`data` 是
-  `{digest, bytes}`。questClient 用自己算的哈希核对。
+  `{digest, bytes}`。commissionClient 用自己算的哈希核对。
 - `GET {path}/blobs/<digest>`：**仅直连插件**提供，只读调用方自己的命名空间。
 - `GET {path}/commissions/{commissionId}/blobs/{digest}`：Guild Server 的附件下载端点；调用方必须
   能读该 commission，签名同样覆盖空 body。响应是 `application/octet-stream`，带
@@ -868,7 +868,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   重试同内容幂等、改内容 409。
 - 报告回传：直连插件把文件写进 `blobs/<guild.nodeId>/`（没有 `guild` 时回退到认证
   principal 的命名空间）；guild-server 的 `guild_report` 先 `POST /blobs` 上传，
-  report body 带 `files: [{digest,name,bytes}]`，questClient 收到 `commission.reported.files`
+  report body 带 `files: [{digest,name,bytes}]`，commissionClient 收到 `commission.reported.files`
   后拉取、校验、落库，再 staging 到客户端会话并结算 job。附件拉取失败时**不**结算
   job、不把委托标成 `completed`，记录保持 `in_progress` 且在 `note` 里写原因；下一次
   链路 `ready` 或 `guild_collect` 会重试。
@@ -890,7 +890,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 | `guild_collect` | 是 | 推送已到位读缓存；断线/重启做一次对账 |
 | `guild_append` | 是 | endpoint `append`；远端按同一套轮次语义开下一轮 |
 | `guild_resume` | 是 | endpoint `resume`；远端负责取消归档/唤醒 |
-| `guild_report` | 是 | 在 questAgent 机器执行；新增 `outcome`/`artifacts`，不新增工具 |
+| `guild_report` | 是 | 在 commissionAgent 机器执行；新增 `outcome`/`artifacts`，不新增工具 |
 
 没有 `guild_accept_quest`、`guild_decline_quest`、`guild_pair`，也没有“接收侧工具集”。
 接收判断是 skill；配对是配置；拒绝是 `guild_report` 的一种 outcome。
@@ -917,7 +917,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 - 复用 `ctx.webServer` 时，给 web server 配 `tls`（`certFile`/`keyFile`）即 HTTPS；
   用 `receiver.listen` 时，把证书放在 `receiver.listen.tls`（同样 `certFile`/`keyFile`）。
-  questClient `url` 写 `https://`，自签证书用条目的 `remote[].caFile`。
+  commissionClient `url` 写 `https://`，自签证书用条目的 `remote[].caFile`。
 - 签名只保证身份/完整性，**不加密**委托正文；未配 TLS 时正文/报告仍是明文。**只应在受信
   LAN/VPN 使用，或走 `ssh -L` / 反向代理 HTTPS。**
 - `insecure: true` 仅用于调试，配置会记录一条告警。
@@ -929,7 +929,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - 入站 principal 就是对方的 `receiver.nodeId`；审计/归属按节点，不再有“共享持有者”。
 - 直连接收端用 `commissionId` 幂等账本防止重复发布产生重复会话；内容不同的同 id 请求
   直接 409。guild-server 的幂等键是 origin + 请求内容哈希，`commissionId` 由 Guild Server 生成。
-- 起始权限固定为本机默认，questClient 只能声明需求；本机的暴露范围
+- 起始权限固定为本机默认，commissionClient 只能声明需求；本机的暴露范围
   （`receiver.allowedWorkspaces`）随文案交给接收会话判断，本机不再声明权限上限；
   远端 sandbox/approval 策略仍然生效。
 - receiver 路由不依赖浏览器登录 cookie；如果前面加了反向代理鉴权，需要放行
@@ -939,8 +939,8 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 | 场景 | 是否可用 | 说明 |
 |---|---|---|
-| 同一 LAN | ✅ | 远端 `--host` 绑内网地址，questClient 直连 |
-| questClient 在 NAT 后、远端可达 | ✅ | questClient 只做出站连接 |
+| 同一 LAN | ✅ | 远端 `--host` 绑内网地址，commissionClient 直连 |
+| commissionClient 在 NAT 后、远端可达 | ✅ | commissionClient 只做出站连接 |
 | 远端在 NAT 后、无端口转发 | ❌ 直连 | 需要 Tailscale/WireGuard/`ssh -L` 或未来的公会中继 |
 | 两边都在 NAT 后 | ❌ 直连 / ✅ 隧道 | 公会服务的中继是长期解法 |
 | 公网 | ✅ | 必须 HTTPS；建议反代加 IP 白名单 |
@@ -978,8 +978,8 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - **一次发布一个目标**：peer 可以很多，但广播/竞价/首个接受者属于未来的公会服务。
 - **对等直连需要可达性**：双向 NAT 需要隧道或服务中继。
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`**：`dsh web` 可复用 web server；桌面版必须配 `receiver.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。
-- **questClient 需要 `sessionController`**：只有发现工具在没有 Session 服务的宿主上可用；
-  headless profile 默认不挂载该服务，不能作为 questClient（见 E2E 记录）。
+- **commissionClient 需要 `sessionController`**：只有发现工具在没有 Session 服务的宿主上可用；
+  headless profile 默认不挂载该服务，不能作为 commissionClient（见 E2E 记录）。
 - **官方远程鉴权未接入**：当前实现 `SignedRequestAuth`（Ed25519/RSA-PSS 签名请求）；`DshRemoteAuth` 的插槽与
   契约已独立（顶层 `auth`），接入时替换 `AuthProvider`。
 - **公会服务/价格/评价未实现**：插件只预留 `requirements/reward` 的扩展位置；
@@ -1002,12 +1002,12 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - DSH 独立测试 checkout（`$DSH_TEST_CHECKOUT`，默认 `~/deepseek-harness-test`）。
 - 两个完全隔离的 `DSH_HOME`：
   - 远端 `win`：`web` profile，端口 **3181**，`receiver.enabled=true`，节点 `win/渲染机`；
-  - questClient：`web` profile，端口 **3182**，`remote: [win]`。
+  - commissionClient：`web` profile，端口 **3182**，`remote: [win]`。
 - 两端都使用临时工作目录，插件以 `link` 指向本仓库的版本分支 `0.0.x`（最新开发版本；0.0.3 的跨机能力不在 `master` 上）。
 - 远端插件自带 `guild-receive` skill（无需手工安装）：
   “只接 `remote-e2e` 工作区、只用本机现有工具、完成后用 `guild_report` 带 artifacts”。
 - 远端模型：`opencode-go/deepseek-v4.1-flash`（本机现有 provider 凭据，未写入任何文件）。
-- questClient 为了不依赖模型，用一个临时 driver 插件创建普通会话并直接调用真实的
+- commissionClient 为了不依赖模型，用一个临时 driver 插件创建普通会话并直接调用真实的
   `guild_publish_commission` / `guild_collect` 工具；远端 commissionSession 由**真实模型**执行。
   验证的是同一条工具/HTTP/会话/报告路径；driver 与临时 home 在记录完成后删除。
 
@@ -1023,7 +1023,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
    # 签名 GET /health → 200；/health 只返回 {"ok":true,"protocol":1,"node":{…}}
    ```
 
-2. questClient driver 创建会话 `session-779a6ad0-ccc2-412c-b528-24a7c9d324b6`，调用
+2. commissionClient driver 创建会话 `session-779a6ad0-ccc2-412c-b528-24a7c9d324b6`，调用
    `guild_publish_commission`：
 
    ```json
@@ -1067,7 +1067,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
    }
    ```
 
-5. questClient `guild_collect`（推送/对账后）返回：
+5. commissionClient `guild_collect`（推送/对账后）返回：
 
    ```json
    {
@@ -1107,7 +1107,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 尚未在真实 Electron 桌面 app 上重跑。
 
 结论：receiver 路由、鉴权、远端普通会话创建、标题、权限写入、模型执行、`guild_report`
-（含 artifacts）、状态查询与 questClient 回收在真实双实例上全部跑通。临时 `DSH_HOME`、
+（含 artifacts）、状态查询与 commissionClient 回收在真实双实例上全部跑通。临时 `DSH_HOME`、
 driver 与隔离工作目录在记录完成后删除；本页保留的是结论与可复现步骤，不依赖临时路径。
 
 该双实例记录拍摄于协议收敛之前。当前代码已收敛为**单 token 请求签名**（顶层 `auth`

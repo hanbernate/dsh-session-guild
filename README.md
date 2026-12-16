@@ -23,8 +23,8 @@ the result. No user message is inserted into the client session.
 ## Glossary
 
 - **commission** — one delegated task; `commissionId` identifies it.
-- **questClient (client)** — the session that publishes the commission.
-- **questAgent (agent)** — the agent that handles the commission; it works
+- **commissionClient (client)** — the session that publishes the commission.
+- **commissionAgent (agent)** — the agent that handles the commission; it works
   inside the commission session.
 - **commissionSession** — the fresh ordinary session created by
   `guild_publish_commission` to carry the commission.

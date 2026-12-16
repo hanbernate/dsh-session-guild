@@ -61,24 +61,26 @@ ctx.sessionGuild = {
 | `resume` | `{ record, exec }` | `guild_resume` |
 | `report` | `{ record, args, exec }` | agent 端的 `guild_report`；只有本节点会接收该实现的委托时才需要 |
 
-`publish` 返回 `{ pendingRecord, result }`：
+`publish` 返回 `{ pendingBlock, result }`：
 
-- `pendingRecord` 是等待工具生成持久化记录块的内部结果，至少包含 `commissionId`、`workspace`、`notes`，并可携带
+- `pendingBlock` 是各实现用 `lib/shared/publish-render.js` 的 `publishCommissionBlock()` 生成的持久化
+  `guild.commission` 内容块，至少包含 `commissionId`、`workspace`、`notes`、`implementation`，并可携带
   `sessionId`、`path`、`clientSessionId`、`round`、`peer`/`peerName`、`sandboxPermission`、
-  `selection`、`files`、`group`/`access`、`jobId` 等字段。注册表在返回给工具前把当前实现的
-  `kind` 写入它的 `implementation`；工具用它构造并在结果 JSON 之后追加持久化的 `guild.commission`
-  记录块。
-- `result` 是各实现已经投影好的 questClient 可见结果：`commissionId`、
-  `commissionSessionId?`、`workspace`、`extra?`（内含 `sandboxPermission?`、`group?`/`access?`、
-  `selection?`）、`files?`、`jobId?`、`notes`。core 检查 `result` 与 `pendingRecord` 的
-  `commissionId` 一致后直接把它作为工具输出返回，不再替实现做字段投影。
+  `selection`、`files`、`group`/`access`、`jobId` 等字段。`implementation` 由实现自己从
+  `runtime.implementation` 或执行上下文 `context.kind` 写入；工具只把该块附加在结果 JSON 之后，
+  不解析或重写它。
+- `result` 是各实现已经投影好的 commissionClient 可见结果：`commissionId`、
+  `commissionSessionId?`、`workspace`、`extra?`、`files?`、`jobId?`、`notes`。`extra` 的结构由各
+  implementation 自行定义和消费，工具与输出 schema 不做强校验（内置实现当前返回 `sandboxPermission?`、
+  `group?`/`access?`、`selection?`）。core 检查 `result.commissionId` 后直接把它作为工具输出返回，
+  不再替实现做字段投影。
 
-`append` 同样返回 `{ pendingRecord, result }`：`pendingRecord` 包含 `delivered`、`running`、`commissionId`、
-`round`、`delivery`、`jobId?`、`note?`、`files?` 加上述实现特有字段；`result` 是已经按
+`append` 同样返回 `{ pendingBlock, result }`：用于构造 `pendingBlock` 的内部记录包含 `delivered`、
+`running`、`commissionId`、`round`、`delivery`、`implementation`、`jobId?`、`note?`、`files?` 加上述
+实现特有字段；`result` 是已经按
 `guild_append` 输出形状投影好的结果（`delivered`、`running`、`commissionId`、
 `commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`extra?`、`files?`）。
 实现不要返回自定义的渲染结果，实现特有说明放在 `notes`/`note` 里。
-`implementation` 由注册表在返回 `pendingRecord` 时写入，实现不需要自己伪造归属。
 
 `listWorkspaces` 返回 `{ workspaces, peers?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`。core 会合并所有实现的结果，并为每行标上来源实现的 `implementation` 标签。
 

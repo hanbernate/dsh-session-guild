@@ -20,9 +20,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 回报载体
 
-- 默认（`reportDelivery: "auto"`/`"job"`）回报不产生用户消息：它结算 questClient 会话的
+- 默认（`reportDelivery: "auto"`/`"job"`）回报不产生用户消息：它结算 commissionClient 会话的
   `guild-commission` 后台任务，结果由 `job_output` 一次性交出，`guild_collect` 可补读。
-- 任务归属于 questClient 会话，因此：该会话必须存活才能登记任务；会话被释放或宿主重启会
+- 任务归属于 commissionClient 会话，因此：该会话必须存活才能登记任务；会话被释放或宿主重启会
   取消任务（回报改走 `guild_collect`）；任务计入该会话的后台任务并发上限（默认
   10 个，与 bash 后台任务共用）；有未结算任务时该会话不可归档（Host 的归档准入）。
 - 插件代码经 HMR 热重载（`hmr.root` 指向本插件 `lib/`）会重建插件实例；结算句柄
@@ -31,10 +31,10 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   委托已 `completed`、任务却仍 `running`：结算从未发生，因此完成通知也从未发出。
   宿主 `jobs` 服务被替换时同理。
   识别：`guild_collect` 会在这种记录的 `note` 里点名仍处 `running` 的任务；
-  清理：questClient `job_kill` 该任务是安全的——结算只向 questClient 会话日志写 `job/settled`
+  清理：commissionClient `job_kill` 该任务是安全的——结算只向 commissionClient 会话日志写 `job/settled`
   事件，不会改动决定 `completed` 的 `guild.commission` / `guild.report` 块（cancel 回调
-  只写释放前实例自己的内存 cache，当前视图由会话消息重建），代价是给 questClient 会话发
-  一条 killed 通知。不清理则该名额一直被占，直到 questClient 会话销毁时被自动取消。
+  只写释放前实例自己的内存 cache，当前视图由会话消息重建），代价是给 commissionClient 会话发
+  一条 killed 通知。不清理则该名额一直被占，直到 commissionClient 会话销毁时被自动取消。
 - 任务结算时若模型没有 `job_output(wait)`，Host 会投递一条 notice 唤醒会话。这
   不是用户消息，但仍是一条 fold 起来的会话行；不想要唤醒可在 tool-jobs 配置
   `completionDelivery: "quiet"`，代价是会话只有下次输入时才知道结果。
@@ -62,7 +62,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 ## 消息与可见性
 
 - 回报文本刻意使用纯文本。`dsh-session:` URI 是会话引用：裸 id 会让接收 turn
-  解析失败，规范化 URI 会让 commissionSession 的 surface 被反复注入 questClient 会话的后续 turn。
+  解析失败，规范化 URI 会让 commissionSession 的 surface 被反复注入 commissionClient 会话的后续 turn。
 - 7 个工具在所有会话都出现，即使当前会话用不上，也会增加提示词
   成本；每个 `execute()` 内的归属检查会拒绝误用。
 
@@ -73,14 +73,14 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   不会监控或回滚之后的权限变更。
 - 默认不弹确认卡，也没有按工作区的白名单。任何已注册工作区都可以作为目标，除非
   部署显式设置 `requireApproval: true`。
-- `requireApproval: true` 时，questClient 会话的审批策略为 `never` 会拒绝委托（无法弹
+- `requireApproval: true` 时，commissionClient 会话的审批策略为 `never` 会拒绝委托（无法弹
   卡）。请为该 profile 设置 `requireApproval: false`，或把会话切到 `ask`。
 - 插件不会绕过沙箱或审批策略。它只写入初始权限，其余交给 Host。
 
 ## 归档与恢复
 
 - 启动时不扫描、不唤醒、不重放。用户必须明确要求继续未完成的委托。
-- 归档 questClient 会话会级联归档它的 commissionSession：插件订阅 `workspace/session-archived` 与
+- 归档 commissionClient 会话会级联归档它的 commissionSession：插件订阅 `workspace/session-archived` 与
   `workspace/session-stop`，并用 `{ stopActivity: true }` 归档 commissionSession。
 - `guild_resume` 用 `unarchiveSession` 取消归档并唤醒原会话；插件绝不会新建替代会话。
 - `guild_append` 拒绝已归档的 commissionSession，并提示改用 `guild_resume`（带 `commissionIds`）。
@@ -90,7 +90,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   append 要求先 resume，而 resume 此前只认未结轮次、未结轮次又只能由 append 打开，
   形成循环依赖。
 - `guild_resume` 跳过已在执行的 commissionSession，避免排队重复的继续消息。
-- 停止 questClient turn 不会停止 commissionSession。投递和回报使用不可取消信号；追加指令和继续操作
+- 停止 commissionClient turn 不会停止 commissionSession。投递和回报使用不可取消信号；追加指令和继续操作
   使用工具调用自己的信号。
 
 ## 跨机委托
@@ -103,14 +103,14 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   清单。
 - **一次发布一个实现。** `remote`/`guildServer` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
   或竞价语义；这属于未来的公会服务。
-- **直连需要网络可达。** questClient 只做出站 HTTP/SSE，因此 questClient 在 NAT 后没问题；远端在
+- **直连需要网络可达。** commissionClient 只做出站 HTTP/SSE，因此 commissionClient 在 NAT 后没问题；远端在
   NAT 后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的服务中继。控制路由默认
   明文 HTTP；公网使用必须配 TLS 或反代。
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`。** `dsh web` 复用它的 HTTP 监听器；
   桌面版宿主自带的 web server 只在 loopback，必须配 `receiver.listen` 让插件新开一个固定
   LAN 端口；两者都没有的 headless/纯 `file://` 组合会记录不可用并禁用接收端。
-- **questClient 需要 `sessionController`。** 没有 Session 服务的宿主不能发起或接收委托
-  （发现仍可用）；shipped `headless` profile 默认不挂载该服务，因此不能作为 questClient。
+- **commissionClient 需要 `sessionController`。** 没有 Session 服务的宿主不能发起或接收委托
+  （发现仍可用）；shipped `headless` profile 默认不挂载该服务，因此不能作为 commissionClient。
   本机没有 `workspaceRegistry` 时，远端发布照常工作，本机发布会给出明确错误。
 - **离线不自动判失败。** 链路断开期间委托保持 `in_progress` 并带“远端离线/重连中”
   的 note；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
@@ -143,7 +143,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - 委托文本与回报摘要没有插件层长度上限，长度由模型自行决定；宿主自身的工具输出
   策略仍会限制单次工具结果展示给模型的大小。
 - 需求留在 commissionSession 日志里；摘要在 job 投递下留在 commissionSession 的 `guild_report` 工具结果
-  里（prompt 投递下留在 questClient 会话的日志里）；委托元数据、`round`、`jobId` 与本地
+  里（prompt 投递下留在 commissionClient 会话的日志里）；委托元数据、`round`、`jobId` 与本地
   委托的 `selection` 来自 `guild_publish_commission` / `guild_append` 结果里的结构化
   `guild.commission` 块（经派生消息读取）。磁盘上只有两个受控缓存：接收端的幂等账本与
   文件 blob 存储（内容寻址、按 peer 隔离、带 TTL），都不承载委托状态。

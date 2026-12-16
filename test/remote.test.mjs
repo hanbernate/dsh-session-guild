@@ -856,7 +856,7 @@ test('publish creates a peer session and the pushed report settles the local job
   assert.equal(agent.preset, 'read-only', 'the peer default is applied, not the requested permission')
   assert.match(receiver.prompts[0].content[0].text, /远端执行规则/)
   assert.match(receiver.prompts[0].content[0].text, /guild-receive/)
-  assert.match(receiver.prompts[0].content[0].text, /questClient 请求权限 "workspace-write"/)
+  assert.match(receiver.prompts[0].content[0].text, /commissionClient 请求权限 "workspace-write"/)
   assert.match(agent.title, /渲染预告片.*来自 另一台机器/)
 
   const reported = await runReport(receiver, agent, {
@@ -1115,7 +1115,7 @@ test('a direct publish has no guild and falls back to the authenticated principa
     commission: 'x',
     client: {
       nodeId: 'origin-box',
-      nodeName: '原始 questClient',
+      nodeName: '原始 commissionClient',
       description: '只用于展示',
       sessionId: 'C1',
       title: '原始会话',
@@ -1166,7 +1166,7 @@ test('a remote commission starts at the peer default; the requested permission i
   assert.equal(explicit.extra.sandboxPermission, 'read-only', 'the peer default is applied, not the request')
   assert.equal(receiver.sessions.get(explicit.commissionSessionId).preset, 'read-only')
   const note = String(receiver.prompts.at(-1).content[0].text)
-  assert.match(note, /questClient 请求权限 "workspace-write"/, 'the requirement reaches the receiving session as context')
+  assert.match(note, /commissionClient 请求权限 "workspace-write"/, 'the requirement reaches the receiving session as context')
   assert.doesNotMatch(note, /本机声明的权限上限/, 'allowedPermissions was removed; no declared ceiling is sent')
 
   const beyond = await publisher.tools.get('guild_publish_commission').execute({

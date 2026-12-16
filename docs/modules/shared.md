@@ -16,12 +16,12 @@
 | `lib/shared/models.js` | `requestedSelection`（`provider`/`model` 必须成对、`reasoningEffort` 需要两者）、`checkCatalog` / `availability`（`sessionController.modelCatalog()`，没有则 `llm.resolveCallConfig`）、`apply`（优先 `agents.get(sessionId).model.select`，只影响该会话；否则退回 `sessionController.selectModel` 并在 notes 说明部署默认模型被改写；都不可用则投递前失败）、`selectionLabel`。 |
 | `lib/shared/sessions.js` | `liveSession`、`waitForSession`（40 次 × 10ms）、`sessionTitleOf`、`renameSession`、`commissionSessionTitle`（按 `titleMaxBytes` 组装标题：放不下时先截 `（来自 工作区）`，不够就整个去掉，标题本身最后才截）。 |
 | `lib/shared/cache.js` | 纯内存 cache：`add`/`patch`/`replace`/`byClient`/`byCommissionSession`；`ensureClient` / `ensureCommissionSession` 从 `Session.deriveMessages()` 里的结构化 `guild.commission` / `guild.report` 块**按消息顺序折叠轮次**：commission 块置 `in_progress`，report 置同一轮 `completed`，更高轮次重开；同轮不降级，旧轮 report 不结算新轮。`replace` 只用于追加投递失败的回滚。不读事件日志、不做文本正则、不写任何持久化存储。 |
-| `lib/shared/commission-jobs.js` | 后台任务桥：`start` 以 questClient 会话为 owner 登记 `guild-commission` 任务并返回 job id（每轮一个，标签在轮次 > 1 时带 `（第 n 轮）`）；`deliver` / `fail` 结算 producer 的 deferred，并按 `round` 拒绝结算别的轮次；`cancel` 把委托置为 `cancelled` 并尽力终止 commissionSession 当前 turn。结算句柄（receiver）存放在**实例本地**的 `Map` 里、按 commission id 索引：没有应用根上下文或跨实例共享槽位；HMR 热重载（或替换宿主 `jobs` 服务）会换掉插件实例，旧实例登记的句柄随之丢失，旧任务无法再被结算——回报仍记录委托，`guild_collect` 会点名仍处 `running` 的僵尸任务，`job_kill` 可释放名额（host 级 jobs registry 活着、且没有 settle-by-id API，`kill` 只会记 `killed` 并跑 cancel 副作用）。形态与 `JobOutcome.result` 对齐：回报是"值"，由 `job_output` 一次性交出。 |
+| `lib/shared/commission-jobs.js` | 后台任务桥：`start` 以 commissionClient 会话为 owner 登记 `guild-commission` 任务并返回 job id（每轮一个，标签在轮次 > 1 时带 `（第 n 轮）`）；`deliver` / `fail` 结算 producer 的 deferred，并按 `round` 拒绝结算别的轮次；`cancel` 把委托置为 `cancelled` 并尽力终止 commissionSession 当前 turn。结算句柄（receiver）存放在**实例本地**的 `Map` 里、按 commission id 索引：没有应用根上下文或跨实例共享槽位；HMR 热重载（或替换宿主 `jobs` 服务）会换掉插件实例，旧实例登记的句柄随之丢失，旧任务无法再被结算——回报仍记录委托，`guild_collect` 会点名仍处 `running` 的僵尸任务，`job_kill` 可释放名额（host 级 jobs registry 活着、且没有 settle-by-id API，`kill` 只会记 `killed` 并跑 cancel 副作用）。形态与 `JobOutcome.result` 对齐：回报是"值"，由 `job_output` 一次性交出。 |
 | `lib/shared/records.js` | `commissionRecord` / `reportRecord` / `recordBlock` 生成结构化记录块；`messagesOf` / `machineRecord` / `rpcIdOf` 提供结构化读取，不使用正则。 |
 | `lib/shared/access.js` | Commission ACL：`group` 与 owner/group/other × rwx 归一化（默认 750）。 |
 | `lib/shared/files.js` | 文件源解析（attachments / fs / fileUploads）、限额、读取与 staging。 |
 | `lib/shared/signals.js` | 两个信号工厂：`commitSignal()` 返回全新、永不中止的 AbortSignal，给已产生副作用的投递/回报/观测；`turnSignal(exec)` 返回调用方 turn 的 `exec.signal`，给审批、追加、继续与请求前上传。 |
-| `lib/shared/client.js` | questClient HTTP + SSE + raw blob 传输（`node:http` / `node:https`，无信封知识）。 |
+| `lib/shared/client.js` | commissionClient HTTP + SSE + raw blob 传输（`node:http` / `node:https`，无信封知识）。 |
 | `lib/shared/peers.js` | 内置 peer 配置表（remote + guildServer 合并）、内置实现的解析（按 kind 限定解析）；从两个实现目录取直连/guild-server 操作实现。工具层的实现注册与分派已移到 `lib/contracts/`；本文件不再是实现扩展点。 |
 | `lib/shared/link.js` | 单个 peer 的 SSE 链路与重连状态。 |
 | `lib/shared/inbox.js` | 链路管理、事件应用、重连对账；status/reconcile 由 index 注入。 |
@@ -33,8 +33,8 @@
 | `lib/shared/protocol.js` | 错误类型、错误码、跨平台 workspace 匹配。 |
 | `lib/shared/blobs.js` | 内容寻址的文件 blob 存储（按 peer 命名空间，TTL 清理）。 |
 | `lib/shared/bus.js` | 报告事件总线（`guild_report` → SSE 订阅者）。 |
-| `lib/shared/client-view.js` | questClient 可见投影辅助：`publicFiles`（只留 `name`/`bytes`）、`extraFields`（`sandboxPermission`/`group`/`access`/`selection` 收进 `extra`，调用方决定是否带上 `sandboxPermission`——guild-server 只上报请求提示，会传 `sandboxPermission: false`）。各实现的 publish/append `clientResult` 自行调用并产出已投影结果。 |
-| `lib/shared/publish-render.js` | 从内部 publish 结果构造持久化的 `guild.commission` 记录块（由工具的 `projectContent` 附加在工具结果 JSON 之后）。 |
+| `lib/shared/client-view.js` | commissionClient 可见投影辅助：`publicFiles`（只留 `name`/`bytes`）、`extraFields`（`sandboxPermission`/`group`/`access`/`selection` 收进 `extra`，调用方决定是否带上 `sandboxPermission`——guild-server 只上报请求提示，会传 `sandboxPermission: false`）。各实现的 publish/append `clientResult` 自行调用并产出已投影结果。 |
+| `lib/shared/publish-render.js` | 从内部 publish/append 结果构造持久化的 `guild.commission` 记录块；由各实现调用并作为 `pendingBlock` 返回，工具的 `projectContent` 再附加在工具结果 JSON 之后。 |
 | `lib/shared/report-common.js` | 报告产物探测、结算 note、产物文本。 |
 | `lib/shared/retry.js` | guild-server 文件路由的传输级重试：只重试 5xx / timeout / unreachable，4xx 是决定、不重试；最终错误照常交给调用方。 |
 | `lib/shared/skills.js` | 随包内置三个 skill（`guild-workflow` / `guild-remote` / `guild-receive`）的 provider：`apply()` 注册到 `ctx.skills`，禁用时移除；profile 没有 skill registry 时只告警。 |

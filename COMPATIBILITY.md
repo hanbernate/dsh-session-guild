@@ -26,14 +26,14 @@
 | 能力 | 作用 | 缺失时 |
 |---|---|---|
 | `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）**或** `receiver.listen` | 接收端注册 `/guild-remote/v1` 入站路由（复用 web server 或插件自开固定端口） | `receiver.enabled` 记录“不可用”，接收端禁用；桌面版必须配 `receiver.listen` |
-| `sessionController.create/prompt` | questClient 创建并投递 commissionSession；接收端创建 commissionSession | 不能创建/投递 commissionSession，不假装能委托（发现仍可用） |
-| `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是 questClient 硬依赖**：配置了 `remote[]` / `guildServer[]` 时远端发现/发布照常；本机发布报明确错误 |
+| `sessionController.create/prompt` | commissionClient 创建并投递 commissionSession；接收端创建 commissionSession | 不能创建/投递 commissionSession，不假装能委托（发现仍可用） |
+| `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是 commissionClient 硬依赖**：配置了 `remote[]` / `guildServer[]` 时远端发现/发布照常；本机发布报明确错误 |
 | `permissionPresets` | 接收端解析默认权限 preset（`defaultPermissionPreset`） | 接收端无法核定默认权限，publish 返回明确错误 |
-| `jobs` | questClient 回报通知载体 | 远端发布降级为 collect-only（对端已接收，不回滚）；本机保持原有降级 |
+| `jobs` | commissionClient 回报通知载体 | 远端发布降级为 collect-only（对端已接收，不回滚）；本机保持原有降级 |
 | `ctx.skills` 注册表 | 随包注册 `guild-workflow` / `guild-remote` / `guild-receive`，正文来自包内 `skills/` | 只打印一条警告，插件其余功能与工具说明不变 |
-| Node `node:http`/`node:https` | questClient unary + SSE、接收端 HTTP handler | 无（Node 内置） |
+| Node `node:http`/`node:https` | commissionClient unary + SSE、接收端 HTTP handler | 无（Node 内置） |
 
-远端链路不读取 questClient session 的权限，也不把 DSH 的浏览器 owner Cookie 发给 peer；
+远端链路不读取 commissionClient session 的权限，也不把 DSH 的浏览器 owner Cookie 发给 peer；
 控制面只接受请求签名（Ed25519 或 RSA，按对端公钥自己的类型分派；`X-Guild-Node` +
 `X-Guild-Auth`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
 验签不需要 wire 上带算法字段。
@@ -44,7 +44,7 @@
 双向验签都在；Guild Server 实现写在 `guildServer[]`（`url` 必填、不接受公钥，原
 `server: true` 的推断已改为由所在表决定），直连条目的 `publicKey` / `publicKeyFile`
 可省略（省略时该条目只能出站调用）。publish wire 用
-`client` 表示原始 questClient，插件不发 `guild`：直连实现回退到认证 principal 作为
+`client` 表示原始 commissionClient，插件不发 `guild`：直连实现回退到认证 principal 作为
 报告/blob 命名空间，经 Guild Server 时由 server 转发时自己补 `guild`，实现用
 `guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
 `X-Guild-Node` + `X-Guild-Auth`；远端 wire 不带 `mode` / `selection`。
@@ -91,7 +91,7 @@ Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路�
 
 每个 rc 版本都是全新 `DSH_HOME` + 私有 pnpm/npm store + 私有端口，插件以 `link` 方式装进 `web` profile，并跑完整生命周期。
 
-| 版本 | 安装/加载 | 工具注册 | 委托 | 回报 | 归档后恢复 | questClient 会话归档级联 | 备注 |
+| 版本 | 安装/加载 | 工具注册 | 委托 | 回报 | 归档后恢复 | commissionClient 会话归档级联 | 备注 |
 |---|---|---|---|---|---|---|---|
 | 0.3.0-rc.1 | ✅（修复后） | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_commissions, guild_list_workspaces, guild_publish_commission, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 修复前 `did not activate`（`ctx.root`），修复后无告警。工具常驻（宿主删除按 step 可见性）；`state`、双归档事件保留 |
 | 0.3.0-rc.2 | ✅ | ✅ 7/7（真实宿主探针，含工具计数同步） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | rc.1→rc.2 仅 `agents` 旧配置启动修复与 CUA/UI 改动，插件调用面零变化；带 legacy `agents` overlay 启动也正常 |
@@ -132,10 +132,10 @@ function rootScopeOf(ctx) {
 0.3.0-rc.2 回归复核通过（见上表）。该根解析随后被移除（见上），当前实现改用实例本地 map，
 激活与工具注册不受影响。
 
-## 术语与协议改名（commission / questClient / questAgent / commissionSession）
+## 术语与协议改名（commission / commissionClient / commissionAgent / commissionSession）
 
-0.0.x 开发版把委托术语统一为：委托 = **commission**，委托方 = **questClient**（简称
-client），处理方 = **questAgent**（简称 agent），承接会话 = **commissionSession**。
+0.0.x 开发版把委托术语统一为：**commission**（委托）、**commissionClient**（发起委托，简称 client）、
+**commissionAgent**（处理委托，简称 agent）、**commissionSession**（承接会话）。
 插件仍处公测期，**协议版本保持 `/guild-remote/v1` 不变，旧格式直接废弃、不做兼容**：
 
 - 工具 `guild_publish_quest` → `guild_publish_commission`，`guild_list_quests` →
@@ -145,7 +145,7 @@ client），处理方 = **questAgent**（简称 agent），承接会话 = **comm
   `contractorSessionId` → `commissionSessionId`，`remote.role: "contractor"` → `"agent"`。
 - 直连 wire 资源 `/quests` → `/commissions`（v1 前缀不变），事件 `quest.*` →
   `commission.*`，后台任务 kind `guild-quest` → `guild-commission`；wire 上 agent 会话
-  id 字段统一为 `commissionSessionId`（`client` 信息里的 questClient 会话 id 仍叫
+  id 字段统一为 `commissionSessionId`（`client` 信息里的 commissionClient 会话 id 仍叫
   `sessionId`）。
 
 **不做兼容读取**：cache 重建只认新块/新字段/新角色；旧版本节点与本版本互通会在

@@ -524,7 +524,7 @@ plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{i
 `POST /commissions/status`、append/resume/cancel，客户端仍 mint `commissionId`）；
 `lib/guild-server/tools/` 是 guild-api v1（`POST /availableNodes`、`POST /commissions/publish`、
 `POST /commissions` 单条/批量查询、append/resume/report，统一解信封）。`lib/tools/*` 是入口
-工具，按 `implementationOfPeer` / `implementationOfRecord` 分派；共用的依赖与传输在 `lib/shared/*`。
+工具，按记录的 `implementation` 字段委派给注册表解析出的实现；共用的依赖与传输在 `lib/shared/*`。
 接收方通过同一条 `/events` 长连接收到 Guild Server 的 `commission.assigned` / `commission.appended` /
 `commission.resumed` / `blob.uploaded`，并只通过 `POST /commissions/{commissionId}/report` 上行回报。
 

@@ -8,7 +8,6 @@ import { test } from 'node:test'
 import { createImplementationRegistry, createImplementationService, publishImplementationField } from '../lib/contracts/registry.js'
 import { BUILTIN_IMPLEMENTATIONS } from '../lib/contracts/constants.js'
 import { createImplementationContext } from '../lib/contracts/context.js'
-import { implementationOfRecord } from '../lib/contracts/record.js'
 import { commissionRecord } from '../lib/shared/records.js'
 import { createCommissionCache } from '../lib/shared/cache.js'
 
@@ -83,10 +82,24 @@ test('the publish implementation field lists only publish-capable implementation
   assert.match(field.description, /Acme|Guild Server/)
 })
 
-test('record dispatch requires the implementation field', () => {
-  assert.equal(implementationOfRecord({ record: { implementation: 'acme', remote: { role: 'progress' } } }), 'acme')
-  assert.equal(implementationOfRecord({ record: {} }), undefined)
-  assert.equal(implementationOfRecord({ record: { remote: { role: 'client', peer: 'win' } } }), undefined)
+test('dispatch resolve reads the recorded implementation and checks the operation', () => {
+  const registry = createImplementationRegistry()
+  registerBuiltinPublish(registry)
+  registry.registerImplementation({ kind: 'acme', label: 'acme', report: async () => ({}) })
+
+  assert.equal(registry.resolve('acme', 'report').entry, registry.get('acme'))
+  assert.equal(registry.require('acme', 'report'), registry.get('acme'))
+  assert.deepEqual(registry.resolve('acme', 'append'), {
+    error: 'implementation "acme"（acme）不支持 append',
+  })
+  assert.deepEqual(registry.resolve('nope', 'append'), {
+    error: 'implementation "nope" 未安装或已卸载',
+  })
+  assert.deepEqual(registry.resolve(undefined, 'append'), {
+    error: '委托记录缺少 implementation 字段',
+  })
+  assert.throws(() => registry.require('acme', 'append'), /不支持 append/)
+  assert.throws(() => registry.require(undefined, 'append'), /缺少 implementation 字段/)
 })
 
 test('implementation context stamps ownership and refuses to mutate another implementation record', async () => {

@@ -37,7 +37,7 @@
 控制面只接受请求签名（Ed25519 或 RSA，按节点公钥自己的类型分派；`X-Guild-Node` +
 `X-Guild-Auth`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
 验签不需要 wire 上带算法字段。
-官方远程鉴权接入时替换 `AuthProvider`，不改工具与协议。
+官方远程鉴权接入时替换认证实现，不改工具与协议。
 远端 wire 的节点信息只带自由文本 `description`，没有 `capabilities` 对象；本页与
 `docs/compatibility.md` 讨论的是**本机宿主服务**探测，与远端协议无关。
 直连插件↔插件保持对称：两边在 `remote[]` 里配置对方 `publicKey`，插件 `/identity` 与

@@ -8,13 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
-import {
-  BUNDLED_SKILL_NAMES,
-  createSkillProvider,
-  mountGuildSkills,
-  parseSkillFile,
-  registerGuildSkills,
-} from '../lib/runtime/skills.js'
+import { skills as skillsModule } from '../lib/runtime/skills.js'
 
 const PACKAGED_ROOT = new URL('../skills/', import.meta.url)
 
@@ -40,9 +34,9 @@ function fakeSkills() {
 }
 
 test('every packaged skill has valid frontmatter and a routing-sized description', async () => {
-  for (const name of BUNDLED_SKILL_NAMES) {
+  for (const name of skillsModule.BUNDLED_SKILL_NAMES) {
     const { path, raw } = await packagedSkill(name)
-    const parsed = parseSkillFile(raw, path)
+    const parsed = skillsModule.parseSkillFile(raw, path)
     assert.equal(parsed.name, name, `${name}: the frontmatter name matches its directory`)
     assert.ok(parsed.description.length > 0, `${name}: description is required`)
     // The catalog renders one line per skill for every session; keep it short.
@@ -70,10 +64,10 @@ test('each skill names the tools it coordinates so bodies cannot drift from the 
 })
 
 test('the provider lists every packaged skill as a bundled candidate', async () => {
-  const provider = createSkillProvider()
+  const provider = skillsModule.createSkillProvider()
   assert.equal(provider.name, 'session-guild')
   const candidates = await provider.list({})
-  assert.deepEqual(candidates.map(candidate => candidate.name), [...BUNDLED_SKILL_NAMES])
+  assert.deepEqual(candidates.map(candidate => candidate.name), [...skillsModule.BUNDLED_SKILL_NAMES])
   for (const candidate of candidates) {
     assert.equal(candidate.source, 'bundled')
     assert.equal(candidate.provider, 'session-guild')
@@ -85,7 +79,7 @@ test('the provider lists every packaged skill as a bundled candidate', async () 
 })
 
 test('a loaded skill body excludes frontmatter and keeps its whenToUse', async () => {
-  const provider = createSkillProvider()
+  const provider = skillsModule.createSkillProvider()
   const candidate = (await provider.list({})).find(entry => entry.name === 'guild-receive')
   const skill = await provider.get(candidate)
   assert.equal(skill.name, 'guild-receive')
@@ -105,7 +99,7 @@ test('an invalid skill is omitted with one warning and never breaks the catalog'
 
   const warnings = []
   const invalidations = []
-  const provider = createSkillProvider({
+  const provider = skillsModule.createSkillProvider({
     root: pathToFileURL(`${root}/`),
     names: ['good', 'broken'],
     logger: { warn: message => warnings.push(message) },
@@ -123,16 +117,16 @@ test('an invalid skill is omitted with one warning and never breaks the catalog'
 })
 
 test('the frontmatter parser rejects unknown keys, repeated keys, and missing values', () => {
-  assert.throws(() => parseSkillFile('---\nname: x\ndescription: y\nunknown: z\n---\nbody', 'x.md'), /包含不支持的 frontmatter 键 "unknown"/)
-  assert.throws(() => parseSkillFile('---\nname: a\nname: b\ndescription: y\n---\nbody', 'x.md'), /重复了 frontmatter 键 "name"/)
-  assert.throws(() => parseSkillFile('---\nname:\ndescription: y\n---\nbody', 'x.md'), /frontmatter 键 "name" 值为空/)
-  assert.throws(() => parseSkillFile('no frontmatter', 'x.md'), /缺少 YAML frontmatter/)
-  assert.throws(() => parseSkillFile('---\nname: x\ndescription: y\n---\n', 'x.md'), /的正文为空/)
+  assert.throws(() => skillsModule.parseSkillFile('---\nname: x\ndescription: y\nunknown: z\n---\nbody', 'x.md'), /包含不支持的 frontmatter 键 "unknown"/)
+  assert.throws(() => skillsModule.parseSkillFile('---\nname: a\nname: b\ndescription: y\n---\nbody', 'x.md'), /重复了 frontmatter 键 "name"/)
+  assert.throws(() => skillsModule.parseSkillFile('---\nname:\ndescription: y\n---\nbody', 'x.md'), /frontmatter 键 "name" 值为空/)
+  assert.throws(() => skillsModule.parseSkillFile('no frontmatter', 'x.md'), /缺少 YAML frontmatter/)
+  assert.throws(() => skillsModule.parseSkillFile('---\nname: x\ndescription: y\n---\n', 'x.md'), /的正文为空/)
 })
 
 test('registration soft-fails without the skills service and warns once', () => {
   const warnings = []
-  const dispose = registerGuildSkills({ logger: { warn: message => warnings.push(message) } })
+  const dispose = skillsModule.registerGuildSkills({ logger: { warn: message => warnings.push(message) } })
   assert.equal(typeof dispose, 'function')
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /skills 服务不可用/)
@@ -141,7 +135,7 @@ test('registration soft-fails without the skills service and warns once', () => 
 test('registerGuildSkills registers one provider through the scoped service', () => {
   const skills = fakeSkills()
   const scope = { get: name => (name === 'skills' ? skills : undefined) }
-  const dispose = registerGuildSkills(scope)
+  const dispose = skillsModule.registerGuildSkills(scope)
   assert.equal(skills.created.length, 1)
   assert.equal(skills.created[0].provider.name, 'session-guild')
   dispose()
@@ -151,7 +145,7 @@ test('registerGuildSkills registers one provider through the scoped service', ()
 test('mountGuildSkills waits for the skills service instead of requiring it at load', () => {
   const injected = []
   const ctx = { logger: { warn() {} }, inject: (deps, callback) => injected.push({ deps, callback }) }
-  mountGuildSkills(ctx)
+  skillsModule.mountGuildSkills(ctx)
   assert.equal(injected.length, 1)
   assert.deepEqual(injected[0].deps, ['skills'])
 
@@ -162,6 +156,6 @@ test('mountGuildSkills waits for the skills service instead of requiring it at l
 
 test('mountGuildSkills falls back to direct registration without ctx.inject', () => {
   const skills = fakeSkills()
-  mountGuildSkills({ logger: { warn() {} }, get: name => (name === 'skills' ? skills : undefined) })
+  skillsModule.mountGuildSkills({ logger: { warn() {} }, get: name => (name === 'skills' ? skills : undefined) })
   assert.equal(skills.created.length, 1)
 })

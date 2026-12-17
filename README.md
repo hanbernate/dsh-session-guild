@@ -162,8 +162,8 @@ publish `client` block) carry a free-text `description`
 object. The plugin never sends a `guild` block: a direct implementation falls back to
 the authenticated `X-Guild-Node` for the report/blob namespace, while a guild
 server adds its own `guild` when it forwards the request. The host contract
-helpers in `lib/shared/compat.js` are local host probing, unrelated to the
-remote wire.
+helpers in `lib/shared/compat.js` (`compat` namespace, an internal module with no
+package subpath) are local host probing, unrelated to the remote wire.
 Direct implementations use `GET /workspaces`, `POST /commissions`, `GET /commissions/{id}` and
 `POST /commissions/status`. A Guild Server implementation uses the server contract's ten
 endpoints: `POST /availableNodes`, `POST /workspaces`, `POST /commissions/publish`,
@@ -181,7 +181,9 @@ no `protocol` field, and the Guild Server generates the `commissionId`; idempote
 `nodeId/remoteId` routing key. The code is split by implementation:
 `lib/local/tools/`, `lib/p2p/tools/` (the four direct routes plus
 append/resume/cancel) and `lib/guild-server/tools/` (the guild-api v1
-contract); `lib/tools/*` are the public entry tools that dispatch, and shared
+contract), aggregated by `lib/local/localTool.js` (`localTool`),
+`lib/p2p/p2pTool.js` (`p2pTool`) and `lib/guild-server/guildServerTool.js`
+(`guildServerTool`); `lib/tools/*` are the public entry tools that dispatch, and shared
 dependencies live in `lib/shared/` and `lib/runtime/`. The receiving side of a guild-server commission
 opens the same `/events` stream and handles `commission.assigned`, `commission.appended`,
 `commission.resumed` and `blob.uploaded`; it reports only through
@@ -490,7 +492,8 @@ The code is split so each tool can be reviewed on its own:
 - `index.js` — entry point, host facade, and runtime assembly
 - `lib/tools/register.js` — tool set, registration lifecycle, mount; the archive cascade is subscribed by `lib/local/lifecycle.js`
 - `lib/tools/` — one file per tool
-- `lib/shared/compat.js` — host contract helpers
+- `lib/local/localTool.js`, `lib/p2p/p2pTool.js`, `lib/guild-server/guildServerTool.js` — implementation tool aggregators
+- `lib/shared/compat.js` — host contract helpers (internal `compat` namespace; not exported as a package subpath)
 
 ## Releasing
 

@@ -6,7 +6,6 @@
   "license": "MIT",
   "exports": {
     ".": "./index.js",
-    "./compat.js": "./lib/shared/compat.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },

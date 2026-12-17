@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { createCommissionCache } from '../lib/runtime/cache.js'
+import { cache as cacheModule } from '../lib/runtime/cache.js'
 
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
@@ -413,7 +413,7 @@ test('G6: an archived agent of a completed commission can resume → append roun
 
   // Cold rebuild: resume wrote no commission/report block, so the same blocks
   // still fold to completed round 1 on their own (metadata stays metadata).
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   await cache.ensureClient({
     id: 'S1',
     inheritedEventCount: 0,
@@ -493,7 +493,7 @@ function reportBlock({ commissionId = 'q-1', round, summary } = {}) {
 }
 
 test('G5: the client cache folds publish → report → append → report into round 2 completed', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S1',
     inheritedEventCount: 0,
@@ -513,7 +513,7 @@ test('G5: the client cache folds publish → report → append → report into r
 })
 
 test('G5: an append-only replay reopens the round and keeps the new job id', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S1',
     inheritedEventCount: 0,
@@ -531,7 +531,7 @@ test('G5: an append-only replay reopens the round and keeps the new job id', asy
   assert.equal(record.summary, undefined, 'a reopened round has no answer yet')
 
   // A report for the previous round cannot close the newer open round.
-  const stale = createCommissionCache()
+  const stale = cacheModule.createCommissionCache()
   await stale.ensureClient({
     id: 'S1',
     inheritedEventCount: 0,
@@ -546,7 +546,7 @@ test('G5: an append-only replay reopens the round and keeps the new job id', asy
 })
 
 test('G5: the agent cache folds delivered commission blocks and report results per round', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S2',
     inheritedEventCount: 0,
@@ -564,7 +564,7 @@ test('G5: the agent cache folds delivered commission blocks and report results p
   assert.equal(record.summary, '第二轮')
 
   // Without the last report, the delivered round-2 block leaves it open.
-  const open = createCommissionCache()
+  const open = cacheModule.createCommissionCache()
   await open.ensureAgent({
     id: 'S2',
     inheritedEventCount: 0,
@@ -580,7 +580,7 @@ test('G5: the agent cache folds delivered commission blocks and report results p
 })
 
 test('G5: prompt-delivery completion is rebuilt from the per-round request id', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   await cache.ensureClient({
     id: 'S1',
     inheritedEventCount: 0,

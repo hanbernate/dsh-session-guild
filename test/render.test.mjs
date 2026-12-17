@@ -4,15 +4,15 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { render as renderAppend } from '../lib/tools/append.js'
-import { render as renderCollect } from '../lib/tools/collect.js'
-import { render as renderListCommissions } from '../lib/tools/list-commissions.js'
-import { render as renderListWorkspaces } from '../lib/tools/list-workspaces.js'
-import { render as renderPublishCommission } from '../lib/tools/publish-commission.js'
-import { createReportTool, render as renderReport } from '../lib/tools/report.js'
-import { render as renderResume } from '../lib/tools/resume.js'
+import { append } from '../lib/tools/append.js'
+import { collect } from '../lib/tools/collect.js'
+import { listCommissions } from '../lib/tools/list-commissions.js'
+import { listWorkspaces } from '../lib/tools/list-workspaces.js'
+import { publishCommission } from '../lib/tools/publish-commission.js'
+import { report } from '../lib/tools/report.js'
+import { resume } from '../lib/tools/resume.js'
 
-const reportTool = createReportTool({})
+const reportTool = report.createReportTool({})
 
 /** Assert the result JSON is the last block and return the parsed value. */
 function resultJson(blocks) {
@@ -36,21 +36,21 @@ test('renderListWorkspaces returns only the result JSON', () => {
     }],
     implementations: [{ implementation: 'local', kind: 'local' }],
   }
-  const blocks = renderListWorkspaces({}, value)
+  const blocks = listWorkspaces.render({}, value)
   assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
 
 test('renderListWorkspaces does not translate an empty list', () => {
   const value = { workspaces: [], localError: 'no registry' }
-  const blocks = renderListWorkspaces({}, value)
+  const blocks = listWorkspaces.render({}, value)
   assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
 
 test('renderPublishCommission serializes the result as compact JSON', () => {
   const value = { commission: { commissionId: 'c1', status: 'in_progress' } }
-  const blocks = renderPublishCommission({}, value)
+  const blocks = publishCommission.render({}, value)
   assert.equal(blocks.length, 1)
   assert.equal(blocks[0].text, JSON.stringify(value))
 })
@@ -70,14 +70,14 @@ test('renderListCommissions keeps commissionId and all public fields in JSON', (
       access: { owner: 'rwx', group: 'r-x', other: '---' },
     }],
   }
-  const blocks = renderListCommissions({}, value)
+  const blocks = listCommissions.render({}, value)
   assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
 
 test('renderListCommissions does not translate an empty list', () => {
   const value = { commissions: [] }
-  const blocks = renderListCommissions({}, value)
+  const blocks = listCommissions.render({}, value)
   assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
@@ -102,7 +102,7 @@ test('renderCollect returns only JSON for local artifacts', () => {
       artifacts: [{ path: '/tmp/out.txt', artifactLine: '/tmp/out.txt（5 B）' }],
     },
   }
-  const blocks = renderCollect({}, value)
+  const blocks = collect.render({}, value)
   assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
@@ -125,7 +125,7 @@ test('renderCollect prepends a remote artifact hint before the JSON', () => {
       artifacts: [{ path: '/tmp/out.txt', artifactLine: '/tmp/out.txt（5 B）' }],
     },
   }
-  const blocks = renderCollect({}, value)
+  const blocks = collect.render({}, value)
   assert.equal(blocks.length, 2)
   assert.match(blocks[0].text, /远端机器/)
   assert.match(blocks[0].text, /文件未跨机传输/)
@@ -134,13 +134,13 @@ test('renderCollect prepends a remote artifact hint before the JSON', () => {
 
 test('renderAppend serializes the result as compact JSON', () => {
   const value = { commission: { commissionId: 'c1', status: 'in_progress' }, delivered: true }
-  const blocks = renderAppend({}, value)
+  const blocks = append.render({}, value)
   assert.equal(blocks.length, 1)
   assert.equal(blocks[0].text, JSON.stringify(value))
 })
 
 test('renderResume returns the result JSON for empty and restored lists', () => {
-  const empty = renderResume({}, { resumed: [] })
+  const empty = resume.render({}, { resumed: [] })
   assert.equal(empty.length, 1)
   assert.deepEqual(resultJson(empty), { resumed: [] })
 
@@ -158,7 +158,7 @@ test('renderResume returns the result JSON for empty and restored lists', () => 
       },
     ],
   }
-  const blocks = renderResume({}, value)
+  const blocks = resume.render({}, value)
   assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
@@ -174,7 +174,7 @@ test('renderReport returns the result JSON without translating the receipt', () 
     outcome: 'completed',
     note: '任务已结束。',
   }
-  const blocks = renderReport({ summary: ' 已完成 ' }, value)
+  const blocks = report.render({ summary: ' 已完成 ' }, value)
   assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
@@ -190,7 +190,7 @@ test('renderReport prepends only the remote artifact hint', () => {
     outcome: 'completed',
     artifacts: [{ path: '/tmp/out', artifactLine: '/tmp/out' }],
   }
-  const blocks = renderReport({ summary: '第二轮完成' }, value)
+  const blocks = report.render({ summary: '第二轮完成' }, value)
   assert.equal(blocks.length, 2)
   assert.match(blocks[0].text, /远端机器/)
   assert.match(blocks[0].text, /文件未跨机传输/)

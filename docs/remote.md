@@ -40,7 +40,7 @@ GuildEndpoint {
 - 未来实现 `ServiceEndpoint`：节点主动外连服务并注册；服务负责中继、发现、离线暂存。
   工具层不感知两者差异。
 - 鉴权与权限判定已经从传输里剥离（见第 4 节），因此接入官方远程鉴权时只需
-  新增一个 `AuthProvider`，不改工具、HTTP 路由和记录模型。
+  新增一个提供 `name` / `perNode` / `authenticate` 的认证实现，不改工具、HTTP 路由和记录模型。
 
 ## 2. 配置
 
@@ -175,8 +175,8 @@ Guild Server 配置：
 以及 publish 请求的 `client` 块里（经 Guild Server 时 server 会把它补进 `guild`）；
 wire 上没有 `capabilities` 对象，也不通过它判断节点能力。
 
-> 本页说“没有 capabilities”指**远端 wire** 没有这个字段。`lib/shared/compat.js` 里的
-> 宿主契约辅助函数探测的是本机 DSH 宿主服务（sessionController、permissionPresets、
+> 本页说“没有 capabilities”指**远端 wire** 没有这个字段。`lib/shared/compat.js` 的
+> `compat` 命名空间（内部模块，不暴露包路径）探测的是本机 DSH 宿主服务（sessionController、permissionPresets、
 > workingDirectory 等），与远端协议无关，也不随本协议改名或删除。
 
 ### 2.1 文件限额：只读本机 `receiver` 配置
@@ -381,22 +381,23 @@ skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错�
 ## 4. 鉴权与权限契约（独立于传输）
 
 ```
-lib/runtime/contracts.js  GuildPrincipal / PermissionRequest / PermissionDecision / AuthProvider / PermissionPolicy
-lib/shared/keys.js        ed25519/rsa 密钥、签名、验签、nonce 缓存（node:crypto）
-lib/runtime/auth.js       SignedRequestAuth（唯一的鉴权 provider，Ed25519/RSA-PSS 签名请求）
-lib/runtime/policy.js     RemoteCatalogPolicy（远端目录 + 默认权限）
+lib/runtime/contracts.js  PermissionPolicy（类）与 contracts.GUILD_ACTIONS / contracts.deny / contracts.allow
+lib/shared/keys.js        keys 命名空间：ed25519/rsa 密钥、keys.signRequest / keys.verifyRequest、nonce 缓存（node:crypto）
+lib/runtime/auth.js       SignedRequestAuth（类，唯一认证实现，Ed25519/RSA-PSS 签名请求）与 auth.nodeIdOf
+lib/runtime/policy.js     RemoteCatalogPolicy（类，远端目录 + 默认权限）与 policy.createPermissionPolicy
 ```
 
 receiver 路由只做三段：`authn → policy → operation`。
 
-### AuthProvider
+### SignedRequestAuth
+
+`SignedRequestAuth` 是当前唯一的认证实现，receiver 只依赖以下成员：
 
 ```js
 {
   name,
-  async authenticate(request) -> { principal } | { code, reason },
-  async issue(principal, ttlMs) -> { credential, expiresAt },   // 可选
-  async revoke(principalId)                                    // 可选
+  perNode,
+  async authenticate(request) -> { principal } | { code, reason }
 }
 ```
 
@@ -438,7 +439,7 @@ X-Guild-Auth: v1.<Unix 秒>.<16 字节 base64url nonce>.<公钥 fingerprint>.<�
 
 官方远程鉴权资料到位后：
 
-1. 新增 `DshRemoteAuth`（或服务签发的 `ServiceAuth`）实现 `AuthProvider`；
+1. 新增 `DshRemoteAuth`（或服务签发的 `ServiceAuth`），提供同样的 `name` / `perNode` / `authenticate` 成员；
 2. 它产出的 `GuildPrincipal` 继续交给同一个 `RemoteCatalogPolicy`（或服务的
    `ServicePermissionPolicy`）；
 3. 配置切顶层 `auth: dsh-remote` 即可，工具与协议不变。
@@ -515,12 +516,12 @@ guild-server 共 10 个端点：`POST /availableNodes`、`POST /workspaces`、`P
 `POST /commissions/{commissionId}/resume`、`POST /commissions/{commissionId}/report`、`GET /events`、
 `POST /blobs`、`GET /commissions/{commissionId}/blobs/{digest}`。没有 cancel。
 
-按实现拆成三套工具：`lib/local/tools/` 是本机实现；`lib/p2p/tools/` 是直连
+按实现拆成三套工具：`lib/local/tools/` 是本机实现（由 `localTool` 聚合）；`lib/p2p/tools/` 是直连
 plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{id}`、
-`POST /commissions/status`、append/resume/cancel，客户端仍 mint `commissionId`）；
+`POST /commissions/status`、append/resume/cancel，客户端仍 mint `commissionId`，由 `p2pTool` 聚合）；
 `lib/guild-server/tools/` 是 guild-api v1（`POST /availableNodes`、`POST /commissions/publish`、
 `POST /commissions` 单条/批量查询、append/resume/report，统一解信封）。`lib/tools/*` 是入口
-工具，按记录的 `implementation` 字段委派给注册表解析出的实现；共用的依赖与传输在 `lib/shared/*` 与 `lib/runtime/*`。
+工具，按记录的 `implementation` 字段委派给注册表解析出的实现（`guild-server` 工具由 `guildServerTool` 聚合）；共用的依赖与传输在 `lib/shared/*` 与 `lib/runtime/*`。
 接收方通过同一条 `/events` 长连接收到 Guild Server 的 `commission.assigned` / `commission.appended` /
 `commission.resumed` / `blob.uploaded`，并只通过 `POST /commissions/{commissionId}/report` 上行回报。
 
@@ -998,8 +999,8 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`**：`dsh web` 可复用 web server；桌面版必须配 `receiver.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。
 - **commissionClient 需要 `sessionController`**：只有发现工具在没有 Session 服务的宿主上可用；
   headless profile 默认不挂载该服务，不能作为 commissionClient（见 E2E 记录）。
-- **官方远程鉴权未接入**：当前实现 `SignedRequestAuth`（Ed25519/RSA-PSS 签名请求）；`DshRemoteAuth` 的插槽与
-  契约已独立（顶层 `auth`），接入时替换 `AuthProvider`。
+- **官方远程鉴权未接入**：当前实现 `SignedRequestAuth`（Ed25519/RSA-PSS 签名请求）；鉴权与传输已经解耦，
+  接入时替换认证实现即可（顶层 `auth`）。
 - **公会服务/价格/评价未实现**：插件只预留 `requirements/reward` 的扩展位置；
   中继、撮合、托管、评价属于服务侧。
 - **SSE 使用签名头**：浏览器原生 `EventSource` 不能带自定义头，本插件的链路是 Node 端

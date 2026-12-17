@@ -21,7 +21,7 @@
 | 模块 | 目录 | 职责 | 模块文档 |
 |---|---|---|---|
 | `shared` | `lib/shared/` | 被多个一级目录共同 import 的跨目录基础能力：宿主契约（只由实现使用）、路径、模型选择辅助、结构化记录块、ACL 与文件引用、信号、commissionClient 传输、结果投影/报告渲染与传输级重试 | [modules/shared.md](modules/shared.md) |
-| `runtime` | `lib/runtime/` | 插件实例的运行时组装层：配置、工作区、权限、内存 cache 与后台任务桥、节点注册表、SSE 链路与 inbox、鉴权与策略契约、blob、事件总线、随包 skill provider；由 `index.js` 组装，传入实现与工具 | [modules/runtime.md](modules/runtime.md) |
+| `runtime` | `lib/runtime/` | 插件实例的运行时组装层：配置、工作区、权限、内存 cache 与后台任务桥、节点注册表、SSE 链路与 inbox、鉴权实现与权限策略、blob、事件总线、随包 skill provider；由 `index.js` 组装，传入实现与工具 | [modules/runtime.md](modules/runtime.md) |
 | `contracts` | `lib/contracts/` | 实现注册表与 `sessionGuild` 服务、契约执行上下文、文件协议注册表与四个内置协议、三个内置实现的适配注册；工具入口通过它分派，不直接引用实现 | [contracts.md](contracts.md) |
 | `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_commission` 带动态生成的 `implementation`（默认 `local`），其余按记录的 `implementation` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
 | `local` | `lib/local/` | 本机工作区委托的工具实现与生命周期（会话归档级联）：创建普通会话、权限/模型、文件、回报任务与归档恢复 | [modules/local.md](modules/local.md) |
@@ -33,13 +33,15 @@
 各模块只使用 `runtime.host`。`runtime` 的组成见 [modules/runtime.md](modules/runtime.md)。旧实现为 HMR 跨实例结算而做的根上下文
 （`Symbol.for('cordis.root')`）共享已移除：插件实例之间不共享状态，重载会重建 runtime
 与内存态。工具接收 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的
-文件清单、职责与边界见上表的模块文档。
+文件清单、职责与边界见上表的模块文档。除类与 DSH 根入口 `name` / `inject` / `apply`
+外，各模块导出与文件同名的命名空间对象，调用方按命名空间成员访问（例如 `keys.signRequest`、
+`config.normalizeConfig`、`client.requestJson`）。
 
 ## 根入口与仓库资产
 
 | 文件 | 用途 |
 |---|---|
-| `index.js` | 导出 `name`、`inject`、`apply`。内部定义 `createHost` 与 `createRuntime`：懒加载宿主服务、组装辅助模块；归一化配置，挂载随包 skill，注册 `guild_list_workspaces`，等待 Session 服务后交给 `lib/tools/register.js` 挂载。 |
+| `index.js` | 导出 `name`、`inject`、`apply`。内部定义 `createHost` 与 `createRuntime`：懒加载宿主服务、组装辅助模块；调用 `runtimeConfig.normalizeConfig`、`skills.mountGuildSkills`，通过 `listWorkspaces.createListWorkspacesTool` 注册 `guild_list_workspaces`，等待 Session 服务后交给 `register.mountQuestTools` 挂载。 |
 | `test/*.test.mjs` | 宿主契约、挂载与注册、cache 重建、追加轮次、模型、ACL、文件、鉴权/加密、远端链路、guild-server 文件、后台任务、技能与标题。 |
 | `.script/*.mjs` | 开发辅助脚本：端到端假宿主冒烟（`smoke`）、包名/patch/插件名一致性（`name-check`）、工具 token 成本测算（`token-cost`）。 |
 | `docs/*.md` | 中文文档：概览、工具、生命周期、架构、兼容性、限制；模块细节在 `docs/modules/`。 |
@@ -52,28 +54,39 @@
 
 ```
 apply(ctx, config)
-  ├─ normalizeConfig
+  ├─ runtimeConfig.normalizeConfig
   ├─ createRuntime（index 内部）
   │    ├─ createHost
-  │    ├─ createWorkspaces
-  │    ├─ createSessions
-  │    ├─ createPermissions
-  │    ├─ createModels
-  │    ├─ createCommissionCache
-  │    └─ observeCommissionSession（内联）
-  ├─ mountGuildSkills（随包 skill 注册到 ctx.skills）
-  ├─ createImplementationRegistry，注册 local / p2p / server 三个内置实现
-  ├─ ctx.provide('sessionGuild', 实现注册服务)
-  ├─ createRegistration
-  ├─ ctx.effect(() => register(guild_list_workspaces))
+  │    ├─ runtimeWorkspaces.createWorkspaces
+  │    ├─ runtimeSessions.createSessions
+  │    ├─ runtimePermissions.createPermissions
+  │    ├─ runtimeModels.createModels
+  │    ├─ runtimeCache.createCommissionCache
+  │    ├─ runtimeBus.createEventBus
+  │    ├─ runtimePeers.createPeers
+  │    ├─ runtimeBlobs.createBlobStore（按需）
+  │    ├─ new P2PQuestLedger / new SignedRequestAuth /
+  │    │  runtimePolicy.createPermissionPolicy（receiver 开启时）
+  │    ├─ runtimeFileProtocols.createFileProtocolRegistry
+  │    ├─ fileBuiltins.registerBuiltinFileProtocols
+  │    ├─ runtimeReceiver.createRemoteControl
+  │    ├─ runtimeCommissionJobs.createQuestJobs
+  │    ├─ runtimeInbox.createPeerInbox
+  │    └─ compat.sessionState（observeCommissionSession）
+  ├─ skills.mountGuildSkills（随包 skill 注册到 ctx.skills）
+  ├─ registry.createImplementationRegistry（contextFactory: implementationContext.createImplementationContext）
+  ├─ builtins.registerBuiltinImplementations（localTool / p2pTool / guildServerTool）
+  ├─ registry.createImplementationService → ctx.provide('sessionGuild', 实现注册服务)
+  ├─ register.createRegistration
+  ├─ ctx.effect(() => ctx.tools.register(listWorkspaces.createListWorkspacesTool(runtime)))
   ├─ ctx.inject(['sessionController'], scope =>
-       mountQuestTools
+       register.mountQuestTools
          ├─ registration.register()
          ├─ on('permission-presets/catalog-changed', 重注册)
          ├─ implementations.onChange → 重注册（implementation 枚举随实现变化）
-         └─ mountLocalLifecycle（local：订阅归档事件 → cascadeArchive）
+         └─ lifecycle.mountLocalLifecycle（local：订阅归档事件 → lifecycle.cascadeArchive）
   ├─ ctx.effect(() => inbox.start(); dispose => inbox.close())
-  └─ receiver.enabled 时 ctx.inject(['webServer'], mountRemoteControl)
+  └─ receiver.enabled 时 runtimeReceiver.mountRemoteControl
 ```
 
 ## 状态模型
@@ -97,7 +110,7 @@ apply(ctx, config)
 | guild-server 委托状态 | 由 Guild Server 持久化：`commissionId`、`Commission.group` / `Commission.access`、目标节点、轮次与状态；插件不复制，本节点只从 Session log、`POST /commissions` 状态查询与 `commission.reported` 推送观察 |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
 
-`lib/runtime/cache.js` 的 `ensureClient` / `ensureAgent` 负责重建；`guild_list_commissions`、
+`lib/runtime/cache.js` 的 `cache.ensureClient` / `cache.ensureAgent` 负责重建；`guild_list_commissions`、
 `guild_collect`、`guild_append`、`guild_resume`、`guild_report` 都会先确保对应缓存。
 
 ### 为什么不持久化委托状态
@@ -149,9 +162,10 @@ Session log。
 | 请求前上传 | `turnSignal(exec)` | 字节先于引用它的请求上传；请求尚未发出，Stop 可以直接放弃 |
 | 观测读取 | `commitSignal()` | 读取不应被调用方 turn 取消 |
 
-两个工厂都在 `lib/shared/signals.js`，命名即语义：`commitSignal()` 永不中止，给已产生副作用、
-必须完成的写入；`turnSignal(exec)` 跟随调用方的 turn，用户在 Stop 时中止，给尚未产生副作用、
-可以放弃的操作。`turnSignal(exec)` 直接返回 `exec.signal`，不改变宿主的取消语义。
+两个工厂都在 `lib/shared/signals.js` 的 `signals` 命名空间，命名即语义：`signals.commitSignal()`
+永不中止，给已产生副作用、必须完成的写入；`signals.turnSignal(exec)` 跟随调用方的 turn，
+用户在 Stop 时中止，给尚未产生副作用、可以放弃的操作。`signals.turnSignal(exec)` 直接返回
+`exec.signal`，不改变宿主的取消语义。
 
 ## 测试
 

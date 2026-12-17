@@ -84,7 +84,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   commissionClient = 发起委托的会话（commissionClient/commissionAgent 是角色名，
   简称 client/agent）；承接委托的会话 = commissionSession。
 - **持久化记录**：完整旧字段仍保存在工具结果的第二段 `{"kind":"guild.commission",…}` 文本块。
-  它由实现用 `publishCommissionBlock()` 生成 `pendingBlock`，再由工具的 `projectContent` 在结果 JSON
+  它由实现用 `publishRender.publishCommissionBlock()` 生成 `pendingBlock`，再由工具的 `projectContent` 在结果 JSON
   之后附加，不在 `output.schema` 里；`Session.deriveMessages()`
   仍从该块重建 cache，因此 `implementation`、`clientSessionId`、`workspacePath`、`round`、
   `delivery`、`remote`、`extra` 等字段没有真正消失，只是不再作为 commissionClient 可见的返回字段。
@@ -135,7 +135,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
     `guild_list_commissions` 会按 `provider` / `model` / `reasoningEffort` 字段直接显示模型。
 - 本机实现用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
-- 远端实现走 `lib/p2p/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由节点创建普通会话并投递；commissionClient 记录
+- 远端实现走 `lib/p2p/tools`（direct）或 `lib/guild-server/tools`（guild-api），分别经 `p2pTool` / `guildServerTool` 聚合命名空间调用：由节点创建普通会话并投递；commissionClient 记录
   `remote: { role: "client", node, nodeName, commissionId }`，并打开/复用该节点的 SSE
   链路。guild-server 的 `commissionId` 是唯一标识，wire 上没有 commissionSession `sessionId`，因此
   记录不带 `commissionSessionId`，后续用 `commissionId` 追加/继续。远端回报通过推送或
@@ -145,7 +145,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   委托。
 - 投递失败时 cache 记录变为 `failed`（重启后不会重建失败记录），工具抛出带
   session id 的错误，方便手动清理空会话。
-- 归档 commissionClient 会话时，`guild_publish_commission` 导出的 `cascadeArchive` 会级联归档该 commissionClient 的 commissionSession。
+- 归档 commissionClient 会话时，`lifecycle.mountLocalLifecycle` 订阅的 `lifecycle.cascadeArchive` 会级联归档该 commissionClient 的 commissionSession（本地实现）。
 
 投递的提示词包含任务原文（目标/验收标准）和一个结构化的 `guild.commission` 块（委托 id、
 commissionClient/commissionSession id、工作区、路径、权限、轮次、回报载体；本地委托带模型时还有
@@ -290,13 +290,13 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - `permission-presets/catalog-changed` 事件会触发重新注册，让
   `guild_publish_commission` 的权限 enum 与实时目录一致。
 - 两个归档事件（`workspace/session-archived`、`workspace/session-stop`）都会触发
-  `cascadeArchive`：随发布工具归档 commissionClient 的 commissionSession。
+  `lifecycle.cascadeArchive`：归档 commissionClient 的 commissionSession。
 - 注销只释放最近一次注册创建的定义。
 
 ## 随包技能
 
 插件的 `apply` 在挂载工具之前还会挂载随包 skill：[lib/runtime/skills.js](../../lib/runtime/skills.js)
-的 `mountGuildSkills(ctx)` 通过 `ctx.inject(['skills'])` 等技能服务就绪后注册一个
+的 `skills.mountGuildSkills(ctx)` 通过 `ctx.inject(['skills'])` 等技能服务就绪后注册一个
 provider，三个 `SKILL.md`（`guild-workflow`、`guild-remote`、`guild-receive`）
 随包发布、不复制到 skills 目录；插件禁用时 provider 一并移除，profile 没有
 skill registry 时只打一条警告，工具仍照常工作。
@@ -310,9 +310,9 @@ skill registry 时只打一条警告，工具仍照常工作。
 ## 工具实现
 
 `lib/tools/` 是入口层：公开定义（`name` / `description` / `parameters`）、参数与
-记录校验、按 `lib/contracts/` 注册表分派；每个工具的 `render` 纯函数与工具定义
-放在同一文件，公共块构造在
-`lib/tools/render.js`，并由 `test/render.test.mjs` 逐分支覆盖。`render` 仅作为模块内导出供包内测试 import；`package.json` 的 `exports` 不暴露 `lib/tools/` 子路径，外部消费者不能通过包名访问。本层不直接访问宿主
+记录校验、按 `lib/contracts/` 注册表分派；每个工具文件导出与文件同名的命名空间
+（例如 `append` 的 `append.createAppendTool` 与 `append.render`），公共块构造在
+`lib/tools/render.js` 的 `render` 命名空间（`render.resultBlocks` / `render.remoteArtifactsHint`），并由 `test/render.test.mjs` 逐分支覆盖。工具与 `render` 命名空间仅作为模块内导出供 `register.js` 与包内测试按相对路径 import；`package.json` 的 `exports` 不暴露 `lib/tools/` 子路径，外部消费者不能通过包名访问。本层不直接访问宿主
 服务，实际工作由 `runtime` 与实现完成，工具之间不互相 import；内置实现
 分别在 [local.md](local.md)、[p2p.md](p2p.md)、
 [guild-server.md](guild-server.md)，它们由 `lib/contracts/builtins.js` 注册，注册契约见
@@ -324,15 +324,15 @@ skill registry 时只打一条警告，工具仍照常工作。
 
 | 文件 | 用途 |
 |---|---|
-| `lib/tools/register.js` | 工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 订阅，注册时机见上节。 |
-| `lib/tools/render.js` | render 辅助：构造可选的提示文本块 + 结果对象紧凑 JSON 块，以及共享的远端产物提示；各工具的 `render` 在各自 tool 文件中。 |
-| `lib/tools/list-workspaces.js` | 入口定义；调用所有提供 `listWorkspaces` 的实现并合并，`group` 只传给处理它的实现（内置中是 guild-server）。 |
-| `lib/tools/publish-commission.js` | 入口定义；按 `implementation` label 解析实现并调用其 `publish`；`cascadeArchive` 随该工具归档 commissionClient 的 commissionSession。 |
-| `lib/tools/list-commissions.js` | 入口定义；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 `notes`。 |
-| `lib/tools/collect.js` | 入口定义；按 `commissionId` 校验归属，按记录的 `implementation` 调用对应实现的 `refresh`，再投影成 `{ commission, report? }`。 |
-| `lib/tools/append.js` | 入口参数/记录归属校验；按记录的 `implementation` 分派到对应实现的 `append`。 |
-| `lib/tools/resume.js` | 入口选择记录（省略 `commissionIds` 只取 `in_progress`，显式点名也接受 `completed`）；按记录的 `implementation` 分派并汇总 resumed 行。 |
-| `lib/tools/report.js` | 入口参数/记录校验；按 commissionAgent 记录的 `implementation` 分派到对应实现的 `report`。 |
+| `lib/tools/register.js` | 导出 `register` 命名空间（`register.createRegistration` / `register.mountQuestTools`）：工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 的 `lifecycle.mountLocalLifecycle` 订阅，注册时机见上节。 |
+| `lib/tools/render.js` | 导出 `render` 命名空间（`render.resultBlocks` / `render.remoteArtifactsHint`）：构造可选的提示文本块 + 结果对象紧凑 JSON 块，以及共享的远端产物提示；各工具的 `render` 在各自 tool 命名空间中（如 `append.render`）。 |
+| `lib/tools/list-workspaces.js` | 导出 `listWorkspaces` 命名空间（`listWorkspaces.createListWorkspacesTool` / `listWorkspaces.render`）：入口定义；调用所有提供 `listWorkspaces` 的实现并合并，`group` 只传给处理它的实现（内置中是 guild-server）。 |
+| `lib/tools/publish-commission.js` | 导出 `publishCommission` 命名空间（`publishCommission.createPublishCommissionTool` / `publishCommission.render`）：入口定义；按 `implementation` label 解析实现并调用其 `publish`。 |
+| `lib/tools/list-commissions.js` | 导出 `listCommissions` 命名空间（`listCommissions.createListQuestsTool` / `listCommissions.render`）：入口定义；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 `notes`。 |
+| `lib/tools/collect.js` | 导出 `collect` 命名空间（`collect.createCollectTool` / `collect.render`）：入口定义；按 `commissionId` 校验归属，按记录的 `implementation` 调用对应实现的 `refresh`，再投影成 `{ commission, report? }`。 |
+| `lib/tools/append.js` | 导出 `append` 命名空间（`append.createAppendTool` / `append.render`）：入口参数/记录归属校验；按记录的 `implementation` 分派到对应实现的 `append`。 |
+| `lib/tools/resume.js` | 导出 `resume` 命名空间（`resume.createResumeTool` / `resume.render`）：入口选择记录（省略 `commissionIds` 只取 `in_progress`，显式点名也接受 `completed`）；按记录的 `implementation` 分派并汇总 resumed 行。 |
+| `lib/tools/report.js` | 导出 `report` 命名空间（`report.createReportTool` / `report.render`）：入口参数/记录校验；按 commissionAgent 记录的 `implementation` 分派到对应实现的 `report`。 |
 
 委托/会话状态转换见 [lifecycle.md](../lifecycle.md)；模块划分与状态模型见
 [architecture.md](../architecture.md)。

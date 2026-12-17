@@ -3,7 +3,7 @@
 本插件**只支持 DSH 0.3.0-rc.1 及以上**（Node.js ≥ 24.22.3）。宿主契约按**运行时能力探测**
 使用，不读取版本字符串；只挂载了部分服务的 profile 也会得到真实降级。
 
-> 本页的 `capabilities` 是 `lib/shared/compat.js` 对本机 DSH 宿主服务的探测结果（例如
+> 本页的 `capabilities` 是 `lib/shared/compat.js` 的 `compat` 命名空间对本机 DSH 宿主服务的探测结果（例如
 > `sessionController`、`permissionPresets`、`workingDirectory`、`workspaceRegistry`），
 > **不是远端 wire 字段**。远端协议只带 `description` 字符串，没有 `capabilities` 对象。
 
@@ -20,7 +20,7 @@
 ## 选择与挂载
 
 - `permissionPresets` 是插件级 `inject` 的硬依赖；`permissionPresets.catalog()` 提供权限目录，
-  由 `lib/shared/compat.js` 统一归一化为 `{ value, name, sandbox, approval }`。
+  由 `lib/shared/compat.js` 的 `compat.catalogPresetOptions` 统一归一化为 `{ value, name, sandbox, approval }`。
 - `guild_list_workspaces` 在 `apply` 时注册，其余六个在 `sessionController` 就绪后注册；
   7 个工具一旦注册便常驻（DSH 0.3.0 没有按 step 的 `when`），每个工具在 `execute()` 内
   做归属检查，误用会被拒绝。
@@ -46,8 +46,9 @@
   远端委托在 `"job"` 下降级为 collect-only（不回滚已经被节点接收的委托），本机 `"job"`
   发布失败。
 - **鉴权/权限**：控制路由只接受 Ed25519/RSA 请求签名（`X-Guild-Node` + `X-Guild-Auth`），
-  由 `SignedRequestAuth` 与 `RemoteCatalogPolicy` 处理，与 DSH 浏览器 owner Cookie 无关。
-  官方远程鉴权接入时新增一个 `AuthProvider` 即可，见 [docs/remote.md](remote.md)。
+  由直接导出的 `SignedRequestAuth` / `RemoteCatalogPolicy` 类（配合 `auth.nodeIdOf`、
+  `policy.createPermissionPolicy`）处理，与 DSH 浏览器 owner Cookie 无关。
+  官方远程鉴权接入时新增一个满足 `name` / `perNode` / `authenticate` 的认证实现即可，见 [docs/remote.md](remote.md)。
 
 ## 预期降级
 

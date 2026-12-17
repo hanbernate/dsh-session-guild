@@ -124,10 +124,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - **签名不加密正文。** 签名（Ed25519/RSA）只保证身份/完整性；委托正文、报告仍依赖
   TLS/VPN。端到端 payload 加密未实现。
 - **时钟偏差 > 5 分钟会拒绝签名。** 需要 NTP；错误会指出 timestamp。
-- **官方远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（ed25519/rsa）；顶层
-  `auth` 配其他值会明确报错并禁用远端功能。鉴权/权限契约已在
-  `lib/runtime/contracts.js` 独立，接入官方实现时替换 `AuthProvider` 即可，
-  不需要改工具或协议。
+- **官方远程鉴权尚未接入。** 当前唯一实现是直接导出的 `SignedRequestAuth`（ed25519/rsa）；顶层
+  `auth` 配其他值会明确报错并禁用远端功能。权限契约在 `lib/runtime/contracts.js` 的 `PermissionPolicy` 与 `contracts` 命名空间独立，
+  接入官方实现时替换认证实现即可，不需要改工具或协议。
 - **SSE 使用签名头。** 浏览器原生 `EventSource` 不能设置请求头，当前链路由 Node
   端发起；未来 Web 客户端需要服务端短期凭据或 WebSocket 载体。
 - **公会服务、价格、能力评价未实现。** 插件只预留 `requirements/reward` 的扩展位置；

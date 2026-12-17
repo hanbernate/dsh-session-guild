@@ -42,6 +42,14 @@ ctx.sessionGuild.listFileProtocols()
 - 实现描述符的 `kind` 是稳定标识，写进委托记录；`label` 是模型可见的 `implementation` 参数值；两者都必须全局唯一。
 - 新增实现或新增操作时，同步更新输出 schema、`output.render`、文档与测试；不要在工具入口写目标专属分支。
 
+## 导出约定
+
+- 相关函数和常量作为一组对外能力时，放进一个**命名空间对象**整体导出（例如 `example.js` 导出 `export const example = Object.freeze({ ... })`），调用方通过 `example.run(...)` 使用；不要逐个导出顶层函数（`export function run` 或分别导出的 `export { run }`）。
+- 命名空间对象默认与文件名一致（去掉 `.js`，kebab-case 转为 camelCase，例如 `publish-commission.js` 使用 `publishCommission`）；只有同一文件需要多个命名空间对象、或与调用方已有绑定重名时，才使用带职责/前缀的消歧名。
+- 一个文件可以按职责导出多个命名空间对象；只在模块内部使用的 helper 保持私有，不放进命名空间对象。
+- import 时同样导入命名空间对象，不要逐个 import 函数或对命名空间对象做函数解构：写 `import { example } from './example.js'` 后调用 `example.run(...)`，不要写 `import { run } from './example.js'` 或 `const { run } = example`。
+- 有状态的类仍按类导出；DSH 插件的入口协议 `name` / `inject` / `apply` 保持直接导出，不受命名空间对象约定限制。
+
 ## 工具输入输出
 
 工具名：

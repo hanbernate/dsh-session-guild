@@ -5,22 +5,22 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createImplementationRegistry, createImplementationService, publishImplementationField } from '../lib/contracts/registry.js'
-import { BUILTIN_IMPLEMENTATIONS } from '../lib/contracts/constants.js'
-import { createImplementationContext } from '../lib/contracts/context.js'
-import { createFileProtocolRegistry } from '../lib/contracts/file-protocols.js'
-import { exportFileWithProtocol, pullFileSource } from '../lib/shared/file-flow.js'
-import { RECORD_KIND, recordOf } from '../lib/shared/records.js'
-import { createCommissionCache } from '../lib/runtime/cache.js'
+import { registry as registryModule } from '../lib/contracts/registry.js'
+import { constants } from '../lib/contracts/constants.js'
+import { implementationContext } from '../lib/contracts/context.js'
+import { fileProtocols as fileProtocolsModule } from '../lib/contracts/file-protocols.js'
+import { fileFlow } from '../lib/shared/file-flow.js'
+import { records } from '../lib/shared/records.js'
+import { cache as cacheModule } from '../lib/runtime/cache.js'
 
 function registerBuiltinPublish(registry) {
-  for (const implementation of Object.values(BUILTIN_IMPLEMENTATIONS)) {
+  for (const implementation of Object.values(constants.BUILTIN_IMPLEMENTATIONS)) {
     registry.registerBuiltin({ ...implementation, publish: async () => ({}) })
   }
 }
 
 test('the registry rejects reserved names, duplicates and empty descriptors, and disposes idempotently', async () => {
-  const registry = createImplementationRegistry()
+  const registry = registryModule.createImplementationRegistry()
   registerBuiltinPublish(registry)
 
   assert.throws(
@@ -61,9 +61,9 @@ test('the registry rejects reserved names, duplicates and empty descriptors, and
 })
 
 test('the public service exposes metadata and third-party registration only', () => {
-  const registry = createImplementationRegistry()
+  const registry = registryModule.createImplementationRegistry()
   registerBuiltinPublish(registry)
-  const service = createImplementationService(registry)
+  const service = registryModule.createImplementationService(registry)
   assert.equal(service.apiVersion, 1)
   assert.equal(service.registerBuiltin, undefined)
   assert.deepEqual(service.listImplementations().map(implementation => implementation.label), ['local', 'p2p', 'guild-server'])
@@ -74,7 +74,7 @@ test('the public service exposes metadata and third-party registration only', ()
 })
 
 test('file protocols keep one location and pass opaque extra data through', async () => {
-  const registry = createFileProtocolRegistry()
+  const registry = fileProtocolsModule.createFileProtocolRegistry()
   assert.throws(
     () => registry.registerFileProtocol({ protocol: 'local', pull() {} }),
     /protocol "local" 预留给内置文件协议/,
@@ -104,7 +104,7 @@ test('file protocols keep one location and pass opaque extra data through', asyn
       return { path: '/tmp/acme-file', extra: { trace: 'opaque' } }
     },
   })
-  const file = await exportFileWithProtocol({
+  const file = await fileFlow.exportFileWithProtocol({
     protocols: registry,
     protocol: 'acme',
     source: { kind: 'path', name: 'acme.txt', path: '/not/read/by/the/export' },
@@ -120,7 +120,7 @@ test('file protocols keep one location and pass opaque extra data through', asyn
   })
   assert.equal(Object.hasOwn(file, 'ignored'), false, 'protocol-specific returns stay in extra')
 
-  const pulled = await pullFileSource({ protocols: registry, file, request: { sameNode: false } })
+  const pulled = await fileFlow.pullFileSource({ protocols: registry, file, request: { sameNode: false } })
   assert.deepEqual(seen, [{ replicas: ['a', 'b'], retry: { max: 2 } }])
   assert.equal(pulled.source.kind, 'path')
   assert.equal(pulled.source.name, 'acme.txt')
@@ -130,14 +130,14 @@ test('file protocols keep one location and pass opaque extra data through', asyn
 })
 
 test('a local-scope file protocol is refused for a remote pull', async () => {
-  const registry = createFileProtocolRegistry()
+  const registry = fileProtocolsModule.createFileProtocolRegistry()
   const dispose = registry.registerFileProtocol({
     protocol: 'acme-local',
     scope: 'local',
     pull: async () => ({ path: '/tmp/x' }),
   })
   await assert.rejects(
-    () => pullFileSource({
+    () => fileFlow.pullFileSource({
       protocols: registry,
       file: { name: 'x', location: { protocol: 'acme-local' } },
       request: { sameNode: false },
@@ -148,10 +148,10 @@ test('a local-scope file protocol is refused for a remote pull', async () => {
 })
 
 test('the public service carries file protocol registration', () => {
-  const registry = createImplementationRegistry()
+  const registry = registryModule.createImplementationRegistry()
   registerBuiltinPublish(registry)
-  const fileProtocols = createFileProtocolRegistry()
-  const service = createImplementationService(registry, fileProtocols)
+  const fileProtocols = fileProtocolsModule.createFileProtocolRegistry()
+  const service = registryModule.createImplementationService(registry, fileProtocols)
   const dispose = service.registerFileProtocol({
     protocol: 'acme-drive',
     label: 'acme-drive',
@@ -163,18 +163,18 @@ test('the public service carries file protocol registration', () => {
 })
 
 test('the publish implementation field lists only publish-capable implementations and keeps local as default', () => {
-  const registry = createImplementationRegistry()
+  const registry = registryModule.createImplementationRegistry()
   registerBuiltinPublish(registry)
   registry.registerImplementation({ kind: 'acme', label: 'acme', publish() {} })
   registry.registerImplementation({ kind: 'discover-only', label: 'discover-only', listWorkspaces() {} })
-  const field = publishImplementationField(registry)
+  const field = registryModule.publishImplementationField(registry)
   assert.equal(field.default, 'local')
   assert.deepEqual(field.enum, ['local', 'p2p', 'guild-server', 'acme'])
   assert.match(field.description, /Acme|Guild Server/)
 })
 
 test('dispatch resolve reads the recorded implementation and checks the operation', () => {
-  const registry = createImplementationRegistry()
+  const registry = registryModule.createImplementationRegistry()
   registerBuiltinPublish(registry)
   registry.registerImplementation({ kind: 'acme', label: 'acme', report: async () => ({}) })
 
@@ -194,10 +194,10 @@ test('dispatch resolve reads the recorded implementation and checks the operatio
 })
 
 test('implementation context stamps ownership and refuses to mutate another implementation record', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const runtime = { cache }
-  const acme = createImplementationContext({ runtime, entry: { kind: 'acme', label: 'acme', description: '' } })
-  const other = createImplementationContext({ runtime, entry: { kind: 'other', label: 'other', description: '' } })
+  const acme = implementationContext.createImplementationContext({ runtime, entry: { kind: 'acme', label: 'acme', description: '' } })
+  const other = implementationContext.createImplementationContext({ runtime, entry: { kind: 'other', label: 'other', description: '' } })
   assert.equal('commissionRecord' in acme.records, false)
   assert.equal('reportRecord' in acme.records, false)
   assert.equal(acme.records.RECORD_KIND.Report, 'guild.report')
@@ -230,8 +230,8 @@ test('implementation context stamps ownership and refuses to mutate another impl
 })
 
 test('implementation round-trips through the guild.commission block and a cold cache rebuild', async () => {
-  const block = recordOf({
-    kind: RECORD_KIND.Commission,
+  const block = records.recordOf({
+    kind: records.RECORD_KIND.Commission,
     commissionId: 'q-target',
     clientSessionId: 'S1',
     commissionSessionId: 'S2',
@@ -246,7 +246,7 @@ test('implementation round-trips through the guild.commission block and a cold c
   assert.equal(block.implementation, 'acme')
   assert.deepEqual(block.extra, { node: 'peer-a', nodeName: 'Peer A', custom: { retries: 2 } })
 
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S1',
     deriveMessages: () => [
@@ -263,8 +263,8 @@ test('implementation round-trips through the guild.commission block and a cold c
 
   // Old blocks have no implementation; the legacy inference remains the caller's
   // responsibility and must not invent an extension id.
-  const legacy = recordOf({
-    kind: RECORD_KIND.Commission,
+  const legacy = records.recordOf({
+    kind: records.RECORD_KIND.Commission,
     commissionId: 'q-old',
     clientSessionId: 'S1',
     commissionSessionId: 'S2',

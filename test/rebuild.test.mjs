@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createCommissionCache } from '../lib/runtime/cache.js'
+import { cache as cacheModule } from '../lib/runtime/cache.js'
 
 function userText(text) {
   return { role: 'user', content: [{ type: 'text', text }] }
@@ -45,7 +45,7 @@ function publishCall(callId, commission, title) {
 }
 
 test('client cache rebuilds from message order and structured records only', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S1',
     inheritedEventCount: 0,
@@ -78,7 +78,7 @@ test('client cache rebuilds from message order and structured records only', asy
 })
 
 test('agent cache rebuilds from the delivered commission block and report result', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S2',
     inheritedEventCount: 0,
@@ -120,7 +120,7 @@ test('agent cache rebuilds from the delivered commission block and report result
 })
 
 test('the client cache keeps the model selection and the round across a rebuild', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S1',
     inheritedEventCount: 0,
@@ -155,7 +155,7 @@ test('the client cache keeps the model selection and the round across a rebuild'
 })
 
 test('implementation extra data rebuilds and legacy remote markers project into extra', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S1',
     inheritedEventCount: 0,
@@ -203,14 +203,14 @@ test('implementation extra data rebuilds and legacy remote markers project into 
 })
 
 test('a completed record is not downgraded by a later in-progress record', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   cache.add({ id: 'q-1', clientSessionId: 'S1', commissionSessionId: 'S2', status: 'completed' })
   cache.add({ id: 'q-1', clientSessionId: 'S1', commissionSessionId: 'S2', status: 'in_progress' })
   assert.equal(cache.get('q-1').status, 'completed')
 })
 
 test('forked sessions are skipped instead of inheriting the parent commissions', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const forked = {
     id: 'S9',
     inheritedEventCount: 3,
@@ -226,7 +226,7 @@ test('forked sessions are skipped instead of inheriting the parent commissions',
 })
 
 test('a compacted-away publish result still yields a minimal completed record', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S1',
     inheritedEventCount: 0,
@@ -248,7 +248,7 @@ test('a compacted-away publish result still yields a minimal completed record', 
 })
 
 test('hosts without derived messages rebuild nothing instead of throwing', async () => {
-  const cache = createCommissionCache()
+  const cache = cacheModule.createCommissionCache()
   await cache.ensureClient({ id: 'S1' })
   await cache.ensureAgent({ id: 'S2' })
   assert.deepEqual(cache.byClient('S1'), [])

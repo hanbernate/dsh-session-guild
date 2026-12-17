@@ -14,9 +14,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { createBlobStore } from '../lib/runtime/blobs.js'
-import { loadOrCreateIdentity } from '../lib/shared/keys.js'
-import { guildServerTarget } from '../lib/guild-server/client.js'
+import { blobs } from '../lib/runtime/blobs.js'
+import { keys } from '../lib/shared/keys.js'
+import { guildServerClient } from '../lib/guild-server/client.js'
 
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
@@ -571,7 +571,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
     await hub.close()
     await rm(tmp, { recursive: true, force: true })
   })
-  const identity = loadOrCreateIdentity({ file: join(tmp, 'node.pem') })
+  const identity = keys.loadOrCreateIdentity({ file: join(tmp, 'node.pem') })
   const auth = authFor(identity, 'win')
   const peer = {
     id: 'hub',
@@ -580,9 +580,9 @@ test('blob download streams into the store, rejects a digest mismatch, and never
     path: '/guild-remote/v1',
     timeoutMs: 2000,
   }
-  const store = createBlobStore({ root: join(tmp, 'blobs') })
+  const store = blobs.createBlobStore({ root: join(tmp, 'blobs') })
 
-  const stored = await guildServerTarget.downloadBlob(peer, {
+  const stored = await guildServerClient.downloadBlob(peer, {
     commissionId: 'q-1',
     digest,
     expectedBytes: bytes.length,
@@ -603,7 +603,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   mode = 'mismatch'
   const other = sha256(Buffer.from('other-attachment'))
   await assert.rejects(
-    () => guildServerTarget.downloadBlob(peer, {
+    () => guildServerClient.downloadBlob(peer, {
       commissionId: 'q-2',
       digest: other,
       expectedBytes: bytes.length,
@@ -623,7 +623,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   mode = '410'
   const before = attempts
   await assert.rejects(
-    () => guildServerTarget.downloadBlob(peer, {
+    () => guildServerClient.downloadBlob(peer, {
       commissionId: 'q-3',
       digest,
       expectedBytes: bytes.length,
@@ -644,7 +644,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   // 5xx is retried; the third attempt succeeds.
   mode = 'flaky'
   attempts = 0
-  const recovered = await guildServerTarget.downloadBlob(peer, {
+  const recovered = await guildServerClient.downloadBlob(peer, {
     commissionId: 'q-4',
     digest,
     expectedBytes: bytes.length,

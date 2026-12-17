@@ -57,34 +57,34 @@
  * @module dsh-session-guild
  */
 
-import { sessionState } from './lib/shared/compat.js'
-import { normalizeConfig } from './lib/runtime/config.js'
-import { createModels } from './lib/shared/models.js'
-import { createPermissions } from './lib/runtime/permissions.js'
-import { createRegistration, mountQuestTools } from './lib/tools/register.js'
-import { createSessions } from './lib/shared/sessions.js'
-import { mountGuildSkills } from './lib/runtime/skills.js'
-import { createCommissionCache } from './lib/runtime/cache.js'
-import { createEventBus } from './lib/runtime/bus.js'
-import { createPeerInbox } from './lib/runtime/inbox.js'
-import { loadOrCreateIdentity } from './lib/shared/keys.js'
-import { defaultBlobDir, createBlobStore } from './lib/runtime/blobs.js'
-import { P2PQuestLedger, defaultLedgerFile } from './lib/p2p/ledger.js'
-import { createPeers } from './lib/runtime/peers.js'
-import { directTarget } from './lib/p2p/routes.js'
-import { guildServerTarget } from './lib/guild-server/client.js'
-import { createAuthProvider } from './lib/runtime/auth.js'
-import { createPermissionPolicy } from './lib/runtime/policy.js'
-import { createRemoteControl, mountRemoteControl } from './lib/p2p/receiver.js'
-import { createQuestJobs } from './lib/runtime/commission-jobs.js'
-import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
-import { createWorkspaces } from './lib/runtime/workspaces.js'
-import { commitSignal } from './lib/shared/signals.js'
-import { createImplementationRegistry, createImplementationService } from './lib/contracts/registry.js'
-import { createFileProtocolContext, createImplementationContext } from './lib/contracts/context.js'
-import { createFileProtocolRegistry } from './lib/contracts/file-protocols.js'
-import { registerBuiltinFileProtocols } from './lib/contracts/file-builtins.js'
-import { registerBuiltinImplementations } from './lib/contracts/builtins.js'
+import { compat } from './lib/shared/compat.js'
+import { config as runtimeConfig } from './lib/runtime/config.js'
+import { models as runtimeModels } from './lib/shared/models.js'
+import { permissions as runtimePermissions } from './lib/runtime/permissions.js'
+import { register } from './lib/tools/register.js'
+import { sessions as runtimeSessions } from './lib/shared/sessions.js'
+import { skills } from './lib/runtime/skills.js'
+import { cache as runtimeCache } from './lib/runtime/cache.js'
+import { bus as runtimeBus } from './lib/runtime/bus.js'
+import { inbox as runtimeInbox } from './lib/runtime/inbox.js'
+import { keys } from './lib/shared/keys.js'
+import { blobs as runtimeBlobs } from './lib/runtime/blobs.js'
+import { P2PQuestLedger, ledger as p2pLedger } from './lib/p2p/ledger.js'
+import { peers as runtimePeers } from './lib/runtime/peers.js'
+import { routes } from './lib/p2p/routes.js'
+import { guildServerClient } from './lib/guild-server/client.js'
+import { SignedRequestAuth } from './lib/runtime/auth.js'
+import { policy as runtimePolicy } from './lib/runtime/policy.js'
+import { receiver as runtimeReceiver } from './lib/p2p/receiver.js'
+import { commissionJobs as runtimeCommissionJobs } from './lib/runtime/commission-jobs.js'
+import { listWorkspaces } from './lib/tools/list-workspaces.js'
+import { workspaces as runtimeWorkspaces } from './lib/runtime/workspaces.js'
+import { signals } from './lib/shared/signals.js'
+import { registry } from './lib/contracts/registry.js'
+import { implementationContext, fileProtocolContext } from './lib/contracts/context.js'
+import { fileProtocols as runtimeFileProtocols } from './lib/contracts/file-protocols.js'
+import { fileBuiltins } from './lib/contracts/file-builtins.js'
+import { builtins } from './lib/contracts/builtins.js'
 
 export const name = 'session-guild'
 
@@ -128,16 +128,16 @@ function createHost(ctx) {
 /**
  * Wire the shared helpers once per plugin instance.
  * @param {import('@deepseek-ai/cordis').Context} ctx - Host plugin context.
- * @param {import('./lib/runtime/config.js').DEFAULTS} settings - Normalized row config.
+ * @param {import('./lib/runtime/config.js').config.DEFAULTS} settings - Normalized row config.
  */
 function createRuntime(ctx, settings) {
   const host = createHost(ctx)
-  const workspaces = createWorkspaces({ host })
-  const sessions = createSessions({ host })
-  const permissions = createPermissions({ settings, host })
-  const models = createModels({ host })
-  const cache = createCommissionCache()
-  const bus = createEventBus()
+  const workspaces = runtimeWorkspaces.createWorkspaces({ host })
+  const sessions = runtimeSessions.createSessions({ host })
+  const permissions = runtimePermissions.createPermissions({ settings, host })
+  const models = runtimeModels.createModels({ host })
+  const cache = runtimeCache.createCommissionCache()
+  const bus = runtimeBus.createEventBus()
   const receiver = settings.receiver
   // Outbound identity: one private key (Ed25519 or RSA per the top-level
   // `auth`). The key is loaded even when the receiver route is off, because
@@ -149,7 +149,7 @@ function createRuntime(ctx, settings) {
   const hasTargets = (settings.remote?.length ?? 0) + (settings.guildServer?.length ?? 0) > 0
   if ((receiver?.enabled === true || hasTargets) && settings.auth !== null) {
     try {
-      const key = loadOrCreateIdentity({
+      const key = keys.loadOrCreateIdentity({
         file: receiver.privateKeyFile,
         algorithm: settings.auth,
         logger: host.logger,
@@ -166,15 +166,15 @@ function createRuntime(ctx, settings) {
       host.logger?.warn?.(`session-guild: 签名身份不可用，远端委托已停用：${String(error)}`)
     }
   }
-  const peers = createPeers({ settings, workspaces, identity })
+  const peers = runtimePeers.createPeers({ settings, workspaces, identity })
   // File storage. The receiver needs it to hold bytes a peer staged before a
   // commission is accepted; an initiating node needs it to pull guild-server
   // attachments (`commission.assigned.files` on the receiving side,
   // `commission.reported.files` on the initiating side). A direct publisher still
   // downloads report files to a temporary path.
   const blobs = receiver?.enabled === true || (settings.guildServer?.length ?? 0) > 0
-    ? createBlobStore({
-        root: receiver.blobDir ?? defaultBlobDir(),
+    ? runtimeBlobs.createBlobStore({
+        root: receiver.blobDir ?? runtimeBlobs.defaultBlobDir(),
         ttlMs: receiver.blobTtlMs,
         maxFileBytes: receiver.maxFileBytes,
         maxBytesPerNode: receiver.maxBlobBytesPerNode,
@@ -193,7 +193,7 @@ function createRuntime(ctx, settings) {
   // publisher side (`remote`/`guildServer`) works without them.
   const ledger = receiver?.enabled === true
     ? new P2PQuestLedger({
-        file: receiver.ledgerFile ?? defaultLedgerFile(),
+        file: receiver.ledgerFile ?? p2pLedger.defaultLedgerFile(),
         ttlMs: receiver.ledgerTtlMs,
         logger: host.logger,
       })
@@ -201,13 +201,13 @@ function createRuntime(ctx, settings) {
   let auth
   if (receiver?.enabled === true) {
     try {
-      auth = createAuthProvider(settings)
+      auth = new SignedRequestAuth({ nodes: receiver.trustedNodes ?? [] })
     } catch (error) {
       host.logger?.warn?.(`session-guild: 请求认证不可用，接收端路由保持禁用：${String(error)}`)
     }
   }
   const policy = receiver?.enabled === true
-    ? createPermissionPolicy({
+    ? runtimePolicy.createPermissionPolicy({
         catalog: () => permissions.presetCatalog(),
         defaultPermissionPreset: settings.defaultPermissionPreset,
       })
@@ -231,17 +231,17 @@ function createRuntime(ctx, settings) {
     auth,
     policy,
   }
-  const fileProtocols = createFileProtocolRegistry({
+  const fileProtocols = runtimeFileProtocols.createFileProtocolRegistry({
     logger: host.logger,
-    contextFactory: entry => createFileProtocolContext({ runtime, entry }),
+    contextFactory: entry => fileProtocolContext.createFileProtocolContext({ runtime, entry }),
   })
   runtime.fileProtocols = fileProtocols
-  ctx.effect(() => registerBuiltinFileProtocols({ registry: fileProtocols, runtime }))
+  ctx.effect(() => fileBuiltins.registerBuiltinFileProtocols({ registry: fileProtocols, runtime }))
   // The receiving side of a guild-server commission uses the same session-creation
   // path as the direct receiver: the Guild Server pushes `commission.assigned` over the
   // outbound event link and this control applies it locally.
   const serverControl = receiver?.enabled === true && auth !== undefined && ledger !== undefined && policy !== undefined
-    ? createRemoteControl({
+    ? runtimeReceiver.createRemoteControl({
         settings,
         host,
         workspaces,
@@ -257,7 +257,7 @@ function createRuntime(ctx, settings) {
         fileProtocols,
       })
     : undefined
-  const commissionJobs = createQuestJobs({
+  const commissionJobs = runtimeCommissionJobs.createQuestJobs({
     host,
     settings,
     cache,
@@ -269,10 +269,10 @@ function createRuntime(ctx, settings) {
       const peer = peers.peerOfRecord(record)
       if (peers.implementationOfPeer(peer) === 'server') return undefined
       const body = { commissionId: record.id, sessionId: record.commissionSessionId }
-      return directTarget.cancel(peer, record.id, body, identity)
+      return routes.cancel(peer, record.id, body, identity)
     },
   })
-  const inbox = createPeerInbox({
+  const inbox = runtimeInbox.createPeerInbox({
     settings,
     peers,
     cache,
@@ -284,17 +284,17 @@ function createRuntime(ctx, settings) {
     statusOf: record => {
       const peer = peers.peerOfRecord(record)
       return peers.implementationOfPeer(peer) === 'server'
-        ? guildServerTarget.status(peer, record, {}, identity)
-        : directTarget.status(peer, record, {}, identity)
+        ? guildServerClient.status(peer, record, {}, identity)
+        : routes.status(peer, record, {}, identity)
     },
     reconcileQuests: (peer, items) => peers.implementationOfPeer(peer) === 'server'
-      ? guildServerTarget.reconcile(peer, items, identity)
-      : directTarget.reconcile(peer, items, identity),
+      ? guildServerClient.reconcile(peer, items, identity)
+      : routes.reconcile(peer, items, identity),
   })
   /** Observation only; it never changes commission state. */
   const observeCommissionSession = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)
-    const state = await sessionState(host.controller(), sessionId, commitSignal())
+    const state = await compat.sessionState(host.controller(), sessionId, signals.commitSignal())
     const live = await sessions.liveSession(sessionId)
     return { archived, running: state?.running === true, active: state?.active === true, live: live !== undefined }
   }
@@ -312,21 +312,21 @@ function createRuntime(ctx, settings) {
  * @param {Record<string, unknown>} [config] - Raw row config (no schema is declared).
  */
 export function apply(ctx, config = {}) {
-  const settings = normalizeConfig(config)
+  const settings = runtimeConfig.normalizeConfig(config)
   for (const section of ['configErrors', 'remoteErrors', 'guildServerErrors', 'receiverErrors']) {
     for (const message of settings[section] ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
   }
   const runtime = createRuntime(ctx, settings)
   // Implementations are registered before the tools mount. The public
   // service only exposes registration and metadata; dispatch stays internal.
-  const implementations = createImplementationRegistry({
+  const implementations = registry.createImplementationRegistry({
     logger: ctx.logger,
-    contextFactory: entry => createImplementationContext({ runtime, entry }),
+    contextFactory: entry => implementationContext.createImplementationContext({ runtime, entry }),
   })
   runtime.implementations = implementations
-  const disposeBuiltins = registerBuiltinImplementations({ registry: implementations, runtime })
+  const disposeBuiltins = builtins.registerBuiltinImplementations({ registry: implementations, runtime })
   ctx.effect(() => disposeBuiltins)
-  const implementationService = createImplementationService(implementations, runtime.fileProtocols)
+  const implementationService = registry.createImplementationService(implementations, runtime.fileProtocols)
   if (typeof ctx.provide === 'function') {
     ctx.provide('sessionGuild', implementationService)
   } else {
@@ -336,10 +336,10 @@ export function apply(ctx, config = {}) {
   // Bundled guidance follows the plugin's own lifecycle: registering the
   // provider is enough, nothing is copied into a skills directory. A profile
   // without the skill registry keeps working (the mount only warns).
-  mountGuildSkills(ctx)
+  skills.mountGuildSkills(ctx)
   // `tools` is the plugin's only hard dependency; the Session-backed tools are
   // registered later, once `sessionController` is composed.
-  const registration = createRegistration({ ctx, runtime })
+  const registration = register.createRegistration({ ctx, runtime })
 
   // The peer event links run for the plugin's lifetime. They are what turns a
   // reported commission into a job settlement without polling.
@@ -354,18 +354,18 @@ export function apply(ctx, config = {}) {
   // plugin never hard-depends on it.
   if (runtime.settings.receiver?.enabled === true) {
     if (runtime.settings.receiver.listen !== undefined) {
-      mountRemoteControl({ ctx, scope: ctx, runtime })
+      runtimeReceiver.mountRemoteControl({ ctx, scope: ctx, runtime })
     } else if (typeof ctx.inject === 'function') {
-      ctx.inject(['webServer'], scope => mountRemoteControl({ ctx, scope, runtime }))
+      ctx.inject(['webServer'], scope => runtimeReceiver.mountRemoteControl({ ctx, scope, runtime }))
     } else {
-      mountRemoteControl({ ctx, scope: ctx, runtime })
+      runtimeReceiver.mountRemoteControl({ ctx, scope: ctx, runtime })
     }
   }
 
   // Discovery is always available. `guild_list_workspaces` is registered once
   // at apply time; the Session-backed tools are registered by the mount below.
   ctx.effect(() => {
-    const dispose = ctx.tools.register(createListWorkspacesTool(runtime))
+    const dispose = ctx.tools.register(listWorkspaces.createListWorkspacesTool(runtime))
     return () => dispose()
   })
 
@@ -378,13 +378,13 @@ export function apply(ctx, config = {}) {
   // degradation.
   const dependencies = ['sessionController']
   if (typeof ctx.inject === 'function') {
-    ctx.inject(dependencies, scope => mountQuestTools({
+    ctx.inject(dependencies, scope => register.mountQuestTools({
       ctx,
       scope,
       runtime,
       registration,
     }))
   } else {
-    mountQuestTools({ ctx, scope: ctx, runtime, registration })
+    register.mountQuestTools({ ctx, scope: ctx, runtime, registration })
   }
 }

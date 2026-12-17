@@ -130,7 +130,8 @@ SSE `ready`、publish 的 `client` 块）带
 自由文本 `description`（`receiver.description`，省略时等于 `nodeName`），没有
 `capabilities` 对象。插件不发 `guild`：直连实现回退到认证的 `X-Guild-Node` 作为
 报告/blob 命名空间；经 Guild Server 时由 server 转发时自己补 `guild`。
-`lib/shared/compat.js` 里的宿主契约辅助函数只服务于本机宿主探测，与远端协议无关。
+`lib/shared/compat.js` 里的宿主契约辅助函数（`compat` 命名空间；内部模块，不暴露包
+子路径）只服务于本机宿主探测，与远端协议无关。
 直连实现用 `GET /workspaces`、`POST /commissions`、`GET /commissions/{id}`、`POST /commissions/status`；
 Guild Server 实现用 server 契约的 10 个端点：`POST /availableNodes`、`POST /workspaces`、
 `POST /commissions/publish`、jsonbom `POST /commissions` 查询、append/resume、接收方上行
@@ -144,7 +145,9 @@ guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（
 `group` 过滤并返回节点的 `groups`；workspace 只有 `{id, title}`，`id` 是
 `nodeId/remoteId` 路由键。
 按实现拆成三套工具：`lib/local/tools/`（本机）、`lib/p2p/tools/`（直连四路由 +
-append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`lib/tools/*`
+append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约），分别由
+`lib/local/localTool.js`（`localTool`）、`lib/p2p/p2pTool.js`（`p2pTool`）与
+`lib/guild-server/guildServerTool.js`（`guildServerTool`）聚合；`lib/tools/*`
 是公开入口工具，按实现分派；共享依赖在 `lib/shared/` 与 `lib/runtime/`。Guild Server 的接收方用同一条
 `/events` 处理 `commission.assigned`、`commission.appended`、`commission.resumed`、`blob.uploaded`，
 并只通过 `POST /commissions/{commissionId}/report` 回报。
@@ -332,8 +335,8 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
   `ctx.webServer` 或 `receiver.listen`；commissionClient 需要 `sessionController`。
 - **官方远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
-  签名请求，私钥不出本机、节点只存公钥）；鉴权/权限契约已独立在
-  `lib/runtime/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
+  签名请求，私钥不出本机、节点只存公钥）；权限契约已独立在
+  `lib/runtime/contracts.js`，接入官方远程鉴权时只需新增认证实现，工具与协议不变。
 - **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <node>` 的 `<node>` 取
   `remote[]` / `guildServer[]` 合并列表里的 id 或显示名（省略时取第一个），按
   config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见
@@ -399,7 +402,8 @@ npm run check
 - `index.js` — 入口、宿主门面与 runtime 组装
 - `lib/tools/register.js` — 工具集合、注册生命周期、挂载；归档级联由 `lib/local/lifecycle.js` 订阅
 - `lib/tools/` — 每个工具一个文件
-- `lib/shared/compat.js` — 宿主契约辅助函数
+- `lib/local/localTool.js`、`lib/p2p/p2pTool.js`、`lib/guild-server/guildServerTool.js` — 各实现的工具聚合命名空间
+- `lib/shared/compat.js` — 宿主契约辅助函数（内部 `compat` 命名空间；不暴露包子路径）
 - `lib/shared/models.js` — 本地发布时的模型选择与预检（远端委托不使用）
 
 ## 发布

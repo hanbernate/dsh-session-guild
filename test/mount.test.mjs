@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { commissionView } from '../lib/shared/commission-view.js'
-import { publishCommissionBlock } from '../lib/shared/publish-render.js'
+import { publishRender } from '../lib/shared/publish-render.js'
 
 function makeSession(id, cwd) {
   return {
@@ -367,7 +367,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
         delivery: 'prompt',
         round: 1,
       })
-      const pendingBlock = publishCommissionBlock({
+      const pendingBlock = publishRender.publishCommissionBlock({
         commissionId,
         sessionId: commissionSessionId,
         clientSessionId: String(exec.agent.session.id),
@@ -382,7 +382,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
       return {
         pendingBlock,
         result: {
-          commission: commissionView({
+          commission: commissionView.commissionView({
             commissionId,
             clientSessionId: String(exec.agent.session.id),
             commissionSessionId,

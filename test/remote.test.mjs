@@ -15,10 +15,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { normalizeConfig } from '../lib/runtime/config.js'
-import { connectEvents, requestJson } from '../lib/shared/client.js'
-import { loadOrCreateIdentity } from '../lib/shared/keys.js'
-import { guildServerTarget } from '../lib/guild-server/client.js'
+import { config as configModule } from '../lib/runtime/config.js'
+import { client } from '../lib/shared/client.js'
+import { keys as keysModule } from '../lib/shared/keys.js'
+import { guildServerClient } from '../lib/guild-server/client.js'
 
 const HUB_ID = 'linux'
 const DESKTOP_ID = 'win'
@@ -341,8 +341,8 @@ function receiverSession(receiver, index = 0) {
 async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOptions = {}, receiverWorkspaces } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-remote-'))
   const requests = []
-  const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
-  const publisherKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
+  const receiverKey = keysModule.loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  const publisherKey = keysModule.loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
@@ -439,7 +439,7 @@ async function waitForHealth(peer, auth, attempts = 100) {
   let last
   for (let index = 0; index < attempts; index += 1) {
     try {
-      return await requestJson(peer, { route: '/health', auth })
+      return await client.requestJson(peer, { route: '/health', auth })
     } catch (error) {
       last = error
       await new Promise(resolve => setTimeout(resolve, 25))
@@ -470,7 +470,7 @@ const peerConfig = (port, receiverKey, overrides = {}) => ({
 })
 
 test('config: invalid remote entries are dropped; token and server flags are refused', () => {
-  const settings = normalizeConfig({
+  const settings = configModule.normalizeConfig({
     remote: [
       { id: 'bad id', name: 'x', url: 'http://localhost:1', publicKey: 'x' },
       { id: 'ok', name: 'ok', url: 'http://localhost:2/', publicKey: 'x', timeoutMs: 2000 },
@@ -485,7 +485,7 @@ test('config: invalid remote entries are dropped; token and server flags are ref
   assert.ok(settings.remoteErrors.some(message => message.includes('静态令牌认证已移除')))
   assert.ok(settings.remoteErrors.some(message => message.includes('设置了 server 标志')))
 
-  const tokenOnly = normalizeConfig({
+  const tokenOnly = configModule.normalizeConfig({
     remote: [{ id: 'legacy', name: 'legacy', url: 'http://localhost:3', token: 'legacy-token-123456' }],
   })
   assert.equal(tokenOnly.remote.length, 1, 'a remote entry without a public key is outbound-only')
@@ -493,7 +493,7 @@ test('config: invalid remote entries are dropped; token and server flags are ref
   assert.ok(tokenOnly.remoteErrors.some(message => message.includes('静态令牌认证已移除')))
 
   // Removed legacy section names are ignored, not carried into the normalized config.
-  const legacy = normalizeConfig({ peers: [], control: { enabled: true } })
+  const legacy = configModule.normalizeConfig({ peers: [], control: { enabled: true } })
   assert.equal(Object.hasOwn(legacy, 'peers'), false)
   assert.equal(Object.hasOwn(legacy, 'control'), false)
   assert.equal(legacy.configErrors.some(message => message.includes('peers')), false)
@@ -866,7 +866,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.match(missingNotes, /没有这条委托/)
   assert.match(missingNotes, /gone from the hub ledger/)
 
-  const probe = loadOrCreateIdentity({ file: join(tmp, 'probe.pem') })
+  const probe = keysModule.loadOrCreateIdentity({ file: join(tmp, 'probe.pem') })
   const probePeer = {
     id: 'win',
     name: '渲染机',
@@ -876,7 +876,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   }
   const probeAuth = authFor(probe, 'linux')
   await assert.rejects(
-    () => requestJson(probePeer, { method: 'POST', route: '/missing', body: {}, auth: probeAuth }),
+    () => client.requestJson(probePeer, { method: 'POST', route: '/missing', body: {}, auth: probeAuth }),
     error => {
       assert.equal(error.code, 'not-found')
       assert.equal(error.wireCode, 'not-found')
@@ -885,7 +885,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
       return true
     },
   )
-  const reportResponse = await guildServerTarget.report(probePeer, 'q-hub-1', {
+  const reportResponse = await guildServerClient.report(probePeer, 'q-hub-1', {
     round: 1,
     status: 'completed',
     summary: 'ok',
@@ -896,12 +896,12 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(Object.hasOwn(reportBody, 'sessionId'), false)
   const badPeer = { ...probePeer, path: '/guild-remote/v1/bad-envelope' }
   await assert.rejects(
-    () => guildServerTarget.publish(badPeer, {}, probeAuth),
+    () => guildServerClient.publish(badPeer, {}, probeAuth),
     /conflict|same content/,
   )
   const legacyPeer = { ...probePeer, path: '/guild-remote/v1/legacy' }
   await assert.rejects(
-    () => guildServerTarget.publish(legacyPeer, {}, probeAuth),
+    () => guildServerClient.publish(legacyPeer, {}, probeAuth),
     /统一信封/,
     'a guild-server implementation never falls back to the legacy ok/protocol shape',
   )
@@ -1033,7 +1033,7 @@ test('remote publish and report carry real files across the peer link', async t 
 
 test('a guild-server downlink creates the agent session and reports over HTTP', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-hub-receive-'))
-  loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  keysModule.loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
   let stream
   const reports = []
   const appends = []
@@ -1219,7 +1219,7 @@ test('a direct publish has no guild and falls back to the authenticated principa
     },
   }
   const peer = peerConfig(server.port, keys.receiver)
-  const created = await requestJson(peer, {
+  const created = await client.requestJson(peer, {
     method: 'POST',
     route: '/commissions',
     body,
@@ -1315,15 +1315,15 @@ test('the same commission id is idempotent on the peer', async t => {
   }
   const peer = peerConfig(server.port, keys.receiver)
   const auth = authFor(keys.publisher, HUB_ID)
-  const first = await requestJson(peer, { method: 'POST', route: '/commissions', body, auth })
-  const second = await requestJson(peer, { method: 'POST', route: '/commissions', body, auth })
+  const first = await client.requestJson(peer, { method: 'POST', route: '/commissions', body, auth })
+  const second = await client.requestJson(peer, { method: 'POST', route: '/commissions', body, auth })
   assert.equal(first.commissionId, 'q-idempotent')
   assert.match(first.commissionSessionId, /^R/, 'the direct wire response carries the internal session handle')
   assert.equal(first.commissionSessionId, second.commissionSessionId)
   assert.equal(second.duplicate, true)
   assert.equal(receiver.created.length, 1)
   await assert.rejects(
-    () => requestJson(peer, { method: 'POST', route: '/commissions', body: { ...body, commission: '不同内容' }, auth }),
+    () => client.requestJson(peer, { method: 'POST', route: '/commissions', body: { ...body, commission: '不同内容' }, auth }),
     /409|内容不同/,
   )
 })
@@ -1331,9 +1331,9 @@ test('the same commission id is idempotent on the peer', async t => {
 test('a request signed by an untrusted key fails clearly and creates nothing', async t => {
   const { receiver, server, keys, tmp } = await pair(t)
   const peer = peerConfig(server.port, keys.receiver)
-  const stranger = loadOrCreateIdentity({ file: join(tmp, 'stranger.pem') })
+  const stranger = keysModule.loadOrCreateIdentity({ file: join(tmp, 'stranger.pem') })
   await assert.rejects(
-    () => requestJson(peer, { route: '/workspaces', auth: authFor(stranger, HUB_ID) }),
+    () => client.requestJson(peer, { route: '/workspaces', auth: authFor(stranger, HUB_ID) }),
     /401|不在受信任公钥列表|签名被拒绝/,
   )
   assert.equal(receiver.created.length, 0)
@@ -1557,9 +1557,9 @@ test('the receiver re-checks files against its own receiver limits', async t => 
 
 test('per-peer signed identities receive only their own report events', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-peer-isolation-'))
-  const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
-  const keyA = loadOrCreateIdentity({ file: join(tmp, 'peer-a.pem') })
-  const keyB = loadOrCreateIdentity({ file: join(tmp, 'peer-b.pem') })
+  const receiverKey = keysModule.loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  const keyA = keysModule.loadOrCreateIdentity({ file: join(tmp, 'peer-a.pem') })
+  const keyB = keysModule.loadOrCreateIdentity({ file: join(tmp, 'peer-b.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
@@ -1602,7 +1602,7 @@ test('per-peer signed identities receive only their own report events', async t 
     idleTimeoutMs: 5000,
   }
 
-  const publish = (auth, commissionId) => requestJson(
+  const publish = (auth, commissionId) => client.requestJson(
     peer,
     {
       method: 'POST',
@@ -1626,7 +1626,7 @@ test('per-peer signed identities receive only their own report events', async t 
   const open = async (auth, events) => {
     let ready
     const readyPromise = new Promise(resolve => { ready = resolve })
-    void connectEvents(
+    void client.connectEvents(
       peer,
       {
         signal: controller.signal,
@@ -1663,30 +1663,30 @@ test('config: receiver.listen requires a concrete interface and a valid port', (
     nodeId: 'hub',
   }
   const trust = { remote: [{ id: 'win', publicKey: 'peer-public-key' }] }
-  const valid = normalizeConfig({
+  const valid = configModule.normalizeConfig({
     ...trust,
     receiver: { ...base, listen: { host: '192.168.1.20', port: 3099 } },
   })
   assert.deepEqual(valid.receiver.listen, { host: '192.168.1.20', port: 3099 })
   assert.deepEqual(
-    normalizeConfig({ ...trust, receiver: { ...base, listen: true } }).receiver.listen,
+    configModule.normalizeConfig({ ...trust, receiver: { ...base, listen: true } }).receiver.listen,
     { port: 3080 },
   )
   assert.deepEqual(
-    normalizeConfig({ ...trust, receiver: { ...base, listen: { port: 3099 } } }).receiver.listen,
+    configModule.normalizeConfig({ ...trust, receiver: { ...base, listen: { port: 3099 } } }).receiver.listen,
     { port: 3099 },
   )
   assert.deepEqual(
-    normalizeConfig({ ...trust, receiver: { ...base, listen: { host: '192.168.1.20' } } }).receiver.listen,
+    configModule.normalizeConfig({ ...trust, receiver: { ...base, listen: { host: '192.168.1.20' } } }).receiver.listen,
     { host: '192.168.1.20', port: 3080 },
   )
-  const wildcard = normalizeConfig({
+  const wildcard = configModule.normalizeConfig({
     ...trust,
     receiver: { ...base, listen: { host: '0.0.0.0', port: 3099 } },
   })
   assert.equal(wildcard.receiver.listen, undefined)
   assert.ok(wildcard.receiverErrors.some(message => message.includes('不能使用通配地址')))
-  const hostname = normalizeConfig({
+  const hostname = configModule.normalizeConfig({
     ...trust,
     receiver: { ...base, listen: { host: 'localhost', port: 3099 } },
   })
@@ -1697,8 +1697,8 @@ test('config: receiver.listen requires a concrete interface and a valid port', (
 test('receiver.listen opens a dedicated listener even when a host web server exists', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-dedicated-'))
   const port = await freePort()
-  const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
-  const publisherKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
+  const receiverKey = keysModule.loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  const publisherKey = keysModule.loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',
@@ -1731,7 +1731,7 @@ test('receiver.listen opens a dedicated listener even when a host web server exi
   assert.equal(health.node.id, 'win')
   assert.deepEqual(Object.keys(health).sort(), ['node', 'ok', 'protocol'], '/health is basic liveness only')
 
-  const identity = await requestJson(peer, { route: '/identity', auth })
+  const identity = await client.requestJson(peer, { route: '/identity', auth })
   assert.equal(identity.capabilities, undefined, 'identity no longer advertises capabilities')
   assert.equal(identity.description, '渲染机（专用监听器）', 'identity carries a free-text description')
   assert.equal(identity.node.description, undefined, 'description is top-level, matching guild-api NodeRef')
@@ -1740,7 +1740,7 @@ test('receiver.listen opens a dedicated listener even when a host web server exi
   t.after(() => controller.abort())
   const ready = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('ready event timed out')), 3000)
-    void connectEvents(peer, {
+    void client.connectEvents(peer, {
       signal: controller.signal,
       auth,
       onReady: payload => {
@@ -1752,9 +1752,9 @@ test('receiver.listen opens a dedicated listener even when a host web server exi
   assert.equal(ready.capabilities, undefined, 'ready no longer advertises capabilities')
   assert.equal(ready.description, '渲染机（专用监听器）', 'ready carries the node description string')
 
-  const listed = await requestJson(peer, { route: '/workspaces', auth })
+  const listed = await client.requestJson(peer, { route: '/workspaces', auth })
   assert.deepEqual(listed.workspaces, [{ id: 'w-video', title: 'video' }], 'names only, no filesystem paths')
-  const created = await requestJson(peer, {
+  const created = await client.requestJson(peer, {
     method: 'POST',
     route: '/commissions',
     auth,
@@ -1779,7 +1779,7 @@ test('receiver.listen opens a dedicated listener even when a host web server exi
 })
 
 test('config: receiver requires trusted peer public keys; auth lives at the top level', () => {
-  const settings = normalizeConfig({
+  const settings = configModule.normalizeConfig({
     auth: 'ed25519',
     receiver: { enabled: true, nodeId: 'hub' },
     remote: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
@@ -1792,31 +1792,31 @@ test('config: receiver requires trusted peer public keys; auth lives at the top 
   assert.equal(settings.auth, 'ed25519')
   assert.equal(settings.receiver.description, 'hub', 'description defaults to nodeName')
 
-  const described = normalizeConfig({
+  const described = configModule.normalizeConfig({
     receiver: { nodeId: 'hub', nodeName: '开发机', description: '开发机（Linux）' },
   })
   assert.equal(described.receiver.description, '开发机（Linux）')
 
-  const noTrust = normalizeConfig({
+  const noTrust = configModule.normalizeConfig({
     receiver: { enabled: true, nodeId: 'hub' },
     remote: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
   })
   assert.equal(noTrust.receiver.enabled, true, 'a trusted remote key is enough for an inbound-only receiver')
 
-  const empty = normalizeConfig({
+  const empty = configModule.normalizeConfig({
     receiver: { enabled: true, nodeId: 'hub' },
   })
   assert.equal(empty.receiver.enabled, false)
   assert.ok(empty.receiverErrors.some(message => message.includes('带 publicKey/publicKeyFile 的 remote[] 条目')))
 
-  const hubOnly = normalizeConfig({
+  const hubOnly = configModule.normalizeConfig({
     receiver: { enabled: true, nodeId: 'win' },
     guildServer: [{ id: 'hub', name: 'Hub', url: 'http://127.0.0.1:8080' }],
   })
   assert.equal(hubOnly.receiver.enabled, true, 'a guildServer[] target is enough to receive hub downlink events')
   assert.deepEqual(hubOnly.receiver.trustedNodes, [])
 
-  const badAuth = normalizeConfig({
+  const badAuth = configModule.normalizeConfig({
     auth: 'static',
     receiver: { enabled: true, nodeId: 'hub' },
     remote: [{ id: 'winbox', publicKey: 'peer-public-key' }],
@@ -1827,7 +1827,7 @@ test('config: receiver requires trusted peer public keys; auth lives at the top 
   assert.ok(badAuth.receiverErrors.some(message => message.includes('顶层 auth 不是受支持的算法')))
 
   // Removed legacy section names are ignored, not applied.
-  const legacy = normalizeConfig({
+  const legacy = configModule.normalizeConfig({
     control: { enabled: true, auth: 'ed25519', nodeId: 'hub', token: 'legacy-token-123456' },
     peers: [{ id: 'winbox', publicKey: 'peer-public-key' }],
   })
@@ -1867,8 +1867,8 @@ test('an invalid top-level auth disables remote features and creates no key', as
 
 test('peers authenticate by signed request and public keys', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-ed25519-'))
-  const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
-  const publisherKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
+  const receiverKey = keysModule.loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
+  const publisherKey = keysModule.loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
   const receiver = makeFixture({
     config: {
       defaultPermissionPreset: 'read-only',

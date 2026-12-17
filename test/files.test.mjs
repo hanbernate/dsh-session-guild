@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { normalizeConfig } from '../lib/runtime/config.js'
-import { createBlobStore } from '../lib/runtime/blobs.js'
+import { config as configModule } from '../lib/runtime/config.js'
+import { blobs } from '../lib/runtime/blobs.js'
 
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
@@ -196,18 +196,18 @@ function blocksOf(request) {
 }
 
 test('config: file limits have defaults and inconsistent bounds are refused', () => {
-  const defaults = normalizeConfig({})
+  const defaults = configModule.normalizeConfig({})
   assert.equal(defaults.receiver.maxFilesPerSet, 20)
   assert.equal(defaults.receiver.acceptFiles, true)
   assert.ok(defaults.receiver.maxFileSetBytes >= defaults.receiver.maxFileBytes)
-  const broken = normalizeConfig({
+  const broken = configModule.normalizeConfig({
     receiver: {
       maxFileBytes: 100,
       maxFileSetBytes: 50,
     },
   })
   assert.ok(broken.receiverErrors.some(message => message.includes('maxFileSetBytes')))
-  const disabled = normalizeConfig({ receiver: { acceptFiles: false } })
+  const disabled = configModule.normalizeConfig({ receiver: { acceptFiles: false } })
   assert.equal(disabled.receiver.acceptFiles, false)
 })
 
@@ -367,7 +367,7 @@ test('a report with files posts a file message and settles the job', async () =>
 test('blob store is content-addressed, per-peer, and prunes expired files', async () => {
   const root = await mkdtemp(join(tmpdir(), 'guild-blobs-'))
   try {
-    const store = createBlobStore({ root, ttlMs: 1, maxFileBytes: 1024 })
+    const store = blobs.createBlobStore({ root, ttlMs: 1, maxFileBytes: 1024 })
     const stored = await store.put('linux', [Buffer.from('blob-bytes')])
     assert.match(stored.digest, /^sha256:[a-f0-9]{64}$/)
     assert.equal(stored.bytes, 10)

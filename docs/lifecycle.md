@@ -110,7 +110,7 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
 - **commissionClient 会话被归档。** 插件订阅两个归档事件（`workspace/session-archived` 与
   `workspace/session-stop`），把该 commissionClient 的 commissionSession 用 `{ stopActivity: true }`
   一起归档。
-- **commissionSession 被归档。** `guild_resume` 用 `unarchiveSession` 恢复原会话并唤醒，
+- **commissionSession 被归档。** `guild_resume` 用 `compat.unarchiveSession` 恢复原会话并唤醒，
   绝不新建替代会话。
 - **已结委托的 commissionSession 被归档。** `guild_append` 会拒绝并给出可执行路径：
   `guild_resume` 带上该委托的 `commissionIds` 可以恢复它——`completed` 的记录只有被
@@ -131,7 +131,7 @@ subagent 不出现在普通侧栏，委派时审批策略又被固定为 `never`
 - 默认 `read-only`：执行计划由 commissionSession 负责；需要写权限时由用户在那个会话里放权。
 - `defaultPermissionPreset: null` 恢复“继承调用方权限”。
 - 权限只在创建时写入一次；插件之后不会监控或回滚你的修改。
-- 权限目录由 `permissionPresets.catalog()` 读出；`lib/shared/compat.js` 统一成
+- 权限目录由 `permissionPresets.catalog()` 读出；`lib/shared/compat.js` 的 `compat.catalogPresetOptions` 统一成
   `{ value, name, sandbox, approval }`。
 
 ## 状态与缓存

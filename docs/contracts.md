@@ -67,13 +67,13 @@ ctx.sessionGuild = {
 
 `publish` 返回 `{ pendingBlock, result }`：
 
-- `pendingBlock` 是各实现用 `lib/shared/publish-render.js` 的 `publishCommissionBlock()` 生成的持久化
+- `pendingBlock` 是各实现用 `lib/shared/publish-render.js` 的 `publishRender.publishCommissionBlock()` 生成的持久化
   `guild.commission` 内容块，至少包含 `commissionId`、`workspace`、`clientSessionId`、
   `workspacePath`、`sandboxPermission`、`delivery`、`round` 与 `implementation`，并可携带
   `commissionSessionId`、`remote`、`selection`、`files`、`group`/`access`、`jobId`、`extra` 等字段。
   `implementation` 由实现自己从 `runtime.implementation` 或执行上下文 `context.kind` 写入；
   工具只把该块附加在结果 JSON 之后，不解析或重写它。
-- `result` 是各实现已经用 `lib/shared/commission-view.js` 的 `commissionView()` 投影好的结果：
+- `result` 是各实现已经用 `lib/shared/commission-view.js` 的 `commissionView.commissionView()` 投影好的结果：
   `{ commission }`。`commission` 是公开 `Commission` 快照；实现特有的 `extra` 由实现自行定义和消费，
   工具与输出 schema 不校验其内部结构。core 检查 `result.commission.commissionId` 后直接返回该结果，
   不再替实现做字段投影。
@@ -184,7 +184,7 @@ ctx.sessionGuild.registerFileProtocol({
 | `p2p` | `p2p` | `lib/p2p` | 直连插件↔插件节点 |
 | `server` | `guild-server` | `lib/guild-server` | Guild Server |
 
-内置实现由 `lib/contracts/builtins.js` 注册，仍可通过闭包使用插件内部的节点配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。第三方实现只能使用上面的 `context`，拿不到这些内部对象。
+内置实现由 `lib/contracts/builtins.js` 的 `builtins.registerBuiltinImplementations` 注册，通过 `localTool` / `p2pTool` / `guildServerTool` 聚合命名空间调用各实现目录的工具步骤，仍可通过闭包使用插件内部的节点配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。第三方实现只能使用上面的 `context`，拿不到这些内部对象。
 
 ## 第一阶段不做的
 

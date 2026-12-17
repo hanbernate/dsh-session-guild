@@ -32,14 +32,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isIP } from 'node:net'
 
-import { normalizeConfig } from '../lib/runtime/config.js'
-import {
-  defaultKeyFile,
-  fingerprintOfDer,
-  parsePublicKey,
-  publicKeyFileFor,
-  signRequest,
-} from '../lib/shared/keys.js'
+import { config as runtimeConfig } from '../lib/runtime/config.js'
+import { keys } from '../lib/shared/keys.js'
 
 const MAX_SKEW_SECONDS = 300
 const STEP_TIMEOUT_MS = 5000
@@ -89,23 +83,23 @@ function loadGuildRow(file) {
   if (!Array.isArray(rows)) throw new Error(`${file} 不是 YAML 数组（profile patch 层格式）`)
   const row = rows.find(entry => entry?.id === 'session-guild')
   if (row === undefined) throw new Error(`${file} 里没有 id: session-guild 的行`)
-  return normalizeConfig(row.config)
+  return runtimeConfig.normalizeConfig(row.config)
 }
 
 /** One node's configured identity fingerprint without trusting it. */
 function configuredPeerKey(peer) {
   if (typeof peer.publicKey === 'string' && peer.publicKey.trim() !== '') {
-    return parsePublicKey(peer.publicKey)
+    return keys.parsePublicKey(peer.publicKey)
   }
   if (typeof peer.publicKeyFile === 'string' && peer.publicKeyFile.trim() !== '') {
-    return parsePublicKey(readFileSync(peer.publicKeyFile.trim(), 'utf8'))
+    return keys.parsePublicKey(readFileSync(peer.publicKeyFile.trim(), 'utf8'))
   }
   return undefined
 }
 
 /** The local identity, read without generating anything. */
 function localIdentity(receiver) {
-  const file = receiver.privateKeyFile ?? defaultKeyFile()
+  const file = receiver.privateKeyFile ?? keys.defaultKeyFile()
   let privateKey
   try {
     privateKey = createPrivateKey(readFileSync(file, 'utf8'))
@@ -121,10 +115,10 @@ function localIdentity(receiver) {
   }
   return {
     file,
-    publicKeyFile: publicKeyFileFor(file),
+    publicKeyFile: keys.publicKeyFileFor(file),
     privateKey,
     publicKeyBase64: Buffer.from(der).toString('base64url'),
-    fingerprint: fingerprintOfDer(der),
+    fingerprint: keys.fingerprintOfDer(der),
     mode,
   }
 }
@@ -344,7 +338,7 @@ async function diagnose({ peer, settings, receiver }) {
   } else if (peerFacts?.publicKey !== undefined) {
     let reported
     try {
-      reported = parsePublicKey(peerFacts.publicKey)
+      reported = keys.parsePublicKey(peerFacts.publicKey)
     } catch (error) {
       reported = undefined
       push('keys', false, `节点 /identity 的公钥无法解析：${String(error?.message ?? error)}`)
@@ -371,7 +365,7 @@ async function diagnose({ peer, settings, receiver }) {
   } else {
     const path = `${(peer.path ?? '/guild-remote/v1').replace(/\/+$/u, '')}/health`
     try {
-      const headers = signRequest({
+      const headers = keys.signRequest({
         nodeId: receiver.nodeId,
         privateKey: identity.privateKey,
         fingerprint: identity.fingerprint,

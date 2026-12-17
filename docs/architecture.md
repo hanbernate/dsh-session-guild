@@ -20,7 +20,8 @@
 
 | 模块 | 目录 | 职责 | 模块文档 |
 |---|---|---|---|
-| `shared` | `lib/shared/` | 跨实现复用的基础能力：宿主契约（只由实现使用）、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、节点注册表、SSE 链路与 inbox、渲染与重试 | [modules/shared.md](modules/shared.md) |
+| `shared` | `lib/shared/` | 被多个一级目录共同 import 的跨目录基础能力：宿主契约（只由实现使用）、路径、模型选择辅助、结构化记录块、ACL 与文件引用、信号、commissionClient 传输、结果投影/报告渲染与传输级重试 | [modules/shared.md](modules/shared.md) |
+| `runtime` | `lib/runtime/` | 插件实例的运行时组装层：配置、工作区、权限、内存 cache 与后台任务桥、节点注册表、SSE 链路与 inbox、鉴权与策略契约、blob、事件总线、随包 skill provider；由 `index.js` 组装，传入实现与工具 | [modules/runtime.md](modules/runtime.md) |
 | `contracts` | `lib/contracts/` | 实现注册表与 `sessionGuild` 服务、契约执行上下文、文件协议注册表与四个内置协议、三个内置实现的适配注册；工具入口通过它分派，不直接引用实现 | [contracts.md](contracts.md) |
 | `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_commission` 带动态生成的 `implementation`（默认 `local`），其余按记录的 `implementation` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
 | `local` | `lib/local/` | 本机工作区委托的工具实现与生命周期（会话归档级联）：创建普通会话、权限/模型、文件、回报任务与归档恢复 | [modules/local.md](modules/local.md) |
@@ -29,7 +30,7 @@
 
 `index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。`runtime` 初始化时
 创建 `host` 门面：`logger` 在初始化时捕获，其余宿主服务以 getter 形式在调用时查找；之后
-各模块只使用 `runtime.host`。旧实现为 HMR 跨实例结算而做的根上下文
+各模块只使用 `runtime.host`。`runtime` 的组成见 [modules/runtime.md](modules/runtime.md)。旧实现为 HMR 跨实例结算而做的根上下文
 （`Symbol.for('cordis.root')`）共享已移除：插件实例之间不共享状态，重载会重建 runtime
 与内存态。工具接收 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的
 文件清单、职责与边界见上表的模块文档。
@@ -96,7 +97,7 @@ apply(ctx, config)
 | guild-server 委托状态 | 由 Guild Server 持久化：`commissionId`、`Commission.group` / `Commission.access`、目标节点、轮次与状态；插件不复制，本节点只从 Session log、`POST /commissions` 状态查询与 `commission.reported` 推送观察 |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
 
-`lib/shared/cache.js` 的 `ensureClient` / `ensureCommissionSession` 负责重建；`guild_list_commissions`、
+`lib/runtime/cache.js` 的 `ensureClient` / `ensureCommissionSession` 负责重建；`guild_list_commissions`、
 `guild_collect`、`guild_append`、`guild_resume`、`guild_report` 都会先确保对应缓存。
 
 ### 为什么不持久化委托状态

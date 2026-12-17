@@ -9,7 +9,7 @@
 
 - **0.3.0-rc.1 / rc.2：兼容。** Cordis 升级到 4.0.0-rc.12 后根上下文改为 `ctx[Context.root]` 符号，
   普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；当时
-  `lib/shared/commission-jobs.js` 的 `receiversOf()` 读该属性，整个插件条目 `did not activate`、
+  `lib/runtime/commission-jobs.js` 的 `receiversOf()` 读该属性，整个插件条目 `did not activate`、
   7 个工具一个都不注册。rc.1 的修复是改读该符号，并在真实 rc.1 宿主上验证：条目正常激活、
   7 个工具全部注册。**该根解析后来已整体移除**：HMR 跨实例结算能力被放弃后，receiver map
   改为实例本地 `Map`，插件当前不读取 `ctx[Context.root]`，也不依赖任何应用根上下文。
@@ -101,11 +101,11 @@ Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路�
 ### <a id="030rc1"></a>0.3.0-rc.1 阻断与修复
 
 **现象**：`dsh web` 启动日志 `warning: 1 entry did not activate`，`session-guild (dsh-session-guild):
-Error: cannot get property "root" without inject`，调用栈指向 `lib/shared/commission-jobs.js` 的 `receiversOf()`。
+Error: cannot get property "root" without inject`，调用栈指向 `lib/runtime/commission-jobs.js` 的 `receiversOf()`。
 整个条目激活失败，7 个工具全部未注册（宿主没有 HTTP tool-list 端点，用诊断副本打印 `ctx.tools.getAll()` 确认）。
 
 **根因**：0.3.0-rc.1 把 vendored Cordis 升到 4.0.0-rc.12，根上下文只经 `ctx[Context.root]`（`Symbol.for('cordis.root')`）暴露，
-普通属性 `ctx.root` 被移除且读取时按“未 inject 的服务访问”抛错。插件全仓只有一处读取：`lib/shared/commission-jobs.js:53`
+普通属性 `ctx.root` 被移除且读取时按“未 inject 的服务访问”抛错。插件全仓只有一处读取：`lib/runtime/commission-jobs.js:53`
 `const scope = ctx?.root ?? ctx`。
 
 **最小修复**（不引入新包，只读 Cordis 4 的根符号）：
@@ -119,7 +119,7 @@ function rootScopeOf(ctx) {
 ```
 
 **后续变更（本分支当前状态）**：上述 `rootScopeOf` 与 `Symbol.for('cordis.root')` 槽位已在后续
-重构中移除；`lib/shared/commission-jobs.js` 现在只用实例本地的 receiver `Map`，HMR 重载会丢掉
+重构中移除；`lib/runtime/commission-jobs.js` 现在只用实例本地的 receiver `Map`，HMR 重载会丢掉
 旧实例的结算句柄。下面的验证记录描述的是 0.3.0-rc.1 当时的修复，不代表当前实现。
 
 **宿主变化**：0.3.0-rc.1 删除了 `tools.resolve/executable` 与按 step 的工具可见性。

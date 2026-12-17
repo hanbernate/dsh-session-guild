@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { createBlobStore } from '../lib/shared/blobs.js'
+import { createBlobStore } from '../lib/runtime/blobs.js'
 import { loadOrCreateIdentity } from '../lib/shared/keys.js'
 import { guildServerTarget } from '../lib/guild-server/client.js'
 

@@ -182,7 +182,7 @@ no `protocol` field, and the Guild Server generates the `commissionId`; idempote
 `lib/local/tools/`, `lib/p2p/tools/` (the four direct routes plus
 append/resume/cancel) and `lib/guild-server/tools/` (the guild-api v1
 contract); `lib/tools/*` are the public entry tools that dispatch, and shared
-dependencies live in `lib/shared/`. The receiving side of a guild-server commission
+dependencies live in `lib/shared/` and `lib/runtime/`. The receiving side of a guild-server commission
 opens the same `/events` stream and handles `commission.assigned`, `commission.appended`,
 `commission.resumed` and `blob.uploaded`; it reports only through
 `POST /commissions/{commissionId}/report`.

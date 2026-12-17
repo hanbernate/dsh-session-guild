@@ -291,7 +291,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 
 ## 随包技能
 
-插件的 `apply` 在挂载工具之前还会挂载随包 skill：[lib/shared/skills.js](../../lib/shared/skills.js)
+插件的 `apply` 在挂载工具之前还会挂载随包 skill：[lib/runtime/skills.js](../../lib/runtime/skills.js)
 的 `mountGuildSkills(ctx)` 通过 `ctx.inject(['skills'])` 等技能服务就绪后注册一个
 provider，三个 `SKILL.md`（`guild-workflow`、`guild-remote`、`guild-receive`）
 随包发布、不复制到 skills 目录；插件禁用时 provider 一并移除，profile 没有

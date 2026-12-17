@@ -10,7 +10,7 @@
  *   through the implementation registry in `lib/contracts/`.
  * - `lib/shared/*` holds the dependencies those implementations share.
  * - `lib/tools/register.js` owns the tool set and its registration lifecycle.
- * - `lib/shared/skills.js` owns the bundled skills (`guild-workflow`, `guild-remote`,
+ * - `lib/runtime/skills.js` owns the bundled skills (`guild-workflow`, `guild-remote`,
  *   `guild-receive`): they ship inside this package and are registered on
  *   `ctx.skills` at apply time, so installing the plugin installs the guidance
  *   and disabling it removes the guidance again.
@@ -21,7 +21,7 @@
  *   bundled extensions registered there.
  * - `lib/p2p/*` is the direct plugin↔plugin implementation (routes, ledger,
  *   receiver); `lib/guild-server/*` is the guild-api implementation; HTTP/SSE
- *   transport, push inbox and auth/policy live in `lib/shared/*`.
+ *   transport, push inbox and auth/policy live in `lib/runtime/*`.
  * - `lib/tools/register.js` owns the tool set and the mount/event subscriptions.
  *
  * State model (see docs/architecture.md):
@@ -36,7 +36,7 @@
  *   `guild.report` block with the round and summary, and only a legacy
  *   `prompt`-delivered report is also a `report:<commissionId>` (or `:r<n>`) user
  *   message. Rebuild folds these blocks in message order.
- * - `lib/shared/cache.js` keeps the records in memory and rebuilds them on demand
+ * - `lib/runtime/cache.js` keeps the records in memory and rebuilds them on demand
  *   after a restart from `Session.deriveMessages()` — no log scan.
  * - Commission status is independent of the agent Session's state: `in_progress`
  *   until the agent's model calls `guild_report`, even when it is
@@ -58,27 +58,27 @@
  */
 
 import { sessionState } from './lib/shared/compat.js'
-import { normalizeConfig } from './lib/shared/config.js'
+import { normalizeConfig } from './lib/runtime/config.js'
 import { createModels } from './lib/shared/models.js'
-import { createPermissions } from './lib/shared/permissions.js'
+import { createPermissions } from './lib/runtime/permissions.js'
 import { createRegistration, mountQuestTools } from './lib/tools/register.js'
 import { createSessions } from './lib/shared/sessions.js'
-import { mountGuildSkills } from './lib/shared/skills.js'
-import { createCommissionCache } from './lib/shared/cache.js'
-import { createEventBus } from './lib/shared/bus.js'
-import { createPeerInbox } from './lib/shared/inbox.js'
+import { mountGuildSkills } from './lib/runtime/skills.js'
+import { createCommissionCache } from './lib/runtime/cache.js'
+import { createEventBus } from './lib/runtime/bus.js'
+import { createPeerInbox } from './lib/runtime/inbox.js'
 import { loadOrCreateIdentity } from './lib/shared/keys.js'
-import { defaultBlobDir, createBlobStore } from './lib/shared/blobs.js'
+import { defaultBlobDir, createBlobStore } from './lib/runtime/blobs.js'
 import { P2PQuestLedger, defaultLedgerFile } from './lib/p2p/ledger.js'
-import { createPeers } from './lib/shared/peers.js'
+import { createPeers } from './lib/runtime/peers.js'
 import { directTarget } from './lib/p2p/routes.js'
 import { guildServerTarget } from './lib/guild-server/client.js'
-import { createAuthProvider } from './lib/shared/auth.js'
-import { createPermissionPolicy } from './lib/shared/policy.js'
+import { createAuthProvider } from './lib/runtime/auth.js'
+import { createPermissionPolicy } from './lib/runtime/policy.js'
 import { createRemoteControl, mountRemoteControl } from './lib/p2p/receiver.js'
-import { createQuestJobs } from './lib/shared/commission-jobs.js'
+import { createQuestJobs } from './lib/runtime/commission-jobs.js'
 import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
-import { createWorkspaces } from './lib/shared/workspaces.js'
+import { createWorkspaces } from './lib/runtime/workspaces.js'
 import { commitSignal } from './lib/shared/signals.js'
 import { createImplementationRegistry, createImplementationService } from './lib/contracts/registry.js'
 import { createFileProtocolContext, createImplementationContext } from './lib/contracts/context.js'
@@ -128,7 +128,7 @@ function createHost(ctx) {
 /**
  * Wire the shared helpers once per plugin instance.
  * @param {import('@deepseek-ai/cordis').Context} ctx - Host plugin context.
- * @param {import('./lib/shared/config.js').DEFAULTS} settings - Normalized row config.
+ * @param {import('./lib/runtime/config.js').DEFAULTS} settings - Normalized row config.
  */
 function createRuntime(ctx, settings) {
   const host = createHost(ctx)

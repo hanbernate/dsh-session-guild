@@ -381,10 +381,10 @@ skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错�
 ## 4. 鉴权与权限契约（独立于传输）
 
 ```
-lib/shared/contracts.js   GuildPrincipal / PermissionRequest / PermissionDecision / AuthProvider / PermissionPolicy
+lib/runtime/contracts.js  GuildPrincipal / PermissionRequest / PermissionDecision / AuthProvider / PermissionPolicy
 lib/shared/keys.js        ed25519/rsa 密钥、签名、验签、nonce 缓存（node:crypto）
-lib/shared/auth.js        SignedRequestAuth（唯一的鉴权 provider，Ed25519/RSA-PSS 签名请求）
-lib/shared/policy.js      RemoteCatalogPolicy（远端目录 + 默认权限）
+lib/runtime/auth.js       SignedRequestAuth（唯一的鉴权 provider，Ed25519/RSA-PSS 签名请求）
+lib/runtime/policy.js     RemoteCatalogPolicy（远端目录 + 默认权限）
 ```
 
 receiver 路由只做三段：`authn → policy → operation`。
@@ -520,7 +520,7 @@ plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{i
 `POST /commissions/status`、append/resume/cancel，客户端仍 mint `commissionId`）；
 `lib/guild-server/tools/` 是 guild-api v1（`POST /availableNodes`、`POST /commissions/publish`、
 `POST /commissions` 单条/批量查询、append/resume/report，统一解信封）。`lib/tools/*` 是入口
-工具，按记录的 `implementation` 字段委派给注册表解析出的实现；共用的依赖与传输在 `lib/shared/*`。
+工具，按记录的 `implementation` 字段委派给注册表解析出的实现；共用的依赖与传输在 `lib/shared/*` 与 `lib/runtime/*`。
 接收方通过同一条 `/events` 长连接收到 Guild Server 的 `commission.assigned` / `commission.appended` /
 `commission.resumed` / `blob.uploaded`，并只通过 `POST /commissions/{commissionId}/report` 上行回报。
 

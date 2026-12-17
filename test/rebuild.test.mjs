@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createCommissionCache } from '../lib/shared/cache.js'
+import { createCommissionCache } from '../lib/runtime/cache.js'
 
 function userText(text) {
   return { role: 'user', content: [{ type: 'text', text }] }

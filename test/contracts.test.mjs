@@ -11,7 +11,7 @@ import { createImplementationContext } from '../lib/contracts/context.js'
 import { createFileProtocolRegistry } from '../lib/contracts/file-protocols.js'
 import { exportFileWithProtocol, pullFileSource } from '../lib/shared/file-flow.js'
 import { commissionRecord } from '../lib/shared/records.js'
-import { createCommissionCache } from '../lib/shared/cache.js'
+import { createCommissionCache } from '../lib/runtime/cache.js'
 
 function registerBuiltinPublish(registry) {
   for (const implementation of Object.values(BUILTIN_IMPLEMENTATIONS)) {

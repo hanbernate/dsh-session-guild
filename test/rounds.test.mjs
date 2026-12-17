@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { createCommissionCache } from '../lib/shared/cache.js'
+import { createCommissionCache } from '../lib/runtime/cache.js'
 
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },

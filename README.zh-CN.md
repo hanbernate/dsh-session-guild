@@ -145,7 +145,7 @@ guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（
 `nodeId/remoteId` 路由键。
 按实现拆成三套工具：`lib/local/tools/`（本机）、`lib/p2p/tools/`（直连四路由 +
 append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`lib/tools/*`
-是公开入口工具，按实现分派；共享依赖在 `lib/shared/`。Guild Server 的接收方用同一条
+是公开入口工具，按实现分派；共享依赖在 `lib/shared/` 与 `lib/runtime/`。Guild Server 的接收方用同一条
 `/events` 处理 `commission.assigned`、`commission.appended`、`commission.resumed`、`blob.uploaded`，
 并只通过 `POST /commissions/{commissionId}/report` 回报。
 `guild_publish_commission` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
@@ -333,7 +333,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   `ctx.webServer` 或 `receiver.listen`；commissionClient 需要 `sessionController`。
 - **官方远程鉴权尚未接入。** 当前实现 `SignedRequestAuth`（Ed25519 或 RSA
   签名请求，私钥不出本机、节点只存公钥）；鉴权/权限契约已独立在
-  `lib/shared/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
+  `lib/runtime/contracts.js`，接入官方远程鉴权时只需新增 `AuthProvider`，工具与协议不变。
 - **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <node>` 的 `<node>` 取
   `remote[]` / `guildServer[]` 合并列表里的 id 或显示名（省略时取第一个），按
   config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见

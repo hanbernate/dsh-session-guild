@@ -32,7 +32,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isIP } from 'node:net'
 
-import { normalizeConfig } from '../lib/shared/config.js'
+import { normalizeConfig } from '../lib/runtime/config.js'
 import {
   defaultKeyFile,
   fingerprintOfDer,

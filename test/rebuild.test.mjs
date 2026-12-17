@@ -110,9 +110,9 @@ test('agent cache rebuilds from the delivered commission block and report result
     ],
   }
 
-  await cache.ensureCommissionSession(session)
+  await cache.ensureAgent(session)
 
-  const record = cache.byCommissionSession('S2')
+  const record = cache.byAgent('S2')
   assert.equal(record.id, 'q-1')
   assert.equal(record.clientSessionId, 'S1')
   assert.equal(record.workspacePath, '/ws/beta')
@@ -220,9 +220,9 @@ test('forked sessions are skipped instead of inheriting the parent commissions',
     ],
   }
   await cache.ensureClient(forked)
-  await cache.ensureCommissionSession(forked)
+  await cache.ensureAgent(forked)
   assert.deepEqual(cache.byClient('S9'), [])
-  assert.equal(cache.byCommissionSession('S9'), undefined)
+  assert.equal(cache.byAgent('S9'), undefined)
 })
 
 test('a compacted-away publish result still yields a minimal completed record', async () => {
@@ -250,7 +250,7 @@ test('a compacted-away publish result still yields a minimal completed record', 
 test('hosts without derived messages rebuild nothing instead of throwing', async () => {
   const cache = createCommissionCache()
   await cache.ensureClient({ id: 'S1' })
-  await cache.ensureCommissionSession({ id: 'S2' })
+  await cache.ensureAgent({ id: 'S2' })
   assert.deepEqual(cache.byClient('S1'), [])
-  assert.equal(cache.byCommissionSession('S2'), undefined)
+  assert.equal(cache.byAgent('S2'), undefined)
 })

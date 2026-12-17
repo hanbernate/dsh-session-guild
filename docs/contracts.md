@@ -101,7 +101,7 @@ ctx.sessionGuild = {
 | `kind` / `label` | 当前实现的稳定标识与模型标签 |
 | `host` | 宿主服务软查询（与内置实现使用同一套宿主契约） |
 | `workspaces` / `sessions` / `permissions` / `models` | 共享的工作区、会话、权限、模型辅助能力 |
-| `commissions` | 委托记录操作：`get` / `all` / `byClient` / `byCommissionSession` / `ensureClient` / `ensureCommissionSession` / `add` / `patch` / `replace` |
+| `commissions` | 委托记录操作：`get` / `all` / `byClient` / `byAgent` / `ensureClient` / `ensureAgent` / `add` / `patch` / `replace` |
 | `commissionJobs` | 后台回报任务桥 |
 | `signals` | `commit`（永不中止）与 `turn`（跟随调用方 turn） |
 | `files` | 文件源解析与 staging 辅助：`resolveSources`、`stageSources`、`fileLimitsOf`、`filesSummary`、`fallbackFileLines`；`exportFile(protocol, source, options?)` 通过注册的文件协议把本地源导出一个文件位置引用 |

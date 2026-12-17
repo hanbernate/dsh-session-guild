@@ -97,7 +97,7 @@ apply(ctx, config)
 | guild-server 委托状态 | 由 Guild Server 持久化：`commissionId`、`Commission.group` / `Commission.access`、目标节点、轮次与状态；插件不复制，本节点只从 Session log、`POST /commissions` 状态查询与 `commission.reported` 推送观察 |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
 
-`lib/runtime/cache.js` 的 `ensureClient` / `ensureCommissionSession` 负责重建；`guild_list_commissions`、
+`lib/runtime/cache.js` 的 `ensureClient` / `ensureAgent` 负责重建；`guild_list_commissions`、
 `guild_collect`、`guild_append`、`guild_resume`、`guild_report` 都会先确保对应缓存。
 
 ### 为什么不持久化委托状态

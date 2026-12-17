@@ -557,15 +557,15 @@ test('G5: the agent cache folds delivered commission blocks and report results p
       { role: 'tool', toolCallId: 't2', content: [blockOf(reportBlock({ round: 2, summary: '第二轮' }))] },
     ],
   }
-  await cache.ensureCommissionSession(session)
-  const record = cache.byCommissionSession('S2')
+  await cache.ensureAgent(session)
+  const record = cache.byAgent('S2')
   assert.equal(record.status, 'completed')
   assert.equal(record.round, 2)
   assert.equal(record.summary, '第二轮')
 
   // Without the last report, the delivered round-2 block leaves it open.
   const open = createCommissionCache()
-  await open.ensureCommissionSession({
+  await open.ensureAgent({
     id: 'S2',
     inheritedEventCount: 0,
     deriveMessages: () => [
@@ -574,9 +574,9 @@ test('G5: the agent cache folds delivered commission blocks and report results p
       { role: 'user', content: [blockOf(questBlock({ round: 2, jobId: 'j2' }))] },
     ],
   })
-  assert.equal(open.byCommissionSession('S2').status, 'in_progress')
-  assert.equal(open.byCommissionSession('S2').round, 2)
-  assert.equal(open.byCommissionSession('S2').jobId, 'j2')
+  assert.equal(open.byAgent('S2').status, 'in_progress')
+  assert.equal(open.byAgent('S2').round, 2)
+  assert.equal(open.byAgent('S2').jobId, 'j2')
 })
 
 test('G5: prompt-delivery completion is rebuilt from the per-round request id', async () => {

@@ -88,9 +88,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   之后附加，不在 `output.schema` 里；`Session.deriveMessages()`
   仍从该块重建 cache，因此 `implementation`、`clientSessionId`、`workspacePath`、`round`、
   `delivery`、`remote`、`extra` 等字段没有真正消失，只是不再作为 commissionClient 可见的返回字段。
-- **用户向说明**：`guild_publish_commission` / `guild_append` 的 `output.render` 只返回结果对象的
-  紧凑 JSON，不生成插件的自然语言回执；模型需要在自己的回复里用用户语言说明委托 id、目标工作区、
-  文件、回报任务和 `notes` 等结果，不要把 JSON 原样当作给用户的摘要。
+- **结果渲染**：所有工具的 `output.render` 都按[项目规范](../conventions.md)返回可选的提示文本块和必有的结果对象紧凑 JSON 块（提示块在前，JSON 块在后）；提示块只用于 JSON 本身表达不了的模型提示，不把 JSON 字段翻译成自然语言，也不生成插件的自然语言回执。模型需要在自己的回复里用用户语言说明委托 id、目标工作区、文件、回报任务和 `notes` 等结果，不要把 JSON 原样当作给用户的摘要。
 - **ACL 与 sandbox 权限是两套概念。** `group` 是接收 ACL 组（可省略；server 解析为
   owner 主 group，响应/状态返回有效值；owner 无主 group 或歧义时由 server 要求显式
   指定）。`access` 默认 750（owner rwx / 有效 group r-x / other ---）；直连没有 group，
@@ -225,7 +223,8 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   `location.extra` 由协议实现定义，工具不校验。
 - 输出是 agent 侧的动作回执：`{ delivered, delivery, settled, to, commissionId, round, outcome,
   note?, files?, artifacts? }`，不是 `Commission`，也不包在 `{ commission }` 里；`note`
-  仍是单个字符串。
+  仍是单个字符串。工具结果是该对象的 JSON；`guild.report` 持久化记录块由 `projectContent`
+  追加在结果之后。远端 `artifacts` 存在时，JSON 前会带一条“文件未跨机传输”的提示文本块。
 - 只有收到过委托的 commissionSession 可以回报。
 - **一轮一次**：同一轮重复回报会被拒绝。`guild_append` 开的下一轮可以再报一次。
 - **按委托正文的回报要求执行。** 如果 `commission` 要求先给用户确认，就把摘要与待确认事项
@@ -265,6 +264,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   `Commission` 结构，不再返回数组。
 - 回报内容放在可选的 `report` 字段里，结构与其它地方的 report 值一致：
   `{ commissionId, round, outcome, summary?, artifacts?, files? }`。
+- 远端节点的 `report` 带 `artifacts` 时，结果 JSON 前会带一条“文件未跨机传输”的提示文本块。
 - 不等待、不轮询、不开启 turn：`completed`/`declined` 带 `report`，`in_progress` 表示
   本轮回报还没到；commissionSession 在执行或等确认时也是 `in_progress`，这是正常状态，不是失败。
 - 冷读历史页时按轮次取最新一条 `guild.report`；只有旧轮回报时不会把新轮置为
@@ -310,8 +310,9 @@ skill registry 时只打一条警告，工具仍照常工作。
 ## 工具实现
 
 `lib/tools/` 是入口层：公开定义（`name` / `description` / `parameters`）、参数与
-记录校验、按 `lib/contracts/` 注册表分派；`output.render` 的纯函数独立放在
-`lib/tools/render.js`，并由 `test/render.test.mjs` 逐分支覆盖。本层不直接访问宿主
+记录校验、按 `lib/contracts/` 注册表分派；每个工具的 `render` 纯函数与工具定义
+放在同一文件，公共块构造在
+`lib/tools/render.js`，并由 `test/render.test.mjs` 逐分支覆盖。`render` 仅作为模块内导出供包内测试 import；`package.json` 的 `exports` 不暴露 `lib/tools/` 子路径，外部消费者不能通过包名访问。本层不直接访问宿主
 服务，实际工作由 `runtime` 与实现完成，工具之间不互相 import；内置实现
 分别在 [local.md](local.md)、[p2p.md](p2p.md)、
 [guild-server.md](guild-server.md)，它们由 `lib/contracts/builtins.js` 注册，注册契约见
@@ -324,7 +325,7 @@ skill registry 时只打一条警告，工具仍照常工作。
 | 文件 | 用途 |
 |---|---|
 | `lib/tools/register.js` | 工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 订阅，注册时机见上节。 |
-| `lib/tools/render.js` | 所有工具的 `output.render` 纯函数：工作区/委托列表、委托读取、恢复与回报文本，以及 publish/append 的结果 JSON；不依赖运行时，测试在 `test/render.test.mjs`。 |
+| `lib/tools/render.js` | render 辅助：构造可选的提示文本块 + 结果对象紧凑 JSON 块，以及共享的远端产物提示；各工具的 `render` 在各自 tool 文件中。 |
 | `lib/tools/list-workspaces.js` | 入口定义；调用所有提供 `listWorkspaces` 的实现并合并，`group` 只传给处理它的实现（内置中是 guild-server）。 |
 | `lib/tools/publish-commission.js` | 入口定义；按 `implementation` label 解析实现并调用其 `publish`；`cascadeArchive` 随该工具归档 commissionClient 的 commissionSession。 |
 | `lib/tools/list-commissions.js` | 入口定义；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 `notes`。 |

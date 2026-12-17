@@ -77,7 +77,18 @@ ctx.sessionGuild.listFileProtocols()
 - `guild-server` 实现无法得知实际授予的沙箱权限，因此不把请求的 `sandboxPermission` 当作已授予值返回。
 - 文件引用只有一个 `location: { protocol, extra? }`；`extra` 由文件协议实现自行定义，工具不校验。多备份、路由和失败处理都在协议实现内部完成。
 - 发布结果同样包含 `status` 与 `round`；幂等重放的状态写在 `notes`。
-- 第一段工具结果是结果对象的紧凑 JSON，包含 `commissionId` 等字段，不包含插件的自然语言回执；持久化记录 `{"kind":"guild.commission",…}` 由 `projectContent` 在 JSON 之后追加，不在 `output.schema` 中，供 Session 重建 cache。用户向说明由模型按用户语言生成。
+- 结果 JSON 包含公开结果的全部字段；持久化记录块（`guild.commission` / `guild.report`）不属于结果 JSON，由 `projectContent` 在渲染结果之后追加，不在 `output.schema` 中，供 Session 重建 cache。用户向说明由模型按用户语言生成。
+
+### 结果渲染（`output.render`）
+
+`output.render(args, value)` 只呈现已校验的公开结果，返回固定顺序的最多两个块：
+
+- **结果 JSON 文本块（必须）**：`{ type: 'text', text: JSON.stringify(value) }`。`value` 是通过 `output.schema` 校验的公开结果；模型直接消费这份 JSON，插件不得在结果里生成 JSON 字段的自然语言翻译、摘要、状态符号或回执。
+- **提示文本块（可选）**：位于 JSON 块之前，只用于 JSON 本身无法直接表达的模型提示，例如下一步动作、风险或限制说明、远端资源不可本地访问。不得把 JSON 字段改写成自然语言，也不得复述 JSON 已表达的事实；没有这类提示时省略。
+
+固定顺序为 `[提示文本块?, 结果 JSON 块]`。持久化记录块由 `projectContent` 追加在 `render` 的结果之后，不计入上述两个块，也不进入 `output.schema`。工具结果文本会同时进入模型上下文和 UI 卡片，因此这里的 JSON 是用户可见的权威结果；用户向摘要由模型生成。
+
+每个工具的 `render` 与工具定义放在同一个文件，并可作为模块内导出供包内测试按相对路径 import；`package.json` 的 `exports` 不暴露 `lib/tools/` 子路径，外部消费者不能通过包名导入这些函数。不要把 `render` 从包根重新导出。
 
 持久化记录：
 

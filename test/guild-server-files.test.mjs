@@ -463,11 +463,14 @@ function authFor(identity, nodeId) {
 
 async function runReport(fixture, sessionId, args) {
   const session = fixture.sessions.get(sessionId)
-  const value = await fixture.tools.get('guild_report').execute(args, fixture.exec(sessionId))
+  const tool = fixture.tools.get('guild_report')
+  const value = await tool.execute(args, fixture.exec(sessionId))
+  const rendered = tool.output.render(args, value)
+  const content = tool.projectContent({ arguments: args }, { isError: false, value, content: rendered }) ?? rendered
   session.messages.push({
     role: 'tool',
     toolCallId: `report-${session.messages.length}`,
-    content: fixture.tools.get('guild_report').output.render(args, value),
+    content,
   })
   return value
 }

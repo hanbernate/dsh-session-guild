@@ -1,27 +1,27 @@
 /**
- * The tool renderers are pure functions, so every output branch is covered
- * here without constructing a host or driving a commission.
+ * Tool renderers are pure functions, so every output branch is covered here
+ * without constructing a host or driving a commission.
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import {
-  renderAppend,
-  renderCollect,
-  renderListCommissions,
-  renderListWorkspaces,
-  renderPublishCommission,
-  renderReport,
-  renderResume,
-} from '../lib/tools/render.js'
+import { render as renderAppend } from '../lib/tools/append.js'
+import { render as renderCollect } from '../lib/tools/collect.js'
+import { render as renderListCommissions } from '../lib/tools/list-commissions.js'
+import { render as renderListWorkspaces } from '../lib/tools/list-workspaces.js'
+import { render as renderPublishCommission } from '../lib/tools/publish-commission.js'
+import { createReportTool, render as renderReport } from '../lib/tools/report.js'
+import { render as renderResume } from '../lib/tools/resume.js'
 
-/** The single text block returned by a list/collect/resume renderer. */
-function text(blocks) {
-  assert.equal(blocks.length, 1)
-  assert.equal(blocks[0].type, 'text')
-  return blocks[0].text
+const reportTool = createReportTool({})
+
+/** Assert the result JSON is the last block and return the parsed value. */
+function resultJson(blocks) {
+  const last = blocks.at(-1)
+  assert.equal(last?.type, 'text')
+  return JSON.parse(last.text)
 }
 
-test('renderListWorkspaces renders local, remote and node rows', () => {
+test('renderListWorkspaces returns only the result JSON', () => {
   const value = {
     workspaces: [
       { id: 'w-a', title: 'alpha', path: '/ws/a', current: true, implementation: 'local' },
@@ -34,47 +34,28 @@ test('renderListWorkspaces renders local, remote and node rows', () => {
       groups: ['render-team', 'ops'],
       implementation: 'guild-server',
     }],
+    implementations: [{ implementation: 'local', kind: 'local' }],
   }
-  assert.equal(text(renderListWorkspaces({}, value)),
-    '* [本机] alpha → /ws/a\n'
-    + '- [WinBox] video (winbox/v-video)\n'
-    + '\n远端节点：\n'
-    + '- WinBox (winbox) https://winbox.example [guild-server]，组：render-team、ops')
+  const blocks = renderListWorkspaces({}, value)
+  assert.equal(blocks.length, 1)
+  assert.deepEqual(resultJson(blocks), value)
 })
 
-test('renderListWorkspaces reports local errors, empty lists and bare nodes', () => {
-  assert.equal(text(renderListWorkspaces({}, { workspaces: [] })), '没有已注册的工作区。')
-  assert.equal(
-    text(renderListWorkspaces({}, {
-      localError: 'no registry',
-      workspaces: [{ id: 'w', title: 'third', current: false, implementation: 'p2p' }],
-    })),
-    '本机工作区不可用：no registry\n\n- [p2p] third',
-  )
-  assert.equal(
-    text(renderListWorkspaces({}, {
-      workspaces: [],
-      nodes: [{ id: 'n', name: 'N', url: 'https://n.example' }],
-    })),
-    '没有已注册的工作区。\n\n远端节点：\n- N (n) https://n.example',
-  )
+test('renderListWorkspaces does not translate an empty list', () => {
+  const value = { workspaces: [], localError: 'no registry' }
+  const blocks = renderListWorkspaces({}, value)
+  assert.equal(blocks.length, 1)
+  assert.deepEqual(resultJson(blocks), value)
 })
 
 test('renderPublishCommission serializes the result as compact JSON', () => {
   const value = { commission: { commissionId: 'c1', status: 'in_progress' } }
-  assert.deepEqual(renderPublishCommission({}, value), [{ type: 'text', text: JSON.stringify(value) }])
+  const blocks = renderPublishCommission({}, value)
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].text, JSON.stringify(value))
 })
 
-test('renderAppend serializes the result as compact JSON', () => {
-  const value = { commission: { commissionId: 'c1', status: 'in_progress' }, delivered: true }
-  assert.deepEqual(renderAppend({}, value), [{ type: 'text', text: JSON.stringify(value) }])
-})
-
-test('renderListCommissions returns a stable empty message', () => {
-  assert.equal(text(renderListCommissions({}, { commissions: [] })), '当前没有委托。')
-})
-
-test('renderListCommissions names provider, model and reasoningEffort directly', () => {
+test('renderListCommissions keeps commissionId and all public fields in JSON', () => {
   const value = {
     commissions: [{
       commissionId: 'c1',
@@ -89,36 +70,19 @@ test('renderListCommissions names provider, model and reasoningEffort directly',
       access: { owner: 'rwx', group: 'r-x', other: '---' },
     }],
   }
-  assert.equal(text(renderListCommissions({}, value)),
-    '✔ 评审 diff → beta @winbox（已完成，第 2 轮，'
-    + '模型 provider=opencode-go，model=deepseek-v4.1-flash，reasoningEffort=high，'
-    + '2 个文件，ACL render-team/rwxr-x---）')
+  const blocks = renderListCommissions({}, value)
+  assert.equal(blocks.length, 1)
+  assert.deepEqual(resultJson(blocks), value)
 })
 
-test('renderListCommissions marks states and omits an absent selection effort', () => {
-  const value = {
-    commissions: [
-      {
-        commissionId: 'c1', title: '等待', workspace: 'beta', status: 'in_progress', round: 1,
-        extra: { node: 'renderbox' },
-      },
-      {
-        commissionId: 'c2', title: '拒绝', workspace: 'beta', status: 'declined', round: 1,
-        archived: true, running: true,
-      },
-      {
-        commissionId: 'c3', title: '失败', workspace: 'beta', status: 'failed', round: 1,
-        selection: { provider: 'opencode-go', model: 'mimo-v2.6-flash' },
-      },
-    ],
-  }
-  assert.equal(text(renderListCommissions({}, value)),
-    '◌ 等待 → beta @renderbox（等待中）\n'
-    + '✕ 拒绝 → beta（已拒绝，已归档，执行中）\n'
-    + '◌ 失败 → beta（失败，模型 provider=opencode-go，model=mimo-v2.6-flash）')
+test('renderListCommissions does not translate an empty list', () => {
+  const value = { commissions: [] }
+  const blocks = renderListCommissions({}, value)
+  assert.equal(blocks.length, 1)
+  assert.deepEqual(resultJson(blocks), value)
 })
 
-test('renderCollect renders a remote report with files, artifacts and notes', () => {
+test('renderCollect returns only JSON for local artifacts', () => {
   const value = {
     commission: {
       commissionId: 'c1',
@@ -126,7 +90,6 @@ test('renderCollect renders a remote report with files, artifacts and notes', ()
       workspace: 'beta',
       status: 'completed',
       round: 2,
-      extra: { nodeName: 'winbox' },
       jobId: 'job-1',
       notes: ['注意一', '注意二'],
     },
@@ -139,36 +102,48 @@ test('renderCollect renders a remote report with files, artifacts and notes', ()
       artifacts: [{ path: '/tmp/out.txt', artifactLine: '/tmp/out.txt（5 B）' }],
     },
   }
-  assert.equal(text(renderCollect({}, value)),
-    '✔ 评审 → [winbox] beta（completed，第 2 轮）\n'
-    + 'job: job-1\n'
-    + '回传文件：a.txt [local]（10 B）\n'
-    + '完成\n'
-    + '交付产物（远端节点「winbox」上的路径，文件未跨机传输）：\n'
-    + '- /tmp/out.txt（5 B）\n'
-    + '注意：注意一；注意二')
+  const blocks = renderCollect({}, value)
+  assert.equal(blocks.length, 1)
+  assert.deepEqual(resultJson(blocks), value)
 })
 
-test('renderCollect skips absent fields and labels local artifacts', () => {
+test('renderCollect prepends a remote artifact hint before the JSON', () => {
   const value = {
-    commission: { commissionId: 'c1', title: '运行中', workspace: 'beta', status: 'in_progress', round: 1 },
+    commission: {
+      commissionId: 'c1',
+      title: '评审',
+      workspace: 'beta',
+      status: 'completed',
+      round: 1,
+      extra: { nodeName: 'winbox' },
+    },
     report: {
       commissionId: 'c1',
       round: 1,
       outcome: 'completed',
       summary: '完成',
-      artifacts: [{ path: '/tmp/a', artifactLine: '/tmp/a（2 B）' }],
+      artifacts: [{ path: '/tmp/out.txt', artifactLine: '/tmp/out.txt（5 B）' }],
     },
   }
-  assert.equal(text(renderCollect({}, value)),
-    '◌ 运行中 → beta（in_progress）\n'
-    + '完成\n'
-    + '交付产物（本机路径）：\n'
-    + '- /tmp/a（2 B）')
+  const blocks = renderCollect({}, value)
+  assert.equal(blocks.length, 2)
+  assert.match(blocks[0].text, /远端机器/)
+  assert.match(blocks[0].text, /文件未跨机传输/)
+  assert.deepEqual(resultJson(blocks), value)
 })
 
-test('renderResume renders empty and restored rows', () => {
-  assert.equal(text(renderResume({}, { resumed: [] })), '没有需要继续的委托。')
+test('renderAppend serializes the result as compact JSON', () => {
+  const value = { commission: { commissionId: 'c1', status: 'in_progress' }, delivered: true }
+  const blocks = renderAppend({}, value)
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].text, JSON.stringify(value))
+})
+
+test('renderResume returns the result JSON for empty and restored lists', () => {
+  const empty = renderResume({}, { resumed: [] })
+  assert.equal(empty.length, 1)
+  assert.deepEqual(resultJson(empty), { resumed: [] })
+
   const value = {
     resumed: [
       {
@@ -183,13 +158,13 @@ test('renderResume renders empty and restored rows', () => {
       },
     ],
   }
-  assert.equal(text(renderResume({}, value)),
-    'c1 评审（已从归档恢复，已发送继续指令，n1；n2）\n'
-    + 'c2（保持原会话，未发送继续指令）')
+  const blocks = renderResume({}, value)
+  assert.equal(blocks.length, 1)
+  assert.deepEqual(resultJson(blocks), value)
 })
 
-test('renderReport renders the prompt receipt and durable report block', () => {
-  const blocks = renderReport({ summary: ' 已完成 ' }, {
+test('renderReport returns the result JSON without translating the receipt', () => {
+  const value = {
     delivered: true,
     delivery: 'prompt',
     settled: false,
@@ -197,83 +172,55 @@ test('renderReport renders the prompt receipt and durable report block', () => {
     commissionId: 'c1',
     round: 1,
     outcome: 'completed',
-  })
+    note: '任务已结束。',
+  }
+  const blocks = renderReport({ summary: ' 已完成 ' }, value)
+  assert.equal(blocks.length, 1)
+  assert.deepEqual(resultJson(blocks), value)
+})
+
+test('renderReport prepends only the remote artifact hint', () => {
+  const value = {
+    delivered: true,
+    delivery: 'remote',
+    settled: false,
+    to: 'S1',
+    commissionId: 'c1',
+    round: 2,
+    outcome: 'completed',
+    artifacts: [{ path: '/tmp/out', artifactLine: '/tmp/out' }],
+  }
+  const blocks = renderReport({ summary: '第二轮完成' }, value)
   assert.equal(blocks.length, 2)
-  assert.equal(blocks[0].type, 'text')
-  assert.equal(blocks[0].text, '摘要已作为消息投递给委托会话 S1，本轮委托已标记为 completed。')
-  assert.deepEqual(JSON.parse(blocks[1].text), {
+  assert.match(blocks[0].text, /远端机器/)
+  assert.match(blocks[0].text, /文件未跨机传输/)
+  assert.deepEqual(resultJson(blocks), value)
+})
+
+test('guild_report projectContent appends the durable record block', () => {
+  const tool = reportTool
+  const args = { summary: ' 已完成 ' }
+  const value = {
+    delivered: true,
+    delivery: 'prompt',
+    settled: false,
+    to: 'S1',
+    commissionId: 'c1',
+    round: 1,
+    outcome: 'completed',
+    artifacts: [{ path: '/tmp/out', artifactLine: '/tmp/out（5 B）' }],
+  }
+  const rendered = tool.output.render(args, value)
+  const content = tool.projectContent({ arguments: args }, { isError: false, value, content: rendered })
+  assert.equal(content.length, rendered.length + 1)
+  const record = JSON.parse(content.at(-1).text)
+  assert.deepEqual(record, {
     kind: 'guild.report',
     commissionId: 'c1',
     round: 1,
     outcome: 'completed',
     summary: '已完成',
+    artifacts: [{ path: '/tmp/out', artifactLine: '/tmp/out' }],
   })
-})
-
-test('renderReport renders a settled job with artifacts and the next round', () => {
-  const blocks = renderReport({ summary: '第二轮完成' }, {
-    delivered: true,
-    delivery: 'job',
-    settled: true,
-    to: 'S1',
-    commissionId: 'c1',
-    round: 2,
-    outcome: 'completed',
-    jobId: 'job-1',
-    artifacts: [{ path: '/tmp/out', artifactLine: '/tmp/out（5 B）' }],
-  })
-  assert.equal(blocks[0].text,
-    '摘要已交给委托会话 S1 的后台任务 job-1，第 2 轮委托已标记为 completed。\n'
-    + '交付产物（本机路径）：\n'
-    + '- /tmp/out（5 B）')
-  const record = JSON.parse(blocks[1].text)
-  assert.equal(record.kind, 'guild.report')
-  assert.equal(record.round, 2)
-  assert.equal(record.outcome, 'completed')
-  assert.equal(record.summary, '第二轮完成')
-  assert.equal(record.artifacts[0].path, '/tmp/out')
-})
-
-test('renderReport names declined, remote and ledger delivery modes', () => {
-  const declined = renderReport({ summary: ' 无法执行 ' }, {
-    delivery: 'prompt',
-    to: 'S1',
-    commissionId: 'c1',
-    round: 2,
-    outcome: 'declined',
-  })
-  assert.equal(declined[0].text, '已把拒绝结果（第 2 轮）交给 S1：无法执行')
-  assert.equal(JSON.parse(declined[1].text).outcome, 'declined')
-
-  const remote = renderReport({ summary: '完成' }, {
-    delivery: 'remote',
-    to: 'S1',
-    commissionId: 'c1',
-    round: 1,
-    outcome: 'completed',
-    note: '链路正常。',
-  })
-  assert.equal(remote[0].text,
-    '摘要已记录到本机委托账本（远端委托 c1），commissionClient 会通过链路或对账读取。链路正常。')
-
-  const ledger = renderReport({ summary: '完成' }, {
-    delivery: 'job',
-    to: 'S1',
-    commissionId: 'c1',
-    round: 1,
-    outcome: 'completed',
-    note: '任务已结束。',
-  })
-  assert.equal(ledger[0].text,
-    '摘要已记录到委托账本（commissionAgent c1），委托会话没有活跃的接收任务；任务已结束。它下次用 guild_collect 即可读到。')
-
-  const remoteArtifacts = renderReport({ summary: '完成' }, {
-    delivery: 'remote',
-    to: 'S1',
-    commissionId: 'c1',
-    round: 1,
-    outcome: 'completed',
-    artifacts: [{ path: '/tmp/r', artifactLine: '/tmp/r（1 B）' }],
-  })
-  assert.match(remoteArtifacts[0].text, /交付产物（远端机器上的路径，文件未跨机传输）：/)
+  assert.equal(tool.projectContent({ arguments: args }, { isError: true, content: [] }), undefined)
 })

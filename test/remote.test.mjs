@@ -317,7 +317,8 @@ async function withTimeout(promise, ms = 4000) {
 /** Record the tool result the way the host would, so a cold read can find it. */
 function recordReport(receiver, session, args, value) {
   const tool = receiver.tools.get('guild_report')
-  const blocks = tool.output.render(args, value)
+  const rendered = tool.output.render(args, value)
+  const blocks = tool.projectContent({ arguments: args }, { isError: false, value, content: rendered }) ?? rendered
   session.messages.push({ role: 'tool', toolCallId: `report-${session.messages.length}`, content: blocks })
   return value
 }

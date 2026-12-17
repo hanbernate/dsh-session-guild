@@ -105,7 +105,7 @@ ctx.sessionGuild = {
 | `commissionJobs` | 后台回报任务桥 |
 | `signals` | `commit`（永不中止）与 `turn`（跟随调用方 turn） |
 | `files` | 文件源解析与 staging 辅助：`resolveSources`、`stageSources`、`fileLimitsOf`、`filesSummary`、`fallbackFileLines`；`exportFile(protocol, source, options?)` 通过注册的文件协议把本地源导出一个文件位置引用 |
-| `records` | 结构化记录构造与读取：`commissionLabel`、`commissionRecord`、`recordBlock`、`reportRecord`、`machineRecord`、`remoteRecord` |
+| `records` | 结构化记录构造与读取：`RECORD_KIND`（`guild.commission` / `guild.report`）、`commissionLabel`、`recordOf`（按 `kind` 分派构造）、`recordBlock`、`machineRecord`、`remoteRecord` |
 | `observeCommissionSession` | 本机 commissionSession 的归档/运行观测 |
 | `logger` | 插件日志 |
 

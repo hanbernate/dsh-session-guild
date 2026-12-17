@@ -10,7 +10,7 @@ import { BUILTIN_IMPLEMENTATIONS } from '../lib/contracts/constants.js'
 import { createImplementationContext } from '../lib/contracts/context.js'
 import { createFileProtocolRegistry } from '../lib/contracts/file-protocols.js'
 import { exportFileWithProtocol, pullFileSource } from '../lib/shared/file-flow.js'
-import { commissionRecord } from '../lib/shared/records.js'
+import { RECORD_KIND, recordOf } from '../lib/shared/records.js'
 import { createCommissionCache } from '../lib/runtime/cache.js'
 
 function registerBuiltinPublish(registry) {
@@ -198,6 +198,10 @@ test('implementation context stamps ownership and refuses to mutate another impl
   const runtime = { cache }
   const acme = createImplementationContext({ runtime, entry: { kind: 'acme', label: 'acme', description: '' } })
   const other = createImplementationContext({ runtime, entry: { kind: 'other', label: 'other', description: '' } })
+  assert.equal('commissionRecord' in acme.records, false)
+  assert.equal('reportRecord' in acme.records, false)
+  assert.equal(acme.records.RECORD_KIND.Report, 'guild.report')
+  assert.throws(() => acme.records.recordOf({ kind: 'unknown' }), /未知的 record 类型/)
 
   await acme.commissions.add({
     id: 'q-1',
@@ -226,7 +230,8 @@ test('implementation context stamps ownership and refuses to mutate another impl
 })
 
 test('implementation round-trips through the guild.commission block and a cold cache rebuild', async () => {
-  const block = commissionRecord({
+  const block = recordOf({
+    kind: RECORD_KIND.Commission,
     commissionId: 'q-target',
     clientSessionId: 'S1',
     commissionSessionId: 'S2',
@@ -258,7 +263,8 @@ test('implementation round-trips through the guild.commission block and a cold c
 
   // Old blocks have no implementation; the legacy inference remains the caller's
   // responsibility and must not invent an extension id.
-  const legacy = commissionRecord({
+  const legacy = recordOf({
+    kind: RECORD_KIND.Commission,
     commissionId: 'q-old',
     clientSessionId: 'S1',
     commissionSessionId: 'S2',

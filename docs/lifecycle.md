@@ -25,7 +25,7 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
 | `live` | sessions/agents 服务 | 无 |
 
 空闲、等权限、被中断、被归档的 commissionSession，委托仍是 `in_progress`。只有回报会完成
-委托；跨机委托的远端链路断开也不会改变状态（只加 note），恢复后由推送/对账补上。
+委托；跨机委托的远端链路断开也不会改变状态（只追加 `notes` 提示），恢复后由推送/对账补上。
 
 ## 委托流程
 
@@ -69,7 +69,7 @@ Host 会跳过 notice，结果由那次工具调用返回。
 接收任务找不到结算句柄时（重启、owner 释放、被终止、插件热重载，或宿主 `jobs` 服务
 被替换），第一步退化为"只记录"：状态与摘要写进 cache 和
 commissionSession 工具结果里的 `guild.report` 块，不推送任何消息；commissionClient 之后用
-`guild_collect` 读取（live 会话走派生消息，冷会话走历史页）。工具结果的 `note` 会区分
+`guild_collect` 读取（live 会话走派生消息，冷会话走历史页）。工具结果里 `commission.notes` 会区分
 「任务仍在运行、只是句柄丢了」（名额仍被占用，可 `job_kill` 释放）与「任务已不存在/
 已终止」。HMR 热重载会重建插件实例，receiver map 只存在于实例内存，重载后的新实例
 无法结算重载前登记的任务——这类委托同样走上面的“只记录 + `guild_collect` 补读”路径。
@@ -140,7 +140,7 @@ subagent 不出现在普通侧栏，委派时审批策略又被固定为 `never`
   Guild Server 另持久化一份委托状态；接收端的幂等账本与 blob 缓存只是传输缓存（见
   [architecture.md](architecture.md)）。
 - client 会话保存 `guild_publish_commission` / `guild_append` 结果里的 `guild.commission` 块
-  （含 `round`、`jobId`、`delivery`，本地委托带模型时还有 `selection`），以及旧式 prompt
+  （含 `round`、`jobId`、`delivery`、`extra`，本地委托带模型时还有 `selection`），以及旧式 prompt
   投递产生的 `report:<commissionId>`（或 `:r<n>`）+ `guild.report` 用户消息；agent
   会话保存每轮投递消息里的 `guild.commission` 块和 `guild_report` 结果里的 `guild.report`
   块（含 `round`、`outcome`、`summary`、`artifacts`、`files`，这是重启后补读的来源）。

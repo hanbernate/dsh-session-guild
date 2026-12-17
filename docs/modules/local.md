@@ -17,7 +17,7 @@
 | `lib/local/tools/list-workspaces.js` | 本机已注册工作区，标出调用会话的当前工作区；headless/remote-only 宿主可能没有本地 registry，失败返回 `localError` 而不是抛错，由入口判断是否致命。 |
 | `lib/local/tools/publish.js` | 在本机工作区创建 commissionSession，写入权限、选择模型、导出并拉取文件位置、cache 委托并投递需求。 |
 | `lib/local/tools/list-commissions.js` | 从 live commissionSession 刷新 cache 并报告 live 的归档/运行事实；不改变委托状态。 |
-| `lib/local/tools/collect.js` | 从 live 或冷 commissionSession 补读 cache 尚未见过的报告；缺失/过旧报告是 note，不是挂起。 |
+| `lib/local/tools/collect.js` | 从 live 或冷 commissionSession 补读 cache 尚未见过的报告；缺失/过旧报告写入 `commission.notes`，不是挂起。 |
 | `lib/local/tools/append.js` | 追加指令到本机 commissionSession；负责归档、controller、审批、文件位置等生命周期检查与轮次语义（`in_progress` 只 steering，`completed` 重开新一轮）。 |
 | `lib/local/tools/resume.js` | 用原 Session 恢复归档 commissionSession 并在原地唤醒；不重开轮次、不改状态、不登记回报任务。 |
 | `lib/local/tools/report.js` | 本机 commissionSession 把本轮摘要与文件位置（本机 `local` 协议）回报给本地 client 会话，并结算该轮后台任务；文件由接收方拉取暂存。 |

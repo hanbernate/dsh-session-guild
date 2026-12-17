@@ -500,13 +500,13 @@ Guild Server 的统一响应信封：
 | POST | `/availableNodes` | — | jsonbom 查询可用节点 + 嵌套工作区 |
 | POST | `/commissions` | 发布委托 | jsonbom 查询委托（替代 `/commissions/status`） |
 | POST | `/commissions/publish` | — | 发布委托 |
-| GET | `/commissions/{commissionId}?commissionSessionId=` | 单条状态/报告 | 无；单条读取也走 `POST /commissions`（取 `data.commissions[0]`） |
+| GET | `/commissions/{commissionId}` | 单条状态/报告 | 无；单条读取也走 `POST /commissions`（取 `data.commissions[0]`） |
 | POST | `/commissions/status` | 批量对账 | 无，改用 `POST /commissions` |
 | GET | `/events` | SSE：`ready`、`commission.reported` | SSE：`ready`、`commission.assigned`、`commission.appended`、`commission.resumed`、`blob.uploaded`、`commission.reported` |
 | POST | `/blobs` | 上传文件（空 body 签名） | 上传文件（空 body 签名；publish/append/report 的附件） |
 | GET | `/blobs/{digest}` | 下载调用方命名空间 | — |
 | GET | `/commissions/{commissionId}/blobs/{digest}` | — | 按 commission 读权限拉取该委托的附件 |
-| POST | `/commissions/{commissionId}/append` | 追加/开下一轮 | 追加/开下一轮（body 带 `commissionSessionId`） |
+| POST | `/commissions/{commissionId}/append` | 追加/开下一轮 | 追加/开下一轮（body 不带 `commissionSessionId`） |
 | POST | `/commissions/{commissionId}/resume` | 唤醒/恢复 | 唤醒/恢复（body 可为 `{}`） |
 | POST | `/commissions/{commissionId}/report` | — | 接收方回报一轮（`{round, status, summary, artifacts, files?}`，`data` 为 `{}`） |
 
@@ -516,13 +516,18 @@ guild-server 共 10 个端点：`POST /availableNodes`、`POST /workspaces`、`P
 `POST /blobs`、`GET /commissions/{commissionId}/blobs/{digest}`。没有 cancel。
 
 按实现拆成三套工具：`lib/local/tools/` 是本机实现；`lib/p2p/tools/` 是直连
-plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{id}?commissionSessionId=`、
+plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{id}`、
 `POST /commissions/status`、append/resume/cancel，客户端仍 mint `commissionId`）；
 `lib/guild-server/tools/` 是 guild-api v1（`POST /availableNodes`、`POST /commissions/publish`、
 `POST /commissions` 单条/批量查询、append/resume/report，统一解信封）。`lib/tools/*` 是入口
 工具，按记录的 `implementation` 字段委派给注册表解析出的实现；共用的依赖与传输在 `lib/shared/*` 与 `lib/runtime/*`。
 接收方通过同一条 `/events` 长连接收到 Guild Server 的 `commission.assigned` / `commission.appended` /
 `commission.resumed` / `blob.uploaded`，并只通过 `POST /commissions/{commissionId}/report` 上行回报。
+
+直连方言只用 `commissionId` 定位委托：`GET /commissions/{commissionId}` 不带 session 查询参数；
+append / resume / cancel 请求体不带 `commissionSessionId`；`POST /commissions/status` 的 items 只带
+`commissionId`。接收端从自己的 `commissionId → commissionSessionId` 幂等账本解析目标会话；
+旧调用方传入的 `commissionSessionId` 仅在账本没有条目时作为兼容回退。
 
 ### 5.3 jsonbom（Guild Server）
 
@@ -657,8 +662,8 @@ plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{i
   `data` 里重复。有效 group / ACL 从 `POST /commissions` 的 `Commission.group`、`Commission.access` 读取。
 - `data` 里没有 `commissionSessionId`：`commissionId` 是唯一标识，各侧自己维护 `commissionId → 会话` 映射。
   `relay` 里也没有 `targetSessionId`。
-- “实际授予的 sandboxPermission”wire 上没有出口，插件不再读取它，也不再把它展示成已授予值；
-  本地只保留请求提示，并标注实际值由目标节点决定。
+- “实际授予的 sandboxPermission”wire 上没有出口，插件不把它保存为已授予值，也不在公开结果里返回；
+  请求里的 `sandboxPermission` 只作为需求提示写进投递文案，由目标节点决定实际授权。
 - 幂等键是 **origin + 请求内容哈希**：同内容重放返回第一次的结果并置 `duplicate: true`；
   内容不同就是一条新委托。`commissionId` 由服务端生成，客户端不能拿它做重试去重。
 - `notes` 是 Guild Server 的说明；`relay` 是 Guild Server 扩展字段，插件忽略。
@@ -723,14 +728,15 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 - resume：`{ restored, delivered }`；不回显 id。
 - report：`{}`；Guild Server 记录该轮并向发起方推送 `commission.reported`。
 
-`commissionId` 在 body 里可选，路径参数是权威；body 没有 `sessionId`，接收方从自己的
-`commissionId → 会话` 台账解析。append 的 `round` 是发起方要打开的轮次；服务端不再回显，
+`commissionId` 在 body 里可选，路径参数是权威；body 没有 `sessionId`，也没有
+`commissionSessionId`，接收方从自己的 `commissionId → 会话` 台账解析。append 的 `round` 是发起方要打开的轮次；服务端不再回显，
 插件以本地轮次为准。report 是接收方回报的唯一入口；`artifacts` 只给位置
 （`path` / `exists` / `bytes`），不带文件字节；`files` 是文件引用
 `{ name, bytes?, sha256?, location: { protocol, extra? } }`，其中 `location` 只有一个。
 内置的 `guild-server` 协议把 `extra.digest` 指向 Guild Server 缓存；字节由协议实现放到缓存，
-再由发起方拉取。`sessionId`（commissionClient 自己的会话）只在 `client` 信息里；agent 会话 id 是 `commissionSessionId`，不在任何一侧的
-wire 上出现。
+再由发起方拉取。`sessionId`（commissionClient 自己的会话）只在 `client` 信息里；agent 会话 id 是
+`commissionSessionId`，不出现在 guild-server wire 上；直连方言只在发布响应中回传它，后续
+append / resume / cancel 只用 `commissionId`。
 
 ### 5.6 工作区上报与附件拉取
 
@@ -829,7 +835,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   重报本机工作区，补上断线期间漏掉的事件，然后继续等推送。
 - `guild_collect` 仍可随时强制一次单条对账，用于用户主动查询、重启恢复或链路异常。
 - **离线不自动判失败**：断开期间委托保持 `in_progress`，记录只带一条“远端离线/重连中”
-  的可见 note；远端恢复并完成后，推送或对账会把状态置为 `completed` 并结算回报任务。
+  的可见 `notes`；远端恢复并完成后，推送或对账会把状态置为 `completed` 并结算回报任务。
   只有鉴权失败、协议不兼容、节点/工作区配置错误才终态失败。
 - guild-server 委托**没有取消端点**：`job_kill` 只释放本地的回报任务，不会向后端发送
   cancel；委托只以 `completed` / `declined` 结束。直连委托仍保留节点自己的 cancel 路由。
@@ -883,7 +889,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   `POST /blobs` 上传，report body 带对应的文件位置引用，commissionClient 收到
   `commission.reported.files` 后按协议拉取、校验、落库，再 staging 到客户端会话并结算 job。
   附件拉取失败时**不**结算 job、不把委托标成 `completed`，记录保持 `in_progress` 且在
-  `note` 里写原因；下一次链路 `ready` 或 `guild_collect` 会重试。
+  `notes` 里写原因；下一次链路 `ready` 或 `guild_collect` 会重试。
 - **没有能力探测**：`/identity`、`/health`（仅直连插件）、`ready` 都不带文件限额或 `capabilities`；
   发送端用本机 `receiver.maxFile*` 预检，接收端用本机 `receiver.maxFile*` 再校验。
 - 限额：`receiver.maxFileBytes`（默认 64 MiB）、`maxFilesPerSet`（默认 20）、
@@ -1006,8 +1012,11 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 ## 13. 双实例端到端记录（2026-12-12）
 
-> 本节是**直连插件↔插件**的历史记录，结果里仍会出现 `sessionId`；guild-server
-> 的 wire 没有该字段，`commissionId` 是唯一标识。
+> 本节是**直连插件↔插件**在公开 `Commission` 形状之前的历史记录。示例中的顶层
+> `commissionSessionId`、`node`/`nodeName`、`path` 与扁平的 `status`/`round` 是当时的
+> 工具结果形状；当前 `guild_publish_commission` 返回 `{ commission }`，`guild_collect` 返回
+> `{ commission, report? }`，`commissionSessionId` 只保留在内部记录，节点等信息在
+> `commission.extra` 中。Guild Server 的 wire 同样没有该会话 id，`commissionId` 是唯一标识。
 
 ### 环境
 

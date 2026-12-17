@@ -197,12 +197,12 @@ test('G1: a publish selection applies to the agent session before its first mode
     reasoningEffort: 'high',
   }, f.clientExec())
 
-  assert.deepEqual(published.extra.selection, {
+  assert.deepEqual(published.commission.selection, {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'high',
   })
-  assert.deepEqual(f.agentAgent.model.selected, published.extra.selection)
+  assert.deepEqual(f.agentAgent.model.selected, published.commission.selection)
   assert.equal(f.selectModelCalls.length, 0, 'the deployment-default path must not run when Agent-level selection exists')
   assert.deepEqual(f.order, ['session-select', 'prompt'], 'the selection lands before the requirement that starts the first model step')
 
@@ -211,12 +211,16 @@ test('G1: a publish selection applies to the agent session before its first mode
 
   // The delivered commission block carries the selection and round 1.
   const block = recordsOf(f.prompts[0]).find(record => record.kind === 'guild.commission')
-  assert.deepEqual(block.selection, published.extra.selection)
+  assert.deepEqual(block.selection, published.commission.selection)
   assert.equal(block.round, 1)
 
   // The client can see the model through the commission list.
   const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
-  assert.equal(listed.commissions[0].model, 'opencode-go/deepseek-v4.1-flash (high)')
+  assert.deepEqual(listed.commissions[0].selection, {
+    provider: 'opencode-go',
+    model: 'deepseek-v4.1-flash',
+    reasoningEffort: 'high',
+  })
   assert.equal(listed.commissions[0].round, 1)
 })
 
@@ -299,14 +303,14 @@ test('a host without Agent-level selection falls back to selectModel and says th
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'low',
   }])
-  assert.deepEqual(published.extra.selection, {
+  assert.deepEqual(published.commission.selection, {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'low',
   })
   assert.ok(
-    published.notes.some(note => note.includes('部署默认模型')),
-    `the default-rewrite side effect must be stated: ${published.notes.join(' | ')}`,
+    published.commission.notes.some(note => note.includes('部署默认模型')),
+    `the default-rewrite side effect must be stated: ${published.commission.notes.join(' | ')}`,
   )
 })
 
@@ -334,7 +338,7 @@ test('without a catalog the llm registry validates the route', async () => {
     { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
     f.clientExec(),
   )
-  assert.equal(published.extra.selection.model, 'deepseek-v4.1-flash')
+  assert.equal(published.commission.selection.model, 'deepseek-v4.1-flash')
 
   const rejected = fixture({
     catalog: false,
@@ -356,7 +360,7 @@ test('without any directory the publish proceeds but records that availability w
     { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
     f.clientExec(),
   )
-  assert.ok(published.notes.some(note => note.includes('无法在投递前确认')))
+  assert.ok(published.commission.notes.some(note => note.includes('无法在投递前确认')))
   assert.equal(f.prompts.length, 1)
 })
 
@@ -364,14 +368,15 @@ test('omitting the model keeps the previous behaviour exactly', async () => {
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute(base, f.clientExec())
 
-  assert.equal('selection' in published, false)
+  assert.equal('selection' in published.commission, false)
   assert.equal(f.agentAgent.model.selected, undefined)
   assert.equal(f.selectModelCalls.length, 0)
   assert.equal(f.prompts.length, 1)
   const block = recordsOf(f.prompts[0]).find(record => record.kind === 'guild.commission')
   assert.equal('selection' in block, false, 'an unselected commission never gains a selection field')
   assert.equal(block.round, 1)
-  assert.equal(published.notes.some(note => note.includes('模型')), false)
+  assert.equal(published.commission.notes.some(note => note.includes('模型')), false)
   const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
+  assert.equal('selection' in listed.commissions[0], false)
   assert.equal('model' in listed.commissions[0], false)
 })

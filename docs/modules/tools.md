@@ -70,24 +70,24 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   子会话，用来承接长任务、让主会话只留下目标和结果。子会话共用同一份 checkout，插件
   不做文件级冲突检测。
 - 只拒绝空委托；文本长度不设上限，由模型自行决定。
-- **工具结果（给 commissionClient）**：`commissionId`、`commissionSessionId`（本机/直连实现有，即
-  commissionSession 的 id）、`workspace`、
-  `notes`、可选的 `files`（文件引用：名字、可选大小/摘要与一个 `location`）与 `jobId`。
-  `location` 只有一个：`{ protocol, extra? }`；协议特有数据全部放在 `extra`，工具不校验其内部结构。
-  各实现特有的返回统一收进可选的
-  `extra`：输出 schema 不对 `extra` 的内部结构做强校验，其生产与消费由实现自行负责；内置实现当前
-  返回的字段包括 `sandboxPermission`、`group`/`access`、`selection`：
-  `sandboxPermission` 仅在已知实际值时出现（`guild-server` 不返回，避免把请求值当成
-  授予值）。`status`、`round` 不再作为发布结果的字段：发布后状态由 `guild_list_commissions`
-  / `guild_collect` 反映，幂等重放的状态写在 `notes` 里。`clientSessionId`、`path`、
-  `implementation`、`remote` 等内部字段也不再出现在输出
-  的 schema 或工具结果 JSON 中。commissionClient = 发起委托的会话（commissionClient/commissionAgent 是角色名，
+- **工具结果（给 commissionClient）**：`{ commission }`。`commission` 是公开的 `Commission`
+  快照：必有 `commissionId`、`title`、`workspace`、`status`、`round`；可选 `selection`、
+  `group`、`access`、`sandboxPermission`、`files`、`jobId`、`delivery`、`archived`、`running`、
+  `notes` 与 `extra`。`notes` 是字符串数组；`files` 是文件引用数组（名字、可选大小/摘要与一个
+  `location`）；`location` 只有一个：`{ protocol, extra? }`，协议特有数据全部放在
+  `location.extra`，工具不校验其内部结构。
+  `status`、`round` 现在是发布结果的字段；幂等重放的状态写在 `notes` 里。
+  `extra` 是实现特有的不透明对象，工具和输出 schema 不定义其内部结构：内置的远端实现把
+  `node`/`nodeName` 放在 `extra` 里，不以顶层字段返回；`guild-server` 无法得知实际授予的
+  `sandboxPermission`，不把请求值当作授予值返回。`commissionSessionId`、`clientSessionId`、
+  `path`、`implementation`、`remote` 等内部字段不进入公开 `Commission` 或工具结果 JSON。
+  commissionClient = 发起委托的会话（commissionClient/commissionAgent 是角色名，
   简称 client/agent）；承接委托的会话 = commissionSession。
 - **持久化记录**：完整旧字段仍保存在工具结果的第二段 `{"kind":"guild.commission",…}` 文本块。
   它由实现用 `publishCommissionBlock()` 生成 `pendingBlock`，再由工具的 `projectContent` 在结果 JSON
   之后附加，不在 `output.schema` 里；`Session.deriveMessages()`
   仍从该块重建 cache，因此 `implementation`、`clientSessionId`、`workspacePath`、`round`、
-  `delivery`、`remote` 等内部字段没有真正消失，只是不再作为 commissionClient 可见的返回字段。
+  `delivery`、`remote`、`extra` 等字段没有真正消失，只是不再作为 commissionClient 可见的返回字段。
 - **用户向说明**：`guild_publish_commission` / `guild_append` 的 `output.render` 只返回结果对象的
   紧凑 JSON，不生成插件的自然语言回执；模型需要在自己的回复里用用户语言说明委托 id、目标工作区、
   文件、回报任务和 `notes` 等结果，不要把 JSON 原样当作给用户的摘要。
@@ -133,14 +133,14 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
     `sessionController.selectModel`，此时 `notes` 会明说该调用同时改写了部署默认模型。
   - 两者都没有时，带模型的发布直接失败（不静默降级）；目录与 `llm` 服务都没有时
     无法预检，会在 `notes` 里注明"无法确认可用性"后继续。
-  - 选择会写进 `guild.commission` 块的 `selection` 字段、结果的 `extra.selection` 和委托记录；
+  - 选择会写进 `guild.commission` 块的 `selection` 字段、结果的 `commission.selection` 和委托记录；
     `guild_list_commissions` 会显示模型。
 - 本机实现用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
 - 远端实现走 `lib/p2p/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由节点创建普通会话并投递；commissionClient 记录
   `remote: { role: "client", node, nodeName, commissionId }`，并打开/复用该节点的 SSE
   链路。guild-server 的 `commissionId` 是唯一标识，wire 上没有 commissionSession `sessionId`，因此
-  记录的 `commissionSessionId` 为空，后续用 `commissionId` 追加/继续。远端回报通过推送或
+  记录不带 `commissionSessionId`，后续用 `commissionId` 追加/继续。远端回报通过推送或
   `guild_collect` 对账写回；本机没有 `jobs` 时降级为 collect-only（节点已经接收，不能
   回滚发布）。
 - 投递使用全新的、永不中止的信号：停止 commissionClient turn 不会取消一个已经创建了会话的
@@ -157,18 +157,19 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 ## `guild_list_commissions`
 
 - 输入：无。
-- 输出：`{ commissions: [...] }`，包含调用方创建过的每条记录，按消息顺序（委托先后）排列。
+- 输出：`{ commissions: Commission[] }`，包含调用方创建过的每条记录，按消息顺序（委托先后）排列；
+  每个元素就是与 `guild_publish_commission` 相同的 `Commission` 结构。
 - `status` 是委托状态：`in_progress`、`completed`、`declined`、`failed` 或 `cancelled`。
-  远端记录额外带 `node`/`nodeName`；链路离线/鉴权失败会作为 `note` 出现，不改变状态。重建时 report 用户
+  远端记录的目标信息在 `extra` 中；链路离线/鉴权失败会作为 `notes` 出现，不改变状态。重建时 report 用户
   消息（`report:<commissionId>` / `report:<commissionId>:r<n>` / `guild.report` 块）会按轮次把记录置为
   `completed`。
-- `round` 是当前轮次（publish 为 1，每次重开加 1）；`model` 是发布时指定的模型
-  （`provider/model (effort)`），未指定时没有该字段。
+- `round` 是当前轮次（publish 为 1，每次重开加 1）；`selection` 是发布时指定的模型
+  `{ provider, model, reasoningEffort? }`，未指定时没有该字段。
 - `group` / `access` 是 ACL 元数据；server-mode 的有效值从 `POST /commissions` 的
   `Commission.group` / `Commission.access` 读取（publish 响应不再回显）。
 - `archived` 和 `running` 只是实时观测。宿主没有 `sessionController.state` 时，
   `running` 恒为 `false`。
-- 投递或权限警告会放在 `note` 里。
+- 投递或权限警告会放在 `notes` 里。
 
 ## `guild_append`
 
@@ -191,10 +192,9 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - `cancelled` / `failed`：拒绝，提示新开一条委托。
 - 追加消息就是调用方给的 `message`；插件不再按模式注入回报句，`guild.commission` 块也不带
   `mode`。
-- 返回 `{ delivered, running, commissionId, workspace, round }`，可选的 `sessionId`（本机/
-  直连）、`delivery`、`jobId`、`note`、`files`（文件引用，含一个 `location`）与 `extra`
-  （`sandboxPermission` / `group` / `access` / `selection`，各实现特有的返回）。
-  Guild Server 实现不返回 `sessionId`，append 响应 `data` 为 `{}`，轮次以本地记录为准。
+- 返回 `{ commission, delivered }`；`commission` 使用与 publish/list 相同的 `Commission` 结构，
+  append 后观测到的 `running` 放在 `commission.running`，提示在 `commission.notes` 中。
+  `commissionSessionId` 不公开。Guild Server 实现 append 响应 `data` 为 `{}`，轮次以本地记录为准。
 
 ## `guild_resume`
 
@@ -212,6 +212,8 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - 已在执行的 commissionSession 会被跳过，避免重复投递。
 - 成功唤醒会更新 `resumedAt` 并递增 `resumeCount`（`completed` 记录同样只追加这两个
   元数据字段，状态保持 `completed`）。
+- 返回 `{ resumed: [{ commission, restored, delivered }] }`；提示信息在
+  `commission.notes` 中，`commissionSessionId` 不公开。
 
 ## `guild_report`
 
@@ -221,6 +223,9 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   `{ name, bytes?, sha256?, location: { protocol, extra? } }`；工具载荷只带位置，不带字节。
   不同 protocol 由对应实现负责把字节放到可拉取的位置；接收方收到位置后按协议主动拉取。
   `location.extra` 由协议实现定义，工具不校验。
+- 输出是 agent 侧的动作回执：`{ delivered, delivery, settled, to, commissionId, round, outcome,
+  note?, files?, artifacts? }`，不是 `Commission`，也不包在 `{ commission }` 里；`note`
+  仍是单个字符串。
 - 只有收到过委托的 commissionSession 可以回报。
 - **一轮一次**：同一轮重复回报会被拒绝。`guild_append` 开的下一轮可以再报一次。
 - **按委托正文的回报要求执行。** 如果 `commission` 要求先给用户确认，就把摘要与待确认事项
@@ -232,7 +237,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   结果；正在 `job_output(wait)` 上的等待者会让 Host 跳过完成通知。整个过程不产生
   `user/message`，commissionClient 会话不会因为等待而处于 running。
 - 接收任务找不到结算句柄时只记录状态与摘要，不投递消息；commissionClient 之后用
-  `guild_collect` 读取。工具结果会带一条 `note` 区分两种情况：任务仍 `running`
+  `guild_collect` 读取。动作回执会带一条 `note` 区分两种情况：任务仍 `running`
   只是句柄丢了（插件热重载或替换 `jobs` 服务会重建实例、丢掉旧句柄；名额仍被占用，
   commissionClient 可 `job_kill` 释放），或任务已不存在/已终止（重启、owner 释放、被终止）。
   工具描述要求 commissionSession 把这类警告一并写进摘要，commissionClient 从回报摘要里就能看到。
@@ -256,26 +261,25 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 
 ## `guild_collect`
 
-- 输入：`commissionId`（必填）。返回**一条**委托对象，不再返回数组。
-- 外层字段是委托状态与身份：`commissionId`、`commissionSessionId?`、`workspace`、
-  `title`、`status`、`round`、`jobId?`、`node?`/`nodeName?`、`group?`/`access?`、`note?`。
-  回报内容放在可选的 `report` 字段里，结构与其它地方的 report 值一致：
+- 输入：`commissionId`（必填）。返回 `{ commission, report? }`；`commission` 是与其它工具相同的
+  `Commission` 结构，不再返回数组。
+- 回报内容放在可选的 `report` 字段里，结构与其它地方的 report 值一致：
   `{ commissionId, round, outcome, summary?, artifacts?, files? }`。
 - 不等待、不轮询、不开启 turn：`completed`/`declined` 带 `report`，`in_progress` 表示
   本轮回报还没到；commissionSession 在执行或等确认时也是 `in_progress`，这是正常状态，不是失败。
 - 冷读历史页时按轮次取最新一条 `guild.report`；只有旧轮回报时不会把新轮置为
-  `completed`，而是返回说明性 `note`。
+  `completed`，而是返回说明性 `notes`。
 - 报告来源按顺序：内存 cache（`guild_report` 写入）→ live commissionSession 的派生消息 →
   冷读 commissionSession 的历史页（`sessionController.events`，找 `guild.report` 块，并从块里恢复
   `round`/`outcome`/`summary`/`artifacts`/`files`）。
 - 记录已 `completed` 但本轮回报任务仍处 `running`（HMR 热重载或替换 `jobs` 服务后丢失结算句柄的僵尸任务）
-  时，`note` 会点名该任务并给出清理动作：`job_kill` 释放名额——它只结算任务本身，
+  时，`notes` 会点名该任务并给出清理动作：`job_kill` 释放名额——它只结算任务本身，
   不会改动这条已完成的委托记录。
-- 解释性 `note` 会说明 commissionSession 未加载、历史读取失败等无法确认的情况。
+- 解释性 `notes` 会说明 commissionSession 未加载、历史读取失败等无法确认的情况。
 - 远端记录：未完成时向节点做**一次**状态对账（不是周期轮询）。成功则写入
   `completed`/`declined`、摘要、`artifacts` 与文件引用；节点不可达时返回
-  “暂时不可达、仍保持 in_progress、恢复后自动对账”的 `note`，不把委托判失败。
-  远端字段仍在委托外层：`node`/`nodeName`，有 ACL 时带 `group`/`access`。
+  “暂时不可达、仍保持 in_progress、恢复后自动对账”的 `notes`，不把委托判失败。
+  远端目标信息在 `commission.extra` 中；有 ACL 时带 `group`/`access`。
 
 ## 注册细节
 
@@ -319,11 +323,10 @@ skill registry 时只打一条警告，工具仍照常工作。
 | 文件 | 用途 |
 |---|---|
 | `lib/tools/register.js` | 工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 订阅，注册时机见上节。 |
-| `lib/tools/file-schema.js` | 共享的文件引用/位置 JSON schema：`location` 只校验 `protocol`，`extra` 留空由协议实现定义。 |
 | `lib/tools/list-workspaces.js` | 入口定义与渲染；调用所有提供 `listWorkspaces` 的实现并合并，`group` 只传给处理它的实现（内置中是 guild-server）。 |
 | `lib/tools/publish-commission.js` | 入口定义与渲染；按 `implementation` label 解析实现并调用其 `publish`；`cascadeArchive` 随该工具归档 commissionClient 的 commissionSession。 |
-| `lib/tools/list-commissions.js` | 入口定义与渲染；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 note。 |
-| `lib/tools/collect.js` | 入口定义与渲染；按 `commissionId` 校验归属，按记录的 `implementation` 调用对应实现的 `refresh`，再投影成一条带嵌套 `report` 的委托对象。 |
+| `lib/tools/list-commissions.js` | 入口定义与渲染；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 `notes`。 |
+| `lib/tools/collect.js` | 入口定义与渲染；按 `commissionId` 校验归属，按记录的 `implementation` 调用对应实现的 `refresh`，再投影成 `{ commission, report? }`。 |
 | `lib/tools/append.js` | 入口参数/记录归属校验；按记录的 `implementation` 分派到对应实现的 `append`。 |
 | `lib/tools/resume.js` | 入口选择记录（省略 `commissionIds` 只取 `in_progress`，显式点名也接受 `completed`）；按记录的 `implementation` 分派并汇总 resumed 行。 |
 | `lib/tools/report.js` | 入口参数/记录校验与渲染；按 commissionAgent 记录的 `implementation` 分派到对应实现的 `report`。 |

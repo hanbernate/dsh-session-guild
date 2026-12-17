@@ -30,7 +30,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   被记录，`guild_collect` 仍能读到摘要，但旧任务会停在 `running`，形成**僵尸任务**——
   委托已 `completed`、任务却仍 `running`：结算从未发生，因此完成通知也从未发出。
   宿主 `jobs` 服务被替换时同理。
-  识别：`guild_collect` 会在这种记录的 `note` 里点名仍处 `running` 的任务；
+  识别：`guild_collect` 会在这种记录的 `notes` 里点名仍处 `running` 的任务；
   清理：commissionClient `job_kill` 该任务是安全的——结算只向 commissionClient 会话日志写 `job/settled`
   事件，不会改动决定 `completed` 的 `guild.commission` / `guild.report` 块（cancel 回调
   只写释放前实例自己的内存 cache，当前视图由会话消息重建），代价是给 commissionClient 会话发
@@ -53,7 +53,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   同时保存为部署默认模型，`notes` 里会写明。部署若不允许改默认模型，请不要在只支持
   这条路径的宿主上使用模型参数。
 - 投递前会用 `sessionController.modelCatalog()`（或 `llm.resolveCallConfig`）确认路由
-  可用；两者都没有的宿主无法预检，会记录"无法确认可用性"的 `note` 后继续。
+  可用；两者都没有的宿主无法预检，会记录"无法确认可用性"的 `notes` 后继续。
 - 宿主既没有 `model.select` 也没有 `selectModel` 时，带模型的发布**直接失败**（错误带
   session id，需求不投递），不会静默跑默认模型。
 - `reasoningEffort` 必须在该模型广告的 effort 列表里；模型不广告 reasoning 时不能
@@ -101,7 +101,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   本机 `local`、接收方 blob、发送方 blob 与 Guild Server 文件缓存；第三方可以注册自己的协议，
   一个位置的多备份由协议实现自己处理。限额只来自各自本机的 `receiver.maxFileBytes` /
   `maxFilesPerSet` / `maxFileSetBytes` 与 `fileTimeoutMs`：发送端预检、接收端再校验，
-  拉取失败会作为 note/错误出现，不会静默丢文件；本地客户端没有 `fileUploads` 时保留文件位置
+  拉取失败会作为 `notes`/错误出现，不会静默丢文件；本地客户端没有 `fileUploads` 时保留文件位置
   并降级为只读路径清单。
 - **一次发布一个实现。** `remote[]`/`guildServer[]` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
   或竞价语义；这属于未来的公会服务。
@@ -115,7 +115,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   （发现仍可用）；shipped `headless` profile 默认不挂载该服务，因此不能作为 commissionClient。
   本机没有 `workspaceRegistry` 时，远端发布照常工作，本机发布会给出明确错误。
 - **离线不自动判失败。** 链路断开期间委托保持 `in_progress` 并带“远端离线/重连中”
-  的 note；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
+  的 `notes`；远端恢复后推送或对账才置为 completed。只有鉴权/协议/配置错误立即终态。
   如果用户希望主动放弃，`job_kill` 会尽力通知远端取消当前 turn；远端不可达时本地仍
   完成取消。
 - **节点密钥是 1 私钥 + n 公钥，不是 per-pair。** 每个节点一个私钥（ed25519 或 rsa，

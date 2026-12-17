@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
+import { commissionView } from '../lib/shared/commission-view.js'
 import { publishCommissionBlock } from '../lib/shared/publish-render.js'
 
 function makeSession(id, cwd) {
@@ -160,7 +161,7 @@ test('apply registers discovery and all six commission tools once the Session co
 test('publish creates a agent and delivers the requirement with a commit signal', async () => {
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
-  assert.equal(published.extra.sandboxPermission, 'read-only')
+  assert.equal(published.commission.sandboxPermission, 'read-only')
   assert.equal(f.agent.preset, 'read-only')
   assert.equal(f.created.length, 1)
   assert.equal(f.prompts.length, 1)
@@ -175,6 +176,8 @@ test('resume restores and wakes an archived agent', async () => {
   const resumed = await f.tools.get('guild_resume').execute({}, f.exec())
   assert.equal(resumed.resumed[0].restored, true)
   assert.equal(resumed.resumed[0].delivered, true)
+  assert.equal(resumed.resumed[0].commission.status, 'in_progress')
+  assert.equal(resumed.resumed[0].commission.commissionSessionId, undefined)
   assert.equal(f.archived.includes('S2'), false)
 })
 
@@ -209,23 +212,72 @@ test('the default permission text shows the localized preset label', () => {
   assert.match(sandboxPermission.description, /以「仅可查看」启动/)
 })
 
-test('a publish result exposes only delegator fields and unknown implementations are rejected before side effects', async () => {
+test('a publish result exposes only the public Commission and unknown implementations are rejected before side effects', async () => {
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
-  assert.equal(published.implementation, undefined)
-  assert.equal(published.clientSessionId, undefined)
-  assert.equal(published.path, undefined)
-  assert.equal(published.round, undefined)
-  assert.equal(published.status, undefined)
-  assert.equal(published.sandboxPermissionKnown, undefined)
-  assert.deepEqual(Object.keys(published).sort(), ['commissionId', 'commissionSessionId', 'extra', 'notes', 'workspace'])
+  assert.deepEqual(Object.keys(published).sort(), ['commission'])
+  const commission = published.commission
+  assert.deepEqual(Object.keys(commission).sort(), [
+    'commissionId',
+    'delivery',
+    'notes',
+    'round',
+    'sandboxPermission',
+    'status',
+    'title',
+    'workspace',
+  ])
+  assert.equal(commission.commissionId.length > 0, true)
+  assert.equal(commission.title, 'x')
+  assert.equal(commission.workspace, 'beta')
+  assert.equal(commission.status, 'in_progress')
+  assert.equal(commission.round, 1)
+  assert.equal(commission.delivery, 'prompt')
+  assert.equal(commission.sandboxPermission, 'read-only')
+  assert.ok(Array.isArray(commission.notes))
+  for (const internal of [
+    'clientSessionId',
+    'commissionSessionId',
+    'implementation',
+    'path',
+    'workspacePath',
+    'node',
+    'nodeName',
+    'sandboxPermissionKnown',
+  ]) {
+    assert.equal(commission[internal], undefined, `${internal} must not appear on a public Commission`)
+  }
 
   const tool = f.tools.get('guild_publish_commission')
-  assert.deepEqual(
-    Object.keys(tool.output.schema.properties).sort(),
-    ['commissionId', 'commissionSessionId', 'extra', 'files', 'jobId', 'notes', 'workspace'],
-  )
-  const extraSchema = tool.output.schema.properties.extra
+  assert.deepEqual(Object.keys(tool.output.schema.properties).sort(), ['commission'])
+  assert.deepEqual(tool.output.schema.required, ['commission'])
+  const commissionSchema = tool.output.schema.properties.commission
+  assert.deepEqual(Object.keys(commissionSchema.properties).sort(), [
+    'access',
+    'archived',
+    'commissionId',
+    'delivery',
+    'extra',
+    'files',
+    'group',
+    'jobId',
+    'notes',
+    'round',
+    'running',
+    'sandboxPermission',
+    'selection',
+    'status',
+    'title',
+    'workspace',
+  ])
+  assert.deepEqual(commissionSchema.required, ['commissionId', 'title', 'workspace', 'status', 'round'])
+  assert.equal(commissionSchema.additionalProperties, false)
+  assert.equal(commissionSchema.properties.commissionSessionId, undefined)
+  assert.equal(commissionSchema.properties.node, undefined)
+  assert.equal(commissionSchema.properties.nodeName, undefined)
+  assert.deepEqual(commissionSchema.properties.notes, { type: 'array', items: { type: 'string' } })
+  assert.deepEqual(commissionSchema.properties.selection.required, ['provider', 'model'])
+  const extraSchema = commissionSchema.properties.extra
   assert.equal(extraSchema.type, undefined)
   assert.equal(extraSchema.properties, undefined)
   assert.equal(extraSchema.required, undefined)
@@ -237,6 +289,7 @@ test('a publish result exposes only delegator fields and unknown implementations
   const block = content.map(item => {
     try { return JSON.parse(item.text) } catch { return undefined }
   }).find(item => item?.kind === 'guild.commission')
+  assert.equal(block.commissionId, commission.commissionId)
   assert.equal(block.clientSessionId, 'S1')
   assert.equal(block.commissionSessionId, 'S2')
   assert.equal(block.workspacePath, '/ws/b')
@@ -260,7 +313,7 @@ test('only guild_publish_commission carries implementation; the other tools deri
     { implementation: 'local', workspace: 'beta', commission: 'x' },
     f.exec(),
   )
-  assert.equal(published.extra.sandboxPermission, 'read-only')
+  assert.equal(published.commission.sandboxPermission, 'read-only')
 
   // A local workspace cannot be reached through the p2p module.
   await assert.rejects(
@@ -270,7 +323,10 @@ test('only guild_publish_commission carries implementation; the other tools deri
 
   // The record-derived tools follow the cached record, with no implementation argument.
   const agentExec = () => ({ agent: { session: f.agent }, signal: new AbortController().signal, callId: 'call-2' })
-  assert.equal((await f.tools.get('guild_list_commissions').execute({}, f.exec())).commissions.length, 1)
+  const listed = await f.tools.get('guild_list_commissions').execute({}, f.exec())
+  assert.equal(listed.commissions.length, 1)
+  assert.equal(listed.commissions[0].workspace, 'beta')
+  assert.equal(listed.commissions[0].commissionSessionId, undefined)
   assert.equal((await f.tools.get('guild_report').execute({ summary: 'done' }, agentExec())).delivered, true)
 })
 
@@ -297,6 +353,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
       seen.push({ kind: context.kind, label: context.label, commission: args.commission })
       const commissionId = `q-acme-${++sequence}`
       const commissionSessionId = sequence === 1 ? 'S2' : `S-acme-${sequence}`
+      const notes = ['acme implementation']
       await context.commissions.add({
         id: commissionId,
         clientSessionId: String(exec.agent.session.id),
@@ -320,16 +377,26 @@ test('a third-party plugin registers an implementation through sessionGuild and 
         status: 'in_progress',
         round: 1,
         implementation: context.kind,
-        notes: ['acme implementation'],
+        notes,
       })
       return {
         pendingBlock,
         result: {
-          commissionId,
-          ...(commissionSessionId === '' ? {} : { commissionSessionId }),
-          workspace: String(args.workspace),
-          extra: { sandboxPermission: 'read-only' },
-          notes: ['acme implementation'],
+          commission: commissionView({
+            commissionId,
+            clientSessionId: String(exec.agent.session.id),
+            commissionSessionId,
+            workspace: String(args.workspace),
+            workspacePath: '/acme',
+            sandboxPermission: 'read-only',
+            commission: String(args.commission),
+            label: String(args.title ?? 'acme'),
+            status: 'in_progress',
+            delivery: 'prompt',
+            round: 1,
+            notes,
+            extra: { node: 'n-acme', nodeName: 'Acme Node', transport: { retries: 2 } },
+          }),
         },
       }
     },
@@ -375,7 +442,18 @@ test('a third-party plugin registers an implementation through sessionGuild and 
     commission: 'do the thing',
     title: 'acme commission',
   }, f.exec())
-  assert.ok(published.notes.includes('acme implementation'))
+  assert.deepEqual(Object.keys(published).sort(), ['commission'])
+  assert.ok(published.commission.notes.includes('acme implementation'))
+  assert.equal(published.commission.title, 'acme commission')
+  assert.equal(published.commission.workspace, 'w-acme')
+  assert.equal(published.commission.commissionSessionId, undefined)
+  assert.equal(published.commission.node, undefined)
+  assert.equal(published.commission.nodeName, undefined)
+  assert.deepEqual(published.commission.extra, {
+    node: 'n-acme',
+    nodeName: 'Acme Node',
+    transport: { retries: 2 },
+  })
   assert.deepEqual(seen, [{ kind: 'acme', label: 'acme', commission: 'do the thing' }])
 
   const agentExec = () => ({
@@ -394,7 +472,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
     title: 'acme second',
   }, f.exec())
   assert.equal(
-    (await f.tools.get('guild_list_commissions').execute({}, f.exec())).commissions.find(item => item.commissionId === published.commissionId)?.status,
+    (await f.tools.get('guild_list_commissions').execute({}, f.exec())).commissions.find(item => item.commissionId === published.commission.commissionId)?.status,
     'completed',
   )
 
@@ -402,10 +480,22 @@ test('a third-party plugin registers an implementation through sessionGuild and 
   implementation = f.tools.get('guild_publish_commission').parameters.properties.implementation
   assert.equal(implementation.enum.includes('acme'), false, 'disposing an implementation removes it from the publish enum')
 
-  const open = await f.tools.get('guild_collect').execute({ commissionId: second.commissionId }, f.exec())
-  assert.match(open.note, /implementation "acme" 未安装或已卸载/)
+  const listedAfterDispose = await f.tools.get('guild_list_commissions').execute({}, f.exec())
+  const disposedRow = listedAfterDispose.commissions.find(item => item.commissionId === second.commission.commissionId)
+  assert.equal(disposedRow.archived, undefined, 'unavailable observation must not report a false archive fact')
+  assert.equal(disposedRow.running, undefined, 'unavailable observation must not report a false running fact')
+  assert.ok(
+    disposedRow.notes.some(note => /implementation "acme" 未安装或已卸载/.test(note)),
+    'list reports an uninstalled implementation in notes',
+  )
+
+  const open = await f.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, f.exec())
+  assert.ok(
+    open.commission.notes.some(note => /implementation "acme" 未安装或已卸载/.test(note)),
+    'collect reports an uninstalled implementation in notes',
+  )
   await assert.rejects(
-    () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'next' }, f.exec()),
+    () => f.tools.get('guild_append').execute({ commissionId: published.commission.commissionId, message: 'next' }, f.exec()),
     /implementation "acme" 未安装或已卸载/,
   )
 })
@@ -490,10 +580,12 @@ test('discovery rows keep only references to nodes and implementations', async (
 test('tool schemas expose one opaque file location and collect returns one nested report', () => {
   const f = fixture()
   const fileArrays = [
-    f.tools.get('guild_publish_commission').output.schema.properties.files,
-    f.tools.get('guild_append').output.schema.properties.files,
+    f.tools.get('guild_publish_commission').output.schema.properties.commission.properties.files,
+    f.tools.get('guild_append').output.schema.properties.commission.properties.files,
+    f.tools.get('guild_collect').output.schema.properties.commission.properties.files,
     f.tools.get('guild_report').output.schema.properties.files,
     f.tools.get('guild_list_commissions').output.schema.properties.commissions.items.properties.files,
+    f.tools.get('guild_resume').output.schema.properties.resumed.items.properties.commission.properties.files,
     f.tools.get('guild_collect').output.schema.properties.report.properties.files,
   ]
   for (const files of fileArrays) {
@@ -519,4 +611,20 @@ test('tool schemas expose one opaque file location and collect returns one neste
   assert.ok(schema.properties.report.properties.summary)
   assert.ok(schema.properties.report.properties.artifacts)
   assert.ok(schema.properties.report.properties.files)
+
+  const publishSchema = f.tools.get('guild_publish_commission').output.schema
+  const appendSchema = f.tools.get('guild_append').output.schema
+  const listSchema = f.tools.get('guild_list_commissions').output.schema
+  const resumeSchema = f.tools.get('guild_resume').output.schema
+  assert.deepEqual(Object.keys(publishSchema.properties).sort(), ['commission'])
+  assert.deepEqual(publishSchema.required, ['commission'])
+  assert.deepEqual(Object.keys(appendSchema.properties).sort(), ['commission', 'delivered'])
+  assert.deepEqual(appendSchema.required.sort(), ['commission', 'delivered'])
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['commission', 'report'])
+  assert.deepEqual(schema.required, ['commission'])
+  assert.deepEqual(Object.keys(listSchema.properties).sort(), ['commissions'])
+  assert.deepEqual(listSchema.required, ['commissions'])
+  assert.deepEqual(listSchema.properties.commissions.items, publishSchema.properties.commission)
+  assert.deepEqual(Object.keys(resumeSchema.properties).sort(), ['resumed'])
+  assert.deepEqual(resumeSchema.properties.resumed.items.required, ['commission', 'restored', 'delivered'])
 })

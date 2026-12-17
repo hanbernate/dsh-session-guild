@@ -33,9 +33,10 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
   agent、会话里的人，或两者协作来完成任务。它只看到投递过去的委托正文（回报要求也写在
   正文里），
   看不到 commissionClient 的对话、文件或会话状态。
-- 每个 commission 有一份记录：`commissionId`、`workspace`、`sandboxPermission`、`round`、状态；直连/本机
-  记录还带 commissionSession 的 `commissionSessionId`，guild-server 记录没有（wire 上以 `commissionId` 为唯一标识）。
-  状态只有两种：`in_progress`（还没有回报）和 `completed`（已回报）。
+- 每个 commission 都投影成同一个公开 `Commission` 结构：必有 `commissionId`、`title`、`workspace`、`status`、`round`，
+  可带 `selection`、`group`/`access`、`files`、`jobId`、`delivery`、`notes` 等；实现特有的目标信息在 `extra` 中。
+  所有工具都用 `commissionId` 定位委托，`commissionSessionId` 是内部句柄，不会出现在公开结果里。
+  常见状态有 `in_progress`（还没有回报）、`completed`（已回报）、`declined`（被拒收）、`cancelled` 与 `failed`。
 - **commission 状态与 commissionSession 自身的状态解耦**：会话 idle、等审批、被中断、甚至被归档，commission 仍是
   `in_progress`；只有 commissionAgent 调用 `guild_report` 才会变成 `completed`。
 
@@ -44,16 +45,18 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 | 工具 | 谁调 | 在流程里的位置 |
 |---|---|---|
 | `guild_list_workspaces` | commissionClient | 开始前：发现本机工作区与远端节点的 `nodeId/workspaceId` |
-| `guild_publish_commission` | commissionClient | 第一步：建 commissionSession、写入权限、投递需求，返回 `commissionId`（实现特有元数据在 `extra`，如模型/权限/ACL） |
-| `guild_list_commissions` | commissionClient | 任何时候：列本会话的 commission 与状态 |
-| `guild_collect` | commissionClient | 报告到达后（或用户问“那件事怎么样了”）：读回报、对账远端 |
+| `guild_publish_commission` | commissionClient | 第一步：建 commissionSession、写入权限、投递需求，返回 `{ commission }`（其中含 `commissionId`、`status`、`round`；模型/ACL 在 `commission.selection`、`commission.group`/`access`，实现特有目标信息在 `commission.extra`） |
+| `guild_list_commissions` | commissionClient | 任何时候：返回 `{ commissions: Commission[] }`，列本会话的 commission 与状态 |
+| `guild_collect` | commissionClient | 报告到达后（或用户问“那件事怎么样了”）：返回 `{ commission, report? }`，读回报、对账远端 |
 | `guild_append` | commissionClient | 用 `commissionId` 追加：进行中是 steering，已完成则开新一轮 |
 | `guild_resume` | commissionClient | 重启/归档后：恢复 commissionSession 并唤醒，不新建会话 |
 | `guild_report` | agent 端 | 收尾：完成或拒收，一轮一次 |
 
-`guild_publish_commission` 与 `guild_append` 的工具结果是紧凑的结构化 JSON，插件不生成用户向的自然语言回执。
+`guild_publish_commission`、`guild_append`、`guild_collect`、`guild_resume` 的委托结果都是紧凑的结构化 JSON，
+都使用同一个公开 `Commission` 结构（`guild_append` 另带 `delivered`，`guild_resume` 的每项另带
+`restored`/`delivered`），插件不生成用户向的自然语言回执。
 调用成功后，由你在回复中用**用户当前使用的语言**说明结果：委托 id、目标工作区、随委托投递的文件、
-是否登记了后台回报任务（`jobId`；没有就用 `guild_collect` 读取），以及结果里的 `notes` / `note` 提醒；
+是否登记了后台回报任务（`commission.jobId`；没有就用 `guild_collect` 读取），以及 `commission.notes` 提醒；
 不要直接把 JSON 原样贴给用户，也不要假设用户能读懂 `notes` 的原始语言。
 
 ## 计划：先拆并行，再排串行

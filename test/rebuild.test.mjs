@@ -154,6 +154,54 @@ test('the client cache keeps the model selection and the round across a rebuild'
   assert.equal(record.jobId, 'guild-commission-1')
 })
 
+test('implementation extra data rebuilds and legacy remote markers project into extra', async () => {
+  const cache = createCommissionCache()
+  const session = {
+    id: 'S1',
+    inheritedEventCount: 0,
+    deriveMessages: () => [
+      {
+        role: 'tool',
+        toolCallId: 'call-1',
+        content: [recordBlock({
+          kind: 'guild.commission',
+          commissionId: 'q-extra',
+          clientSessionId: 'S1',
+          commissionSessionId: 'S2',
+          workspace: 'beta',
+          workspacePath: '/ws/beta',
+          sandboxPermission: 'read-only',
+          round: 1,
+          extra: { node: 'peer-a', nodeName: 'Peer A', custom: { retries: 2 } },
+        })],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'call-2',
+        content: [recordBlock({
+          kind: 'guild.commission',
+          commissionId: 'q-legacy',
+          clientSessionId: 'S1',
+          commissionSessionId: 'S3',
+          workspace: 'gamma',
+          workspacePath: '/ws/gamma',
+          sandboxPermission: 'read-only',
+          round: 1,
+          remote: { role: 'client', node: 'peer-b', nodeName: 'Peer B', commissionId: 'q-legacy' },
+        })],
+      },
+    ],
+  }
+  await cache.ensureClient(session)
+  assert.deepEqual(cache.get('q-extra').extra, {
+    node: 'peer-a',
+    nodeName: 'Peer A',
+    custom: { retries: 2 },
+  })
+  assert.equal(cache.get('q-extra').remote, undefined)
+  assert.deepEqual(cache.get('q-legacy').extra, { node: 'peer-b', nodeName: 'Peer B' })
+})
+
 test('a completed record is not downgraded by a later in-progress record', async () => {
   const cache = createCommissionCache()
   cache.add({ id: 'q-1', clientSessionId: 'S1', commissionSessionId: 'S2', status: 'completed' })

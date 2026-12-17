@@ -22,7 +22,7 @@ the result. No user message is inserted into the client session.
 
 ## Glossary
 
-- **commission** — one delegated task; `commissionId` identifies it.
+- **commission** — one delegated task (not a fee); `commissionId` identifies it.
 - **commissionClient (client)** — the session that publishes the commission.
 - **commissionAgent (agent)** — the agent that handles the commission; it works
   inside the commission session.
@@ -191,8 +191,9 @@ The server resolves an omitted group to the publisher's primary group; the
 effective values are read back from `POST /commissions` (`Commission.group`,
 `Commission.access`), not from the publish response. `access` defaults to 750 (owner
 `rwx`, effective group `r-x`, other `---`). This ACL is separate from the
-sandbox `sandboxPermission`; the granted preset has no wire outlet, so the plugin keeps
-the request hint and labels it as such.
+sandbox `sandboxPermission`; the granted preset has no wire outlet, so the plugin never
+stores or returns the request hint as a granted value — it is only written into the
+delivered commission text for the target node to judge.
 
 `listen.host` may be omitted (the plugin picks the first non-loopback IPv4,
 preferring a private range) and `listen.port` defaults to the DSH web port 3080.
@@ -405,7 +406,7 @@ Read these before relying on the plugin in production.
   longer be settled. The report is still recorded and `guild_collect` can read
   it, but that job stays `running`. If you see a `completed` commission whose
   job is still `running` (a zombie from a reload, a replaced jobs service, or
-  an older version), `guild_collect`'s `note` names the job and `job_kill`
+  an older version), `guild_collect`'s `notes` names the job and `job_kill`
   frees the slot — it cannot alter the completed commission record.
 - **A commission completes only when the agent reports.** If the
   agent finishes but does not report, the commission stays in progress;

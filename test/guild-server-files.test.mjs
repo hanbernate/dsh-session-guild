@@ -897,12 +897,14 @@ test('commission.reported files are pulled into the client session; a failed pul
     commission: 'x',
     title: '回传附件',
   }, publisher.exec())
+  assert.deepEqual(Object.keys(published), ['commission'])
+  assert.equal(Object.hasOwn(published.commission, 'commissionSessionId'), false, 'guild-server results never carry an agent session id')
   assert.equal(await waitFor(() => hub.readyCount === 1), true)
   assert.equal(await waitFor(() => hub.commissions.size === 1), true)
-  hub.commissions.get(published.commissionId).status = 'completed'
+  hub.commissions.get(published.commission.commissionId).status = 'completed'
   hub.push({
     type: 'commission.reported',
-    commissionId: published.commissionId,
+    commissionId: published.commission.commissionId,
     round: 1,
     status: 'completed',
     outcome: 'completed',
@@ -910,7 +912,7 @@ test('commission.reported files are pulled into the client session; a failed pul
     artifacts: [],
     files: [guildFileRef(digest, 'report.bin', bytes.length)],
   })
-  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /回传文件/u)
   assert.match(outcome.result, /report\.bin/u)
@@ -925,10 +927,10 @@ test('commission.reported files are pulled into the client session; a failed pul
     title: '附件不可用',
   }, publisher.exec())
   assert.equal(await waitFor(() => hub.commissions.size === 2), true)
-  hub.commissions.get(second.commissionId).status = 'completed'
+  hub.commissions.get(second.commission.commissionId).status = 'completed'
   hub.push({
     type: 'commission.reported',
-    commissionId: second.commissionId,
+    commissionId: second.commission.commissionId,
     round: 1,
     status: 'completed',
     outcome: 'completed',
@@ -938,27 +940,29 @@ test('commission.reported files are pulled into the client session; a failed pul
   })
   const listed = async () => {
     const value = await publisher.tools.get('guild_list_commissions').execute({}, publisher.exec())
-    return value.commissions.find(commission => commission.commissionId === second.commissionId)
+    return value.commissions.find(commission => commission.commissionId === second.commission.commissionId)
   }
   assert.equal(await waitFor(async () => {
     const commission = await listed()
-    return commission?.note !== undefined && /附件拉取失败/u.test(commission.note)
+    return Array.isArray(commission?.notes) && commission.notes.some(note => /附件拉取失败/u.test(note))
   }), true, 'the failed pull is visible as a note')
   const failed = await listed()
   assert.equal(failed.status, 'in_progress', 'a failed attachment pull never marks the commission completed')
-  assert.equal(publisher.services.jobs.get(second.jobId).status, 'running', 'the report job stays open')
+  assert.deepEqual(failed.extra, { node: 'hub', nodeName: 'Hub' }, 'remote target data is inside extra')
+  assert.equal(publisher.services.jobs.get(second.commission.jobId).status, 'running', 'the report job stays open')
 
-  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: second.commissionId }, publisher.exec())
-  assert.match(collected.note, /文件投递失败|附件/u)
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, publisher.exec())
+  assert.match(collected.commission.notes.join(' '), /文件投递失败|附件/u)
   const afterCollect = await listed()
   assert.equal(afterCollect.status, 'in_progress')
 
   // Once the bytes are reachable again, the same reconciliation completes the
   // commission and settles the job: the pending descriptors were remembered.
   blobMode = 'ok'
-  const recovered = await publisher.tools.get('guild_collect').execute({ commissionId: second.commissionId }, publisher.exec())
-  assert.equal(recovered.status, 'completed')
-  const settled = await withTimeout(publisher.services.jobs.settled(second.jobId))
+  const recovered = await publisher.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, publisher.exec())
+  assert.equal(recovered.commission.status, 'completed')
+  assert.equal(recovered.commission.commissionSessionId, undefined)
+  const settled = await withTimeout(publisher.services.jobs.settled(second.commission.jobId))
   assert.equal(settled.status, 'completed')
   assert.equal(publisher.stagedFiles.filter(file => file.name === 'missing.bin').length, 1)
 })

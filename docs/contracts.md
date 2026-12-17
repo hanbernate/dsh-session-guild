@@ -68,23 +68,25 @@ ctx.sessionGuild = {
 `publish` 返回 `{ pendingBlock, result }`：
 
 - `pendingBlock` 是各实现用 `lib/shared/publish-render.js` 的 `publishCommissionBlock()` 生成的持久化
-  `guild.commission` 内容块，至少包含 `commissionId`、`workspace`、`notes`、`implementation`，并可携带
-  `sessionId`、`path`、`clientSessionId`、`round`、`remote`、`sandboxPermission`、
-  `selection`、`files`、`group`/`access`、`jobId` 等字段。`implementation` 由实现自己从
-  `runtime.implementation` 或执行上下文 `context.kind` 写入；工具只把该块附加在结果 JSON 之后，
-  不解析或重写它。
-- `result` 是各实现已经投影好的 commissionClient 可见结果：`commissionId`、
-  `commissionSessionId?`、`workspace`、`extra?`、`files?`、`jobId?`、`notes`。`extra` 的结构由各
-  implementation 自行定义和消费，工具与输出 schema 不做强校验（内置实现当前返回 `sandboxPermission?`、
-  `group?`/`access?`、`selection?`）。core 检查 `result.commissionId` 后直接把它作为工具输出返回，
+  `guild.commission` 内容块，至少包含 `commissionId`、`workspace`、`clientSessionId`、
+  `workspacePath`、`sandboxPermission`、`delivery`、`round` 与 `implementation`，并可携带
+  `commissionSessionId`、`remote`、`selection`、`files`、`group`/`access`、`jobId`、`extra` 等字段。
+  `implementation` 由实现自己从 `runtime.implementation` 或执行上下文 `context.kind` 写入；
+  工具只把该块附加在结果 JSON 之后，不解析或重写它。
+- `result` 是各实现已经用 `lib/shared/commission-view.js` 的 `commissionView()` 投影好的结果：
+  `{ commission }`。`commission` 是公开 `Commission` 快照；实现特有的 `extra` 由实现自行定义和消费，
+  工具与输出 schema 不校验其内部结构。core 检查 `result.commission.commissionId` 后直接返回该结果，
   不再替实现做字段投影。
 
 `append` 同样返回 `{ pendingBlock, result }`：用于构造 `pendingBlock` 的内部记录包含 `delivered`、
 `running`、`commissionId`、`round`、`delivery`、`implementation`、`jobId?`、`note?`、`files?` 加上述
-实现特有字段；`result` 是已经按
-`guild_append` 输出形状投影好的结果（`delivered`、`running`、`commissionId`、
-`commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`extra?`、`files?`）。
-实现不要返回自定义的渲染结果，实现特有说明放在 `notes`/`note` 里。
+实现特有字段；`result` 是 `{ commission, delivered }`。实现不要返回自定义的渲染结果，实现特有说明放在结果的
+`commission.notes` 或 `commission.extra` 里（内部 `pendingBlock` 可继续用 `note`）。
+`commissionSessionId` 是内部句柄，不进入公开结果。
+
+`report` 的返回值是 agent 侧的动作回执（`delivered`、`delivery`、`settled`、`to`、`commissionId`、
+`round`、`outcome`，可选 `note`、`jobId`、`files`、`artifacts`），不是 `Commission` 包装，
+也不参与 commissionClient 的委托列表投影。
 
 `listWorkspaces` 返回 `{ workspaces, nodes?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`，`nodes` 只包含可用节点，不携带状态字段。core 会合并成功实现的结果，只输出 `id`/`title`/`path?`/`current`/`implementation`/`node?`，并为每行标上来源实现的 `implementation` 标签；抛错或返回 `error` 的实现不会出现在 `implementations` 中。
 
@@ -168,7 +170,7 @@ ctx.sessionGuild.registerFileProtocol({
 实现卸载后：
 
 - 已存在的委托仍留在 Session 日志和 cache 中；
-- `guild_collect` / `guild_list_commissions` 保留记录，并以 `note` 说明实现不可用；
+- `guild_collect` / `guild_list_commissions` 保留记录，并以 `notes` 说明实现不可用；
 - `guild_append` / `guild_resume` / `guild_report` 在产生副作用前失败；
 - 重新安装实现后，同一 `kind` 的委托重新可用，不会回退到其他实现。
 
@@ -187,5 +189,5 @@ ctx.sessionGuild.registerFileProtocol({
 ## 第一阶段不做的
 
 - 不支持实现自定义 `guild_publish_commission` 参数或自定义工具名；实现特有配置放在实现自己的插件 Config 中。
-- 不支持实现自定义工具输出 schema 或渲染函数；实现按公共输出形状返回已投影结果，特有说明使用 `notes`/`note`。
+- 不支持实现自定义工具输出 schema 或渲染函数；实现按公共输出形状返回已投影结果，特有说明使用 `commission.notes` 或 `commission.extra`。
 - 注册表不管理实现自己的接收路由、SSE 链路或凭据；这些由实现的插件生命周期负责。

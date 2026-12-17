@@ -174,17 +174,21 @@ test('publishing registers an owner-fenced job and never waits for it', async ()
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
 
-  assert.match(published.jobId, /^guild-commission-/)
-  const job = f.services.jobs.get(published.jobId)
+  assert.match(published.commission.jobId, /^guild-commission-/)
+  assert.equal(published.commission.status, 'in_progress')
+  assert.equal(published.commission.round, 1)
+  assert.equal(published.commission.delivery, 'job')
+  assert.equal('commissionSessionId' in published.commission, false)
+  const job = f.services.jobs.get(published.commission.jobId)
   assert.equal(job.spec.kind, 'guild-commission')
   assert.equal(job.spec.owner, 'S1', 'the job belongs to the client session, so its disposal cancels it')
-  assert.equal(job.spec.label, `${published.commissionId} → beta`)
+  assert.equal(job.spec.label, `${published.commission.commissionId} → beta`)
   assert.equal(f.prompts.length, 1, 'only the agent receives a prompt')
   assert.equal(f.prompts[0].sessionId, 'S2')
 
-  const listed = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(listed.jobId, published.jobId)
-  assert.equal(listed.status, 'in_progress')
+  const listed = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(listed.commission.jobId, published.commission.jobId)
+  assert.equal(listed.commission.status, 'in_progress')
 })
 
 test('guild_report settles the job result instead of prompting the client', async () => {
@@ -194,16 +198,16 @@ test('guild_report settles the job result instead of prompting the client', asyn
 
   assert.equal(reported.settled, true)
   assert.equal(reported.delivered, true)
-  assert.equal(reported.jobId, published.jobId)
+  assert.equal(reported.jobId, published.commission.jobId)
   assert.equal(f.prompts.length, 1, 'the report did not admit a user message')
-  assert.deepEqual(await f.services.jobs.settled(published.jobId), {
+  assert.deepEqual(await f.services.jobs.settled(published.commission.jobId), {
     status: 'completed',
     result: '改好了',
     detail: '由 S2 回报',
   })
 
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.status, 'completed')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
   assert.equal(collected.report.summary, '改好了')
 
   await assert.rejects(
@@ -221,42 +225,42 @@ test('commission and report lengths are model-decided: no plugin-side caps', asy
   const published = await f.tools.get('guild_publish_commission').execute(
     { ...publishArgs, commission: longQuest }, f.clientExec(),
   )
-  assert.ok(published.jobId)
+  assert.ok(published.commission.jobId)
   // The commission text is delivered whole; the plugin appends its reporting rule
   // after it, so the requirement is no longer the tail of the message.
   assert.equal(f.prompts[0].content[0].text.includes(longQuest), true, 'the full commission is delivered')
   assert.equal(
-    f.services.jobs.get(published.jobId).spec.outputLimitBytes, undefined,
+    f.services.jobs.get(published.commission.jobId).spec.outputLimitBytes, undefined,
     'the job keeps unbounded output; the host bounds what reaches the model',
   )
 
   const reported = await f.tools.get('guild_report').execute({ summary: longSummary }, f.agentExec())
   assert.equal(reported.settled, true)
-  assert.deepEqual(await f.services.jobs.settled(published.jobId), {
+  assert.deepEqual(await f.services.jobs.settled(published.commission.jobId), {
     status: 'completed',
     result: longSummary,
     detail: '由 S2 回报',
   })
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
   assert.equal(collected.report.summary, longSummary, 'the whole summary survives into the commission record')
 })
 
 test('a killed job stops the agent and marks the commission cancelled', async () => {
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
-  f.services.jobs.kill(published.jobId, 'cancelled by the user')
+  f.services.jobs.kill(published.commission.jobId, 'cancelled by the user')
 
-  assert.deepEqual(await f.services.jobs.settled(published.jobId), { status: 'killed', detail: 'cancelled by the user' })
+  assert.deepEqual(await f.services.jobs.settled(published.commission.jobId), { status: 'killed', detail: 'cancelled by the user' })
   assert.deepEqual(f.cancels.at(-1), { sessionId: 'S2' })
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.status, 'cancelled')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'cancelled')
 })
 
 test('a report that arrives after the job is gone is recorded, not delivered as a message', async () => {
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   // Owner disposal (or a restart) settles the job before the agent reports.
-  f.services.jobs.kill(published.jobId, 'owner disposed')
+  f.services.jobs.kill(published.commission.jobId, 'owner disposed')
 
   const reported = await f.tools.get('guild_report').execute({ summary: '晚到的结果' }, f.agentExec())
   assert.equal(reported.delivery, 'job')
@@ -265,8 +269,8 @@ test('a report that arrives after the job is gone is recorded, not delivered as 
   assert.equal(reported.jobId, undefined)
   assert.equal(f.prompts.length, 1, 'a late report never falls back to a client prompt')
 
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.status, 'completed')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
   assert.equal(collected.report.summary, '晚到的结果')
 })
 
@@ -290,7 +294,7 @@ test('a cold agent report is recovered from its message-aligned history', async 
               type: 'text',
               text: JSON.stringify({
                 kind: 'guild.report',
-                commissionId: published.commissionId,
+                commissionId: published.commission.commissionId,
                 round: 1,
                 outcome: 'completed',
                 summary: '冷读到的结果',
@@ -310,8 +314,8 @@ test('a cold agent report is recovered from its message-aligned history', async 
     hasMore: false,
   })
 
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.status, 'completed')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
   assert.equal(collected.report.summary, '冷读到的结果')
   assert.equal(collected.report.artifacts[0].path, '/tmp/cold-out.txt')
   assert.equal(collected.report.files[0].location.extra.path, '/tmp/cold.txt')
@@ -320,14 +324,15 @@ test('a cold agent report is recovered from its message-aligned history', async 
 test('reportDelivery: prompt keeps the legacy user-message delivery', async () => {
   const f = fixture({ config: { reportDelivery: 'prompt' } })
   const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
-  assert.equal(published.jobId, undefined)
+  assert.equal(published.commission.jobId, undefined)
+  assert.equal(published.commission.delivery, 'prompt')
 
   const reported = await f.tools.get('guild_report').execute({ summary: '改好了' }, f.agentExec())
   assert.equal(reported.delivery, 'prompt')
   assert.equal(reported.delivered, true)
   assert.equal(f.prompts.length, 2)
   assert.equal(f.prompts[1].sessionId, 'S1')
-  assert.equal(f.prompts[1].requestId, `report:${published.commissionId}`)
+  assert.equal(f.prompts[1].requestId, `report:${published.commission.commissionId}`)
 })
 
 test('prompt delivery also carries the full, untruncated summary', async () => {
@@ -338,15 +343,16 @@ test('prompt delivery also carries the full, untruncated summary', async () => {
 
   assert.equal(reported.delivery, 'prompt')
   assert.equal(f.prompts[1].content[0].text.endsWith(longSummary), true)
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
   assert.equal(collected.report.summary, longSummary)
 })
 
 test('auto falls back to prompt delivery when the host has no jobs service', async () => {
   const f = fixture({ jobs: false })
   const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
-  assert.equal(published.jobId, undefined)
-  assert.match(published.notes.join('\n'), /没有后台任务服务|后台任务不可用/)
+  assert.equal(published.commission.jobId, undefined)
+  assert.equal(published.commission.delivery, 'prompt')
+  assert.match(published.commission.notes.join('\n'), /没有后台任务服务|后台任务不可用/)
 
   const reported = await f.tools.get('guild_report').execute({ summary: '改好了' }, f.agentExec())
   assert.equal(reported.delivery, 'prompt')
@@ -387,16 +393,17 @@ test('an HMR reload loses the settlement handle: the report is recorded and coll
   assert.match(reported.note, /仍在运行/)
   assert.match(reported.note, /job_kill/)
   assert.equal(f.prompts.length, 1, 'a lost handle never falls back to a client prompt')
-  assert.equal(f.services.jobs.get(published.jobId).status, 'running', 'the job keeps its slot')
+  assert.equal(f.services.jobs.get(published.commission.jobId).status, 'running', 'the job keeps its slot')
 
   // The report is still recorded durably. The client's pull path carries the
   // signal the lost notice could not settle: completed record + still-running
   // job + the action that frees the slot without touching the record.
-  const collected = await reloaded.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.status, 'completed')
+  const collected = await reloaded.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
   assert.equal(collected.report.summary, '热重载后的回报')
-  assert.match(collected.note, new RegExp(published.jobId))
-  assert.match(collected.note, /job_kill/)
+  const reloadNotes = collected.commission.notes.join('\n')
+  assert.match(reloadNotes, new RegExp(published.commission.jobId))
+  assert.match(reloadNotes, /job_kill/)
 })
 
 test('a report whose settlement handle was lost is flagged by guild_collect with the cleanup action', async () => {
@@ -419,20 +426,21 @@ test('a report whose settlement handle was lost is flagged by guild_collect with
   assert.equal(reported.delivered, false)
   assert.match(reported.note, /仍在运行/)
   assert.match(reported.note, /job_kill/)
-  assert.equal(f.services.jobs.get(published.jobId).status, 'running', 'the job keeps its slot')
+  assert.equal(f.services.jobs.get(published.commission.jobId).status, 'running', 'the job keeps its slot')
 
   log.push({
     role: 'tool',
     toolCallId: 'call-2',
-    content: [{ type: 'text', text: JSON.stringify({ kind: 'guild.report', commissionId: published.commissionId, round: 1, summary: '句柄丢失的回报' }) }],
+    content: [{ type: 'text', text: JSON.stringify({ kind: 'guild.report', commissionId: published.commission.commissionId, round: 1, summary: '句柄丢失的回报' }) }],
   })
 
   // The client's pull path carries the signal the notice never delivered:
   // completed record + still-running job + the action that frees the slot
   // without touching the completed record.
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.status, 'completed')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
   assert.equal(collected.report.summary, '句柄丢失的回报')
-  assert.match(collected.note, new RegExp(published.jobId))
-  assert.match(collected.note, /job_kill/)
+  const lostNotes = collected.commission.notes.join('\n')
+  assert.match(lostNotes, new RegExp(published.commission.jobId))
+  assert.match(lostNotes, /job_kill/)
 })

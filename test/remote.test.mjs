@@ -150,7 +150,9 @@ function makeFixture({
       const session = makeSession(id, workspace?.path ?? '/ws/unknown')
       sessions.set(id, session)
       agents.set(id, { session })
-      created.push(request)
+      // The public tool result no longer carries the internal commissionSession
+      // id, so the fixture records the id its controller.create returned.
+      created.push({ ...request, sessionId: id })
       return { sessionId: id }
     },
     async prompt(request) {
@@ -272,8 +274,23 @@ function makeFixture({
   }
 }
 
-async function serve(handler) {
-  const server = createServer((req, res) => handler()(req, res))
+async function serve(handler, observe) {
+  const server = createServer((req, res) => {
+    if (observe !== undefined) {
+      const url = req.url ?? ''
+      if (url.includes('/commissions')) {
+        // Observe a copy of the body without consuming the stream the receiver reads.
+        const chunks = []
+        req.on('data', chunk => chunks.push(chunk))
+        req.on('end', () => {
+          observe({ method: req.method, url, body: Buffer.concat(chunks).toString('utf8') })
+        })
+      } else {
+        observe({ method: req.method, url })
+      }
+    }
+    handler()(req, res)
+  })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
   return {
@@ -311,10 +328,18 @@ async function runReport(receiver, session, args) {
   return recordReport(receiver, session, args, value)
 }
 
+/** The receiver session created by the nth publish, from fixture internals. */
+function receiverSession(receiver, index = 0) {
+  const created = receiver.created[index]
+  assert.ok(created?.sessionId !== undefined, `receiver publish #${index + 1} has not created a session`)
+  return receiver.sessions.get(created.sessionId)
+}
+
 
 /** Create a receiver + server + publisher, and clean all three up after the test. */
 async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOptions = {}, receiverWorkspaces } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-remote-'))
+  const requests = []
   const receiverKey = loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
   const publisherKey = loadOrCreateIdentity({ file: join(tmp, 'linux.pem') })
   const receiver = makeFixture({
@@ -345,7 +370,7 @@ async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOpt
     ],
     webServer: true,
   })
-  const server = await serve(receiver.handler)
+  const server = await serve(receiver.handler, request => requests.push(request))
   const publisher = makeFixture({
     config: {
       defaultPermissionPreset: null,
@@ -395,6 +420,7 @@ async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOpt
     receiver,
     publisher,
     server,
+    requests,
     keys: { receiver: receiverKey, publisher: publisherKey },
     auth: authFor(publisherKey, HUB_ID),
   }
@@ -702,15 +728,26 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/winbox/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
-  assert.equal(published.commissionId, 'q-hub-1', 'the server-generated commission id is used')
-  assert.equal(published.commissionSessionId, undefined, 'the wire carries no agent session id')
-  assert.equal(published.extra.sandboxPermission, undefined, 'the granted permission has no wire outlet')
-  assert.equal(published.extra.group, 'primary-group', 'the server-resolved effective group is stored')
-  assert.deepEqual(published.extra.access, { owner: 'rwx', group: 'r-x', other: '---' })
-  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.node, 'win')
-  assert.equal(collected.group, 'primary-group')
-  assert.deepEqual(collected.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.deepEqual(Object.keys(published), ['commission'], 'publish returns only the public Commission snapshot')
+  const commission = published.commission
+  assert.equal(commission.commissionId, 'q-hub-1', 'the server-generated commission id is used')
+  assert.equal(commission.title, 'x')
+  assert.equal(commission.status, 'in_progress')
+  assert.equal(commission.round, 1)
+  assert.equal(commission.delivery, 'job')
+  assert.equal(Object.hasOwn(commission, 'commissionSessionId'), false, 'internal ids never enter the public result')
+  assert.equal(Object.hasOwn(commission, 'sessionId'), false)
+  assert.equal(commission.sandboxPermission, undefined, 'the granted permission has no wire outlet')
+  assert.equal(commission.group, 'primary-group', 'the server-resolved effective group is stored')
+  assert.deepEqual(commission.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.deepEqual(commission.extra, { node: 'win', nodeName: '渲染机' }, 'remote target data lives in extra')
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: commission.commissionId }, publisher.exec())
+  assert.deepEqual(Object.keys(collected), ['commission'])
+  assert.equal(collected.commission.extra.node, 'win')
+  assert.equal(collected.commission.group, 'primary-group')
+  assert.deepEqual(collected.commission.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.equal(collected.commission.status, 'in_progress')
+  assert.equal(collected.commission.round, 1)
   assert.equal(publishBody.client.description, '发起端描述（自由文本）')
   assert.equal(publishBody.client.nodeId, 'linux')
   assert.equal(publishBody.client.nodeName, '开发机')
@@ -741,42 +778,62 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   const duplicate = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/winbox/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
-  assert.equal(duplicate.commissionId, published.commissionId, 'a duplicate replay reuses the server commission id')
-  assert.equal(duplicate.jobId, published.jobId, 'a duplicate replay does not register a second report job')
-  assert.equal(duplicate.status, undefined)
-  assert.match(duplicate.notes.join(' '), /当前委托状态：in_progress/)
-  assert.match(duplicate.notes.join(' '), /幂等重放/)
+  assert.equal(duplicate.commission.commissionId, commission.commissionId, 'a duplicate replay reuses the server commission id')
+  assert.equal(duplicate.commission.jobId, commission.jobId, 'a duplicate replay does not register a second report job')
+  assert.equal(duplicate.commission.title, 'x')
+  assert.equal(duplicate.commission.status, 'in_progress')
+  assert.equal(duplicate.commission.round, 1)
+  assert.equal(duplicate.commission.delivery, 'job')
+  assert.match(duplicate.commission.notes.join(' '), /当前委托状态：in_progress/)
+  assert.match(duplicate.commission.notes.join(' '), /幂等重放/)
 
   const appended = await publisher.tools.get('guild_append').execute({
-    commissionId: published.commissionId, message: 'next round',
+    commissionId: commission.commissionId, message: 'next round',
   }, publisher.exec())
-  assert.equal(appended.round, 1, 'the append response carries no round; an in-progress append steers the open round')
-  assert.equal(appended.commissionSessionId, undefined)
+  assert.deepEqual(Object.keys(appended).sort(), ['commission', 'delivered'])
+  assert.equal(appended.commission.commissionId, commission.commissionId)
+  assert.equal(appended.commission.title, 'x')
+  assert.equal(appended.commission.status, 'in_progress')
+  assert.equal(appended.commission.round, 1, 'an in-progress append steers the open round')
+  assert.equal(appended.commission.delivery, 'job')
+  assert.equal(appended.delivered, true)
+  assert.equal(Object.hasOwn(appended, 'commissionSessionId'), false)
+  assert.equal(Object.hasOwn(appended.commission, 'commissionSessionId'), false)
   assert.equal(Object.hasOwn(appendBody, 'sessionId'), false, 'append carries no session id')
-  assert.equal(appendBody.commissionId, published.commissionId)
+  assert.equal(Object.hasOwn(appendBody, 'commissionSessionId'), false, 'append is addressed by commissionId alone')
+  assert.equal(appendBody.commissionId, commission.commissionId)
   assert.equal(appendBody.message, 'next round')
   assert.equal(appendBody.round, 1, 'an in-progress append steers the open round')
-  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${published.commissionId}/append`), true)
+  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${commission.commissionId}/append`), true)
 
   const resumed = await publisher.tools.get('guild_resume').execute({
-    commissionIds: [published.commissionId],
+    commissionIds: [commission.commissionId],
   }, publisher.exec())
   assert.deepEqual(resumeBody, {}, 'resume may send an empty body; the path is authoritative')
-  assert.equal(resumed.resumed[0].restored, false)
-  assert.equal(resumed.resumed[0].delivered, true)
-  assert.equal(resumed.resumed[0].commissionSessionId, undefined, 'resume data does not echo ids')
-  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${published.commissionId}/cancel`), false, 'v1 has no cancel route')
-  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${published.commissionId}/report`), false, 'the publisher does not report')
+  assert.deepEqual(Object.keys(resumed), ['resumed'])
+  const resumedRow = resumed.resumed[0]
+  assert.deepEqual(Object.keys(resumedRow).sort(), ['commission', 'delivered', 'restored'])
+  assert.equal(resumedRow.commission.commissionId, commission.commissionId)
+  assert.equal(resumedRow.commission.title, 'x')
+  assert.equal(resumedRow.commission.status, 'in_progress')
+  assert.equal(resumedRow.commission.round, 1)
+  assert.equal(resumedRow.restored, false)
+  assert.equal(resumedRow.delivered, true)
+  assert.equal(resumedRow.commission.commissionSessionId, undefined, 'resume data does not echo ids')
+  assert.equal(Object.hasOwn(resumedRow, 'commissionSessionId'), false)
+  assert.equal(Object.hasOwn(resumedRow.commission, 'commissionSessionId'), false)
+  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${commission.commissionId}/cancel`), false, 'v1 has no cancel route')
+  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${commission.commissionId}/report`), false, 'the publisher does not report')
 
   const spec = join(tmp, 'spec.txt')
   await writeFile(spec, 'hub-file-bytes')
   const withFile = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/winbox/w-video', commission: 'with file', title: 'file', files: [spec],
   }, publisher.exec())
-  assert.equal(withFile.files[0].name, 'spec.txt')
-  assert.equal(withFile.files[0].bytes, Buffer.byteLength('hub-file-bytes'))
-  assert.equal(withFile.files[0].location.protocol, 'guild-server')
-  assert.equal(withFile.files[0].location.extra.digest, blobDigest)
+  assert.equal(withFile.commission.files[0].name, 'spec.txt')
+  assert.equal(withFile.commission.files[0].bytes, Buffer.byteLength('hub-file-bytes'))
+  assert.equal(withFile.commission.files[0].location.protocol, 'guild-server')
+  assert.equal(withFile.commission.files[0].location.extra.digest, blobDigest)
   const publishTool = publisher.tools.get('guild_publish_commission')
   const rendered = publishTool.output.render({}, withFile)
   const durableContent = publishTool.projectContent({}, { isError: false, value: withFile, content: rendered }) ?? rendered
@@ -799,13 +856,14 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   }, publisher.exec())
   assert.equal(publishBodies.at(-1).group, 'render-team')
   assert.deepEqual(publishBodies.at(-1).access, { owner: 'rwx', group: 'r--', other: '---' })
-  assert.equal(withAcl.extra.group, 'render-team')
-  assert.deepEqual(withAcl.extra.access, { owner: 'rwx', group: 'r--', other: '---' })
+  assert.equal(withAcl.commission.group, 'render-team')
+  assert.deepEqual(withAcl.commission.access, { owner: 'rwx', group: 'r--', other: '---' })
 
-  missingIds.add(withAcl.commissionId)
-  const missing = await publisher.tools.get('guild_collect').execute({ commissionId: withAcl.commissionId }, publisher.exec())
-  assert.match(missing.note, /没有这条委托/)
-  assert.match(missing.note, /gone from the hub ledger/)
+  missingIds.add(withAcl.commission.commissionId)
+  const missing = await publisher.tools.get('guild_collect').execute({ commissionId: withAcl.commission.commissionId }, publisher.exec())
+  const missingNotes = missing.commission.notes.join(' ')
+  assert.match(missingNotes, /没有这条委托/)
+  assert.match(missingNotes, /gone from the hub ledger/)
 
   const probe = loadOrCreateIdentity({ file: join(tmp, 'probe.pem') })
   const probePeer = {
@@ -866,13 +924,21 @@ test('publish creates a peer session and the pushed report settles the local job
     title: '渲染预告片',
     sandboxPermission: 'workspace-write',
   }, publisher.exec())
-  assert.match(published.notes.join('\n'), /渲染机/)
-  assert.equal(published.extra.group, undefined, 'a direct commission has no ACL group')
-  assert.deepEqual(published.extra.access, { owner: 'rwx', group: '---', other: '---' }, 'direct group bits are empty')
-  assert.match(published.commissionSessionId, /^R/)
+  const commission = published.commission
+  assert.match(commission.notes.join('\n'), /渲染机/)
+  assert.deepEqual(commission.extra, { node: 'win', nodeName: '渲染机' }, 'remote target data lives in extra')
+  assert.equal(commission.group, undefined, 'a direct commission has no ACL group')
+  assert.deepEqual(commission.access, { owner: 'rwx', group: '---', other: '---' }, 'direct group bits are empty')
+  assert.equal(commission.sandboxPermission, 'read-only', 'the applied peer default is reported as granted')
+  assert.equal(commission.title, '渲染预告片')
+  assert.equal(commission.status, 'in_progress')
+  assert.equal(commission.round, 1)
+  assert.equal(commission.delivery, 'job')
+  assert.equal(Object.hasOwn(commission, 'commissionSessionId'), false, 'internal ids never enter the public result')
   assert.equal(receiver.created.length, 1)
   assert.equal(receiver.created[0].workspaceId, 'w-video')
-  const agent = receiver.sessions.get(published.commissionSessionId)
+  const agent = receiverSession(receiver)
+  assert.match(agent.id, /^R/)
   assert.equal(agent.preset, 'read-only', 'the peer default is applied, not the requested permission')
   assert.match(receiver.prompts[0].content[0].text, /远端执行规则/)
   assert.match(receiver.prompts[0].content[0].text, /guild-receive/)
@@ -884,17 +950,20 @@ test('publish creates a peer session and the pushed report settles the local job
     artifacts: [{ path: artifact, description: '成片' }],
   })
   assert.equal(reported.delivery, 'remote')
-  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(commission.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /渲染完成/)
   assert.match(outcome.result, /渲染机/)
   assert.match(outcome.result, /trailer\.mp4/)
   assert.match(outcome.result, /以下产物路径均为该机器上的路径/)
 
-  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.status, 'completed')
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: commission.commissionId }, publisher.exec())
+  assert.deepEqual(Object.keys(collected).sort(), ['commission', 'report'])
+  assert.equal(collected.commission.status, 'completed')
+  assert.equal(collected.commission.title, '渲染预告片')
   assert.equal(collected.report.summary, '渲染完成')
-  assert.equal(collected.nodeName, '渲染机')
+  assert.equal(collected.commission.extra.nodeName, '渲染机')
+  assert.equal(collected.commission.commissionSessionId, undefined)
   assert.equal(collected.report.artifacts[0].exists, true)
   assert.equal(collected.report.artifacts[0].bytes, Buffer.byteLength('video-bytes'))
   assert.equal(collected.report.artifacts[0].artifactLine, `${artifact}（成片，存在，11 B）`)
@@ -908,9 +977,15 @@ test('remote append carries a file into the existing agent session', async t => 
     workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
   const appended = await publisher.tools.get('guild_append').execute({
-    commissionId: published.commissionId, message: 'apply this', files: [patch],
+    commissionId: published.commission.commissionId, message: 'apply this', files: [patch],
   }, publisher.exec())
-  assert.equal(appended.files[0].name, 'patch.diff')
+  assert.deepEqual(Object.keys(appended).sort(), ['commission', 'delivered'])
+  assert.equal(appended.commission.commissionId, published.commission.commissionId)
+  assert.equal(appended.commission.round, 1)
+  assert.equal(appended.commission.status, 'in_progress')
+  assert.equal(appended.delivered, true)
+  assert.equal(Object.hasOwn(appended.commission, 'commissionSessionId'), false)
+  assert.equal(appended.commission.files[0].name, 'patch.diff')
   const last = receiver.prompts.at(-1)
   assert.equal(last.content.filter(block => block.type === 'file').length, 1)
   const block = last.content.filter(item => item.type === 'text').map(item => {
@@ -932,11 +1007,11 @@ test('remote publish and report carry real files across the peer link', async t 
     title: '带文件',
     files: [spec],
   }, publisher.exec())
-  assert.equal(published.files.length, 1)
-  assert.equal(published.files[0].name, 'spec.txt')
-  assert.equal(published.files[0].bytes, Buffer.byteLength('commission-file-bytes'))
+  assert.equal(published.commission.files.length, 1)
+  assert.equal(published.commission.files[0].name, 'spec.txt')
+  assert.equal(published.commission.files[0].bytes, Buffer.byteLength('commission-file-bytes'))
   assert.equal(receiver.stagedFiles.some(file => file.name === 'spec.txt'), true)
-  const agent = receiver.sessions.get(published.commissionSessionId)
+  const agent = receiverSession(receiver)
   assert.equal(receiver.prompts[0].content.filter(block => block.type === 'file').length, 1)
   assert.match(receiver.prompts[0].content[0].text, /spec\.txt/)
 
@@ -945,7 +1020,7 @@ test('remote publish and report carry real files across the peer link', async t 
     files: [artifact],
   })
   assert.equal(reported.files.length, 1)
-  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /clip\.bin/)
   assert.equal(publisher.stagedFiles.some(file => file.name === 'clip.bin'), true)
@@ -1178,14 +1253,15 @@ test('a remote commission starts at the peer default; the requested permission i
   const inherited = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
-  assert.equal(inherited.extra.sandboxPermission, 'read-only', 'the peer has no caller permission to inherit')
-  assert.equal(receiver.sessions.get(inherited.commissionSessionId).preset, 'read-only')
+  assert.equal(inherited.commission.sandboxPermission, 'read-only', 'the peer has no caller permission to inherit')
+  assert.deepEqual(inherited.commission.extra, { node: 'win', nodeName: '渲染机' })
+  assert.equal(receiverSession(receiver, 0).preset, 'read-only')
 
   const explicit = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x', sandboxPermission: 'workspace-write',
   }, publisher.exec())
-  assert.equal(explicit.extra.sandboxPermission, 'read-only', 'the peer default is applied, not the request')
-  assert.equal(receiver.sessions.get(explicit.commissionSessionId).preset, 'read-only')
+  assert.equal(explicit.commission.sandboxPermission, 'read-only', 'the peer default is applied, not the request')
+  assert.equal(receiverSession(receiver, 1).preset, 'read-only')
   const note = String(receiver.prompts.at(-1).content[0].text)
   assert.match(note, /commissionClient 请求权限 "workspace-write"/, 'the requirement reaches the receiving session as context')
   assert.doesNotMatch(note, /本机声明的权限上限/, 'allowedPermissions was removed; no declared ceiling is sent')
@@ -1193,8 +1269,9 @@ test('a remote commission starts at the peer default; the requested permission i
   const beyond = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x', sandboxPermission: 'danger-full-access',
   }, publisher.exec())
-  assert.equal(beyond.extra.sandboxPermission, 'read-only', 'no request can raise the starting permission')
-  assert.equal(receiver.sessions.get(beyond.commissionSessionId).preset, 'read-only')
+  assert.equal(beyond.commission.sandboxPermission, 'read-only', 'no request can raise the starting permission')
+  assert.equal(receiverSession(receiver, 2).preset, 'read-only')
+  assert.equal(Object.hasOwn(beyond.commission, 'commissionSessionId'), false)
 })
 
 test('exposure is configuration; the node × workspace matrix lives in the skill', async t => {
@@ -1209,7 +1286,8 @@ test('exposure is configuration; the node × workspace matrix lives in the skill
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
-  assert.ok(published.commissionSessionId)
+  assert.match(receiverSession(receiver).id, /^R/)
+  assert.equal(Object.hasOwn(published.commission, 'commissionSessionId'), false)
   const text = String(receiver.prompts.at(-1).content[0].text)
   assert.match(text, /本机暴露给节点的工作区：w-video/, 'the exposure list reaches the receiving session')
   assert.match(text, new RegExp(`节点「开发机」/ ${HUB_ID}`), 'the node the matrix must be looked up for is named')
@@ -1238,7 +1316,9 @@ test('the same commission id is idempotent on the peer', async t => {
   const auth = authFor(keys.publisher, HUB_ID)
   const first = await requestJson(peer, { method: 'POST', route: '/commissions', body, auth })
   const second = await requestJson(peer, { method: 'POST', route: '/commissions', body, auth })
-  assert.equal(first.sessionId, second.sessionId)
+  assert.equal(first.commissionId, 'q-idempotent')
+  assert.match(first.commissionSessionId, /^R/, 'the direct wire response carries the internal session handle')
+  assert.equal(first.commissionSessionId, second.commissionSessionId)
   assert.equal(second.duplicate, true)
   assert.equal(receiver.created.length, 1)
   await assert.rejects(
@@ -1285,12 +1365,12 @@ test('offline keeps the commission in_progress and surfaces a note, never an aut
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
-  assert.ok(published.jobId)
+  assert.ok(published.commission.jobId)
   await server.close()
-  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.status, 'in_progress')
-  assert.match(collected.note, /不可达|离线/)
-  assert.equal(publisher.services.jobs.get(published.jobId).status, 'running', 'no automatic failed/unknown settlement')
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, publisher.exec())
+  assert.equal(collected.commission.status, 'in_progress')
+  assert.match(collected.commission.notes.join(' '), /不可达|离线/)
+  assert.equal(publisher.services.jobs.get(published.commission.jobId).status, 'running', 'no automatic failed/unknown settlement')
   assert.ok(receiver)
 })
 
@@ -1299,16 +1379,16 @@ test('a declined report settles the job as failed with the reason', async t => {
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: '渲染', title: '渲染',
   }, publisher.exec())
-  const agent = receiver.sessions.get(published.commissionSessionId)
+  const agent = receiverSession(receiver)
   const declined = await runReport(receiver, agent, { outcome: 'declined', summary: '本机没有 GPU' })
   assert.equal(declined.outcome, 'declined')
-  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
   assert.equal(outcome.status, 'failed')
   assert.match(outcome.detail, /由节点 win 拒绝/)
   assert.match(outcome.detail, /没有 GPU/)
-  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.status, 'declined')
-  assert.match(collected.note, /没有 GPU/)
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, publisher.exec())
+  assert.equal(collected.commission.status, 'declined')
+  assert.match(collected.commission.notes.join(' '), /没有 GPU/)
 })
 
 test('remote append opens round 2 and the next report settles the second job', async t => {
@@ -1316,26 +1396,80 @@ test('remote append opens round 2 and the next report settles the second job', a
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: '第一轮', title: '两轮',
   }, publisher.exec())
-  const agent = receiver.sessions.get(published.commissionSessionId)
+  const agent = receiverSession(receiver)
   await runReport(receiver, agent, { summary: '第一轮结论' })
-  await withTimeout(publisher.services.jobs.settled(published.jobId))
+  await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
 
   const appended = await publisher.tools.get('guild_append').execute({
-    commissionId: published.commissionId,
+    commissionId: published.commission.commissionId,
     message: '再补一轮',
   }, publisher.exec())
-  assert.equal(appended.round, 2)
-  assert.ok(appended.jobId)
-  assert.notEqual(appended.jobId, published.jobId)
+  assert.equal(appended.commission.commissionId, published.commission.commissionId)
+  assert.equal(appended.commission.title, '两轮')
+  assert.equal(appended.commission.status, 'in_progress')
+  assert.equal(appended.commission.round, 2)
+  assert.equal(appended.commission.delivery, 'job')
+  assert.equal(appended.delivered, true)
+  assert.ok(appended.commission.jobId)
+  assert.notEqual(appended.commission.jobId, published.commission.jobId)
+  assert.equal(Object.hasOwn(appended.commission, 'commissionSessionId'), false)
   assert.match(receiver.prompts.at(-1).content[0].text, /round=2/)
 
   await runReport(receiver, agent, { summary: '第二轮结论' })
-  const outcome = await withTimeout(publisher.services.jobs.settled(appended.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(appended.commission.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /第二轮结论/)
-  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.round, 2)
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, publisher.exec())
+  assert.equal(collected.commission.round, 2)
+  assert.equal(collected.commission.status, 'completed')
   assert.equal(collected.report.summary, '第二轮结论')
+})
+
+test('direct wire addresses commissions by commissionId; the receiver resolves the session from its ledger', async t => {
+  const { receiver, publisher, requests } = await pair(t)
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'win/w-video', commission: 'x', title: 'wire',
+  }, publisher.exec())
+  const commissionId = published.commission.commissionId
+  const agent = receiverSession(receiver)
+
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId }, publisher.exec())
+  assert.equal(collected.commission.status, 'in_progress')
+  const statusRequest = requests.find(request => request.method === 'GET'
+    && request.url.startsWith('/guild-remote/v1/commissions/'))
+  assert.ok(statusRequest, 'collect reads one commission')
+  assert.equal(statusRequest.url, `/guild-remote/v1/commissions/${commissionId}`, 'status is addressed by path with no session query')
+
+  const appended = await publisher.tools.get('guild_append').execute({ commissionId, message: 'steer' }, publisher.exec())
+  assert.equal(appended.commission.round, 1)
+  assert.equal(appended.delivered, true)
+  assert.equal(receiver.prompts.at(-1).sessionId, agent.id, 'append resolves the existing session from the ledger')
+  assert.equal(receiver.created.length, 1, 'append never creates a second session')
+
+  const resumed = await publisher.tools.get('guild_resume').execute({ commissionIds: [commissionId] }, publisher.exec())
+  assert.equal(resumed.resumed.length, 1)
+  assert.equal(resumed.resumed[0].commission.commissionId, commissionId)
+  assert.equal(resumed.resumed[0].commission.commissionSessionId, undefined)
+  assert.equal(resumed.resumed[0].delivered, true)
+  assert.equal(resumed.resumed[0].restored, false)
+  assert.equal(receiver.prompts.at(-1).sessionId, agent.id, 'resume resolves the existing session from the ledger')
+  assert.equal(receiver.created.length, 1, 'resume never creates a second session')
+
+  const appendRequest = requests.find(request => request.method === 'POST'
+    && request.url === `/guild-remote/v1/commissions/${commissionId}/append`)
+  const resumeRequest = requests.find(request => request.method === 'POST'
+    && request.url === `/guild-remote/v1/commissions/${commissionId}/resume`)
+  assert.ok(appendRequest)
+  assert.ok(resumeRequest)
+  assert.deepEqual(JSON.parse(appendRequest.body), { commissionId, message: 'steer', round: 1 }, 'append sends no session id')
+  assert.deepEqual(JSON.parse(resumeRequest.body), { commissionId }, 'resume sends only the commission id')
+  for (const request of requests) {
+    assert.equal(request.url.includes('commissionSessionId'), false, `no session id in ${request.method} ${request.url}`)
+    if (typeof request.body === 'string' && request.body !== '') {
+      const body = JSON.parse(request.body)
+      assert.equal(Object.hasOwn(body, 'commissionSessionId'), false, `no session id in ${request.method} ${request.url} body`)
+    }
+  }
 })
 
 test('a rebuilt remote record whose peer was removed fails collect with a clear note', async t => {
@@ -1368,21 +1502,23 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
     }],
   })
   const collected = await fixture.tools.get('guild_collect').execute({ commissionId: 'q-old' }, fixture.exec())
-  assert.equal(collected.status, 'in_progress')
-  assert.equal(collected.node, 'win')
-  assert.match(collected.note, /不在本机 remote\/guildServer 配置/)
+  assert.equal(collected.commission.status, 'in_progress')
+  assert.deepEqual(collected.commission.extra, { node: 'win', nodeName: '渲染机' }, 'legacy remote marker projects into extra')
+  assert.equal(Object.hasOwn(collected.commission, 'node'), false)
+  assert.match(collected.commission.notes.join(' '), /不在本机 remote\/guildServer 配置/)
 })
 
 test('a remote-only publisher without a local workspace registry still discovers and publishes', async t => {
-  const { publisher } = await pair(t, { publisherOptions: { omitRegistry: true } })
+  const { receiver, publisher } = await pair(t, { publisherOptions: { omitRegistry: true } })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   assert.match(listed.localError, /此部署未挂载 workspaceRegistry/)
   assert.ok(listed.workspaces.some(workspace => workspace.node === 'win'))
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
-  assert.match(published.notes.join('\n'), /渲染机/)
-  assert.match(published.commissionSessionId, /^R/)
+  assert.match(published.commission.notes.join('\n'), /渲染机/)
+  assert.match(receiverSession(receiver).id, /^R/)
+  assert.equal(Object.hasOwn(published.commission, 'commissionSessionId'), false)
 })
 
 test('the sender pre-checks files against its own receiver limits before uploading', async t => {
@@ -1784,11 +1920,12 @@ test('peers authenticate by signed request and public keys', async t => {
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'ed25519',
   }, publisher.exec())
-  assert.match(published.notes.join('\n'), /渲染机/)
-  assert.match(published.commissionSessionId, /^R/)
-  const agent = receiver.sessions.get(published.commissionSessionId)
+  assert.match(published.commission.notes.join('\n'), /渲染机/)
+  const agent = receiverSession(receiver)
+  assert.match(agent.id, /^R/)
+  assert.equal(Object.hasOwn(published.commission, 'commissionSessionId'), false)
   await runReport(receiver, agent, { summary: 'signed ok' })
-  const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /signed ok/)
 })

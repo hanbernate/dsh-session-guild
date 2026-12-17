@@ -76,7 +76,7 @@ r-x / other ---），与 `sandboxPermission` 是两套概念；实际授予的 s
 
 | 能力 | 作用 | 缺失时 |
 |---|---|---|
-| `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进 commissionSession | 本机：降级为只读路径清单 + note；远端接收端：带文件的发布在创建会话前明确拒绝 |
+| `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进 commissionSession | 本机：降级为只读路径清单 + `notes`；远端接收端：带文件的发布在创建会话前明确拒绝 |
 | `ctx.attachments.readFileStream` / `ctx.fs` | 读取触发消息里的附件或显式路径 | 附件读取失败或路径不可读时，整个调用失败，不产生半成品 |
 | 节点 blob 路由（本插件同版本） | 跨机传输文件字节；Guild Server 走 `POST /blobs` 上传 + `GET /commissions/{commissionId}/blobs/{digest}` 拉取 | 节点 `/blobs`、`/commissions` 或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
 | `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.blobTtlMs` | 接收端开关、限额与 blob 保留 | `receiver.acceptFiles: false` 视为不支持文件 |
@@ -97,6 +97,7 @@ Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路�
 | 0.3.0-rc.1 | ✅（修复后） | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_commissions, guild_list_workspaces, guild_publish_commission, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 修复前 `did not activate`（`ctx.root`），修复后无告警。工具常驻（宿主删除按 step 可见性）；`state`、双归档事件保留 |
 | 0.3.0-rc.2 | ✅ | ✅ 7/7（真实宿主探针，含工具计数同步） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | rc.1→rc.2 仅 `agents` 旧配置启动修复与 CUA/UI 改动，插件调用面零变化；带 legacy `agents` overlay 启动也正常 |
 | 0.3.0-rc.2（commission 改名后） | ✅ | ✅（receiver 激活即 apply 已运行；`identity`/`health` 探针 200） | 真机 publish 需工作区未走；端到端由单元套件（真实 node:http 双端）覆盖 | ✅（签名 `/health` 200） | 未重跑 | 未重跑 | 术语统一 + v1 资源改名后的复核：隔离 `DSH_HOME`、3093/3094 端口，`GET /guild-remote/v1/identity`、签名 `/health` 全通过；报告见当次 tmp/compat 运行目录 |
+| 0.3.0-rc.2（统一 Commission 返回） | ✅ | ✅ 7/7（真实宿主工具 schema 探针：publish/append `{ commission[, delivered] }`、list `{ commissions }`、collect `{ commission, report? }`、resume `{ resumed }`） | 未重跑（需模型凭据；输出形状由单元套件覆盖） | 未重跑 | 未重跑 | 未重跑 | 2026-12-17 隔离 `DSH_HOME`、3191 端口、link 安装 `0.0.x`；web 启动无激活告警，7 个 guild 工具全部注册，新 `Commission` schema 生效；`guild_report` 保持 agent 侧动作回执 |
 
 ### <a id="030rc1"></a>0.3.0-rc.1 阻断与修复
 
@@ -148,6 +149,9 @@ function rootScopeOf(ctx) {
   `commission.*`，后台任务 kind `guild-quest` → `guild-commission`；wire 上 agent 会话
   id 字段统一为 `commissionSessionId`（`client` 信息里的 commissionClient 会话 id 仍叫
   `sessionId`）。
+- 当前版本再把公开委托工具结果统一为 `{ commission: Commission }` / `{ commissions }` /
+  `{ commission, report? }` / `{ commission, delivered }` / `{ resumed: [...] }`；`commissionSessionId`
+  只保留在内部记录，不再出现在任何工具输出中。
 
 **不做兼容读取**：cache 重建只认新块/新字段/新角色；旧版本节点与本版本互通会在
 `protocol` 校验或路由处明确失败，需两端同版升级。Guild Server 需同步改名。

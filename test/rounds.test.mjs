@@ -180,18 +180,18 @@ test('G3: append after completed opens round 2, registers a new job, and the nex
 
   const published = await publish.execute(publishArgs, f.clientExec())
   const first = await report.execute({ summary: '第一轮结论' }, f.agentExec())
-  assert.equal(first.jobId, published.jobId)
+  assert.equal(first.jobId, published.commission.jobId)
   assert.equal(first.round, 1)
 
-  const appended = await append.execute({ commissionId: published.commissionId, message: '补一下验收矩阵' }, f.clientExec())
+  const appended = await append.execute({ commissionId: published.commission.commissionId, message: '补一下验收矩阵' }, f.clientExec())
   assert.equal(appended.delivered, true)
-  assert.equal(appended.round, 2)
-  assert.notEqual(appended.jobId, published.jobId, 'round 2 has its own report job')
-  assert.match(appended.jobId, /^guild-commission-/)
+  assert.equal(appended.commission.round, 2)
+  assert.notEqual(appended.commission.jobId, published.commission.jobId, 'round 2 has its own report job')
+  assert.match(appended.commission.jobId, /^guild-commission-/)
 
-  const job = f.services.jobs.get(appended.jobId)
+  const job = f.services.jobs.get(appended.commission.jobId)
   assert.equal(job.spec.owner, 'S1', 'the new job belongs to the client session')
-  assert.equal(job.spec.label, `${published.commissionId}（第 2 轮） → beta`)
+  assert.equal(job.spec.label, `${published.commission.commissionId}（第 2 轮） → beta`)
 
   // The delivered append carries a guild.commission block with the new round/job,
   // and the prompt is the only message the agent receives.
@@ -199,31 +199,31 @@ test('G3: append after completed opens round 2, registers a new job, and the nex
   assert.equal(delivered.sessionId, 'S2')
   const block = recordsOf(delivered).find(record => record.kind === 'guild.commission')
   assert.equal(block.round, 2)
-  assert.equal(block.jobId, appended.jobId)
+  assert.equal(block.jobId, appended.commission.jobId)
   assert.equal(block.clientSessionId, 'S1')
   assert.equal(block.commissionSessionId, 'S2')
 
   const reopened = await list.execute({}, f.clientExec())
   assert.equal(reopened.commissions[0].status, 'in_progress')
   assert.equal(reopened.commissions[0].round, 2)
-  const opened = await collect.execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(opened.jobId, appended.jobId, 'the reopened record carries the round-2 job id')
+  const opened = await collect.execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(opened.commission.jobId, appended.commission.jobId, 'the reopened record carries the round-2 job id')
 
   // Second round reports once and settles the new job; the client's job result
   // (job_output's source) is the new summary, not the first one.
   const second = await report.execute({ summary: '第二轮补齐的矩阵' }, f.agentExec())
   assert.equal(second.settled, true)
   assert.equal(second.round, 2)
-  assert.equal(second.jobId, appended.jobId)
-  assert.deepEqual(await f.services.jobs.settled(appended.jobId), {
+  assert.equal(second.jobId, appended.commission.jobId)
+  assert.deepEqual(await f.services.jobs.settled(appended.commission.jobId), {
     status: 'completed',
     result: '第二轮补齐的矩阵',
     detail: '由 S2 回报',
   })
 
-  const collected = await collect.execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.status, 'completed')
-  assert.equal(collected.round, 2)
+  const collected = await collect.execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
+  assert.equal(collected.commission.round, 2)
   assert.equal(collected.report.summary, '第二轮补齐的矩阵')
 
   // No append, no second report: round 2's report is the last one.
@@ -242,10 +242,10 @@ test('G4: append while in_progress only steers and never opens a second receiver
   const published = await publish.execute(publishArgs, f.clientExec())
   const jobCount = f.services.jobs.count
 
-  const steered = await append.execute({ commissionId: published.commissionId, message: '顺便看下边界' }, f.clientExec())
+  const steered = await append.execute({ commissionId: published.commission.commissionId, message: '顺便看下边界' }, f.clientExec())
   assert.equal(steered.delivered, true)
-  assert.equal(steered.round, 1)
-  assert.equal(steered.jobId, undefined)
+  assert.equal(steered.commission.round, 1)
+  assert.equal(steered.commission.jobId, undefined)
   assert.equal(f.services.jobs.count, jobCount, 'steering registers no new report job')
   assert.equal(f.prompts.at(-1).sessionId, 'S2')
   assert.equal(recordsOf(f.prompts.at(-1)).find(record => record.kind === 'guild.commission').round, 1)
@@ -253,8 +253,8 @@ test('G4: append while in_progress only steers and never opens a second receiver
   // The already-open round still reports once, into the original job.
   const reported = await report.execute({ summary: '一次到位' }, f.agentExec())
   assert.equal(reported.round, 1)
-  assert.equal(reported.jobId, published.jobId)
-  assert.deepEqual(await f.services.jobs.settled(published.jobId), {
+  assert.equal(reported.jobId, published.commission.jobId)
+  assert.deepEqual(await f.services.jobs.settled(published.commission.jobId), {
     status: 'completed',
     result: '一次到位',
     detail: '由 S2 回报',
@@ -269,9 +269,9 @@ test('G4: append while in_progress only steers and never opens a second receiver
 test('append refuses cancelled and failed commissions and points at a new commission', async () => {
   const cancelled = fixture()
   const published = await cancelled.tools.get('guild_publish_commission').execute(publishArgs, cancelled.clientExec())
-  cancelled.services.jobs.kill(published.jobId, 'user cancelled')
+  cancelled.services.jobs.kill(published.commission.jobId, 'user cancelled')
   await assert.rejects(
-    () => cancelled.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'x' }, cancelled.clientExec()),
+    () => cancelled.tools.get('guild_append').execute({ commissionId: published.commission.commissionId, message: 'x' }, cancelled.clientExec()),
     error => /cancelled/.test(error.message) && /发布新的委托/.test(error.message),
   )
 
@@ -296,14 +296,14 @@ test('append after completed fails before reopening when no job can carry the ne
   // Every further receiver registration fails (host lost its jobs service).
   f.services.jobs.start = () => { throw new Error('jobs unavailable') }
   await assert.rejects(
-    () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'x' }, f.clientExec()),
+    () => f.tools.get('guild_append').execute({ commissionId: published.commission.commissionId, message: 'x' }, f.clientExec()),
     error => /无法在会话 S2 中开启第 2 轮/.test(error.message) && /没有后台任务可以承载其回报/.test(error.message),
   )
   assert.equal(f.prompts.length, promptsBefore, 'the follow-up was not delivered')
   const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
   assert.equal(listed.commissions[0].status, 'completed', 'the record stays completed instead of a round nothing can settle')
   assert.equal(listed.commissions[0].round, 1)
-  assert.equal(published.commissionId, listed.commissions[0].commissionId)
+  assert.equal(published.commission.commissionId, listed.commissions[0].commissionId)
 })
 
 test('a failed round-2 delivery rolls the record back to the completed round', async () => {
@@ -317,14 +317,14 @@ test('a failed round-2 delivery rolls the record back to the completed round', a
     return deliver(request)
   }
   await assert.rejects(
-    () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'x' }, f.clientExec()),
+    () => f.tools.get('guild_append').execute({ commissionId: published.commission.commissionId, message: 'x' }, f.clientExec()),
     /未收到追加指令/,
   )
 
   const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
   assert.equal(listed.commissions[0].status, 'completed')
   assert.equal(listed.commissions[0].round, 1, 'the round that never durably opened is not left open')
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
   assert.equal(collected.report.summary, '第一轮', 'the previous round answer survives the rollback')
   assert.deepEqual(await f.services.jobs.settled('guild-commission-2'), {
     status: 'failed',
@@ -335,31 +335,31 @@ test('a failed round-2 delivery rolls the record back to the completed round', a
 test('G3: reportDelivery prompt keeps one message per round with a per-round request id', async () => {
   const f = fixture({ config: { reportDelivery: 'prompt' } })
   const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
-  assert.equal(published.jobId, undefined, 'the publish uses message delivery')
+  assert.equal(published.commission.jobId, undefined, 'the publish uses message delivery')
 
   const first = await f.tools.get('guild_report').execute({ summary: '第一轮' }, f.agentExec())
   assert.equal(first.delivery, 'prompt')
-  assert.equal(f.prompts.at(-1).requestId, `report:${published.commissionId}`)
+  assert.equal(f.prompts.at(-1).requestId, `report:${published.commission.commissionId}`)
   assert.equal(recordsOf(f.prompts.at(-1)).find(record => record.kind === 'guild.report').round, 1)
 
-  const appended = await f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: '补一轮' }, f.clientExec())
-  assert.equal(appended.round, 2)
-  assert.equal(appended.delivery, 'prompt')
-  assert.equal(appended.jobId, undefined, 'prompt delivery opens the round without a job')
+  const appended = await f.tools.get('guild_append').execute({ commissionId: published.commission.commissionId, message: '补一轮' }, f.clientExec())
+  assert.equal(appended.commission.round, 2)
+  assert.equal(appended.commission.delivery, 'prompt')
+  assert.equal(appended.commission.jobId, undefined, 'prompt delivery opens the round without a job')
   const delivered = recordsOf(f.prompts.at(-1)).find(record => record.kind === 'guild.commission')
   assert.equal(delivered.round, 2)
   assert.equal(delivered.delivery, 'prompt')
 
   const second = await f.tools.get('guild_report').execute({ summary: '第二轮' }, f.agentExec())
   assert.equal(second.round, 2)
-  assert.equal(f.prompts.at(-1).requestId, `report:${published.commissionId}:r2`)
+  assert.equal(f.prompts.at(-1).requestId, `report:${published.commission.commissionId}:r2`)
   const reportBlock = recordsOf(f.prompts.at(-1)).find(record => record.kind === 'guild.report')
   assert.equal(reportBlock.round, 2)
   assert.equal(reportBlock.summary, '第二轮')
 
-  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.status, 'completed')
-  assert.equal(collected.round, 2)
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
+  assert.equal(collected.commission.round, 2)
   assert.equal(collected.report.summary, '第二轮')
 })
 
@@ -373,8 +373,8 @@ test('G6: an archived agent of a completed commission can resume → append roun
 
   // The refusal names the executable path: resume with this commission's id.
   await assert.rejects(
-    () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: '补一下边界' }, f.clientExec()),
-    error => error.message.includes(`guild_resume 并传入 commissionIds ["${published.commissionId}"]`),
+    () => f.tools.get('guild_append').execute({ commissionId: published.commission.commissionId, message: '补一下边界' }, f.clientExec()),
+    error => error.message.includes(`guild_resume 并传入 commissionIds ["${published.commission.commissionId}"]`),
   )
   assert.equal(
     (await f.tools.get('guild_list_commissions').execute({}, f.clientExec())).commissions[0].status,
@@ -384,7 +384,7 @@ test('G6: an archived agent of a completed commission can resume → append roun
 
   // Resume accepts the explicitly named completed commission: restore + wake only —
   // no status change, no report job, the original session restored in place.
-  const resumed = await f.tools.get('guild_resume').execute({ commissionIds: [published.commissionId] }, f.clientExec())
+  const resumed = await f.tools.get('guild_resume').execute({ commissionIds: [published.commission.commissionId] }, f.clientExec())
   assert.equal(resumed.resumed.length, 1)
   assert.equal(resumed.resumed[0].restored, true)
   assert.equal(resumed.resumed[0].delivered, true)
@@ -400,12 +400,12 @@ test('G6: an archived agent of a completed commission can resume → append roun
   )
 
   // The append that was deadlocked now opens round 2 with its own job.
-  const appended = await f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: '补一下边界' }, f.clientExec())
-  assert.equal(appended.round, 2)
-  assert.match(appended.jobId, /^guild-commission-/)
+  const appended = await f.tools.get('guild_append').execute({ commissionId: published.commission.commissionId, message: '补一下边界' }, f.clientExec())
+  assert.equal(appended.commission.round, 2)
+  assert.match(appended.commission.jobId, /^guild-commission-/)
   const second = await f.tools.get('guild_report').execute({ summary: '第二轮结论' }, f.agentExec())
   assert.equal(second.settled, true)
-  assert.deepEqual(await f.services.jobs.settled(appended.jobId), {
+  assert.deepEqual(await f.services.jobs.settled(appended.commission.jobId), {
     status: 'completed',
     result: '第二轮结论',
     detail: '由 S2 回报',
@@ -418,13 +418,13 @@ test('G6: an archived agent of a completed commission can resume → append roun
     id: 'S1',
     inheritedEventCount: 0,
     deriveMessages: () => [
-      { role: 'tool', toolCallId: 'c1', content: [blockOf(questBlock({ commissionId: published.commissionId, round: 1, jobId: 'j1' }))] },
-      { role: 'tool', toolCallId: 'c2', content: [blockOf(reportBlock({ commissionId: published.commissionId, round: 1, summary: '第一轮结论' }))] },
+      { role: 'tool', toolCallId: 'c1', content: [blockOf(questBlock({ commissionId: published.commission.commissionId, round: 1, jobId: 'j1' }))] },
+      { role: 'tool', toolCallId: 'c2', content: [blockOf(reportBlock({ commissionId: published.commission.commissionId, round: 1, summary: '第一轮结论' }))] },
     ],
   })
-  assert.equal(cache.get(published.commissionId).status, 'completed')
-  assert.equal(cache.get(published.commissionId).round, 1)
-  assert.equal(cache.get(published.commissionId).summary, '第一轮结论')
+  assert.equal(cache.get(published.commission.commissionId).status, 'completed')
+  assert.equal(cache.get(published.commission.commissionId).round, 1)
+  assert.equal(cache.get(published.commission.commissionId).summary, '第一轮结论')
 })
 
 test('G6: resume without commissionIds still skips completed commissions', async () => {
@@ -447,11 +447,11 @@ test('G6: an explicit resume of an open commission keeps its original wake messa
   const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   f.archived.push('S2')
 
-  const resumed = await f.tools.get('guild_resume').execute({ commissionIds: [published.commissionId] }, f.clientExec())
+  const resumed = await f.tools.get('guild_resume').execute({ commissionIds: [published.commission.commissionId] }, f.clientExec())
   assert.equal(resumed.resumed.length, 1)
   assert.equal(resumed.resumed[0].restored, true)
   assert.equal(resumed.resumed[0].delivered, true)
-  assert.equal(resumed.resumed[0].note, undefined, 'the open-commission path carries no completion note')
+  assert.equal(resumed.resumed[0].commission.notes, undefined, 'the open-commission path carries no completion note')
   const wake = f.prompts.at(-1)
   assert.match(wake.content[0].text, /请接着上一轮的工作做下去/)
   assert.doesNotMatch(wake.content[0].text, /guild_report/)

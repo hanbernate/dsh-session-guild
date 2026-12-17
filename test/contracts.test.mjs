@@ -236,8 +236,10 @@ test('implementation round-trips through the guild.commission block and a cold c
     delivery: 'prompt',
     round: 1,
     implementation: 'acme',
+    extra: { node: 'peer-a', nodeName: 'Peer A', custom: { retries: 2 } },
   })
   assert.equal(block.implementation, 'acme')
+  assert.deepEqual(block.extra, { node: 'peer-a', nodeName: 'Peer A', custom: { retries: 2 } })
 
   const cache = createCommissionCache()
   const session = {
@@ -248,6 +250,11 @@ test('implementation round-trips through the guild.commission block and a cold c
   }
   await cache.ensureClient(session)
   assert.equal(cache.get('q-target').implementation, 'acme')
+  assert.deepEqual(cache.get('q-target').extra, {
+    node: 'peer-a',
+    nodeName: 'Peer A',
+    custom: { retries: 2 },
+  })
 
   // Old blocks have no implementation; the legacy inference remains the caller's
   // responsibility and must not invent an extension id.

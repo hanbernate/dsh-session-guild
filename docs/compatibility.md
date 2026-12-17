@@ -67,7 +67,7 @@
   没有它时退回 `sessionController.selectModel`，该调用会把新模型同时保存为部署默认模型，
   结果 `notes` 里会写明；两者都没有时，带模型的发布在投递前失败，不会静默跑默认模型。
   可用性预检优先用 `sessionController.modelCatalog()`，没有时用 `llm.resolveCallConfig()`；
-  两者都没有则记 `note` 后继续（无法预检）。
+  两者都没有则记 `notes` 后继续（无法预检）。
 
 0.3.0-rc.1 / rc.2 的实测记录、证据路径与复现命令见
 [COMPATIBILITY.md](../COMPATIBILITY.md)。

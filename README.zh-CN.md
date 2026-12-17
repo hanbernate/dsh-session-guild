@@ -15,7 +15,7 @@
 
 ## 术语
 
-- **commission（委托）**：一次委托任务，`commissionId` 是它的唯一标识。
+- **commission（委托，不是佣金）**：一次委托任务，`commissionId` 是它的唯一标识。
 - **commissionClient（简称 client）**：发起委托的会话（即你正在对话的这个会话）。
 - **commissionAgent（简称 agent）**：处理委托的那个 agent；它工作在 commissionSession 里。
 - **commissionSession**：由 `guild_publish_commission` 新建的、承接 commission 的普通会话。
@@ -152,7 +152,7 @@ append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`
 解析为发布者主 group，有效值从 `POST /commissions` 的 `Commission.group` / `Commission.access` 读取，
 不再从 publish 响应回显；`access` 默认 750（owner `rwx` / 有效 group `r-x` / other
 `---`）。这套 ACL 与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire
-出口，插件只保留请求提示并明确标注。
+出口，插件不把请求提示保存为已授予值，也不在公开结果里返回；请求提示只写进投递文案，由目标节点判断。
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配
 `receiver.listen`（插件新开监听器，不注册到宿主 webServer）；`dsh web` 则不用配。
@@ -317,7 +317,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   只存在于实例内存：重载前登记的任务无法再由新实例结算。回报仍会被记录、`guild_collect`
   仍能读到，但那个任务会一直 `running`。若遇到「委托已 completed、任务却仍 running」
   的僵尸任务（热重载、宿主 `jobs` 服务被替换或旧版本遗留），`guild_collect` 的
-  `note` 会点名它，用 `job_kill` 释放名额即可（不会改动已完成的委托记录）。
+  `notes` 会点名它，用 `job_kill` 释放名额即可（不会改动已完成的委托记录）。
 - **只有 commissionSession 回报，委托才会完成。** commissionSession 做完但没回报，委托仍是
   in_progress；空闲或归档都不会改变它。
 - **不会自动续跑。** 重启后不会扫描、唤醒或重放；需要你明确要求继续。

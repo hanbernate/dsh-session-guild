@@ -6,13 +6,15 @@
 
 | 概念 | 英文标识 | 说明 |
 |---|---|---|
-| 委托任务 | **commission** / `commissionId` | 一次委托任务；不再使用 `quest` 作为任务名词 |
+| 委托任务 | **commission** / `commissionId` | 一次委托任务（**不是“佣金”**）；不再使用 `quest` 作为任务名词 |
 | commissionClient | **commissionClient**，简称 **client** | 发起委托的会话；其会话 id 是 `clientSessionId` |
 | commissionAgent | **commissionAgent**，简称 **agent** | 处理委托的 agent；`remote.role` 的值是 `"agent"`，不是 `"contractor"` |
 | commissionSession | **commissionSession** / `commissionSessionId` | commissionAgent 工作的普通会话 |
 | implementation | **implementation** | 提供某个操作契约的实现，例如 local / p2p / guild-server |
 | contracts 模块 | **contracts** | 代码目录是 `lib/contracts/`；不再是 `lib/targets/` |
 | Guild Server | **Guild Server** | 文档与对外说明一律写 Guild Server，不写 Hub |
+
+`commission` 在本项目中一律指“委托 / 委托任务”，不是“佣金”“手续费”或“提成”。中文文档、工具说明和回复一律译作“委托”，英文规范名与标识符保留 `commission`。
 
 命名边界：
 
@@ -61,18 +63,26 @@ ctx.sessionGuild.listFileProtocols()
 
 公开返回（commissionClient 可见）：
 
-- `guild_publish_commission`：`commissionId`、`commissionSessionId?`、`workspace`、`notes`，可选 `files`（文件引用，含名字、可选大小/摘要和一个 `location`）、`jobId` 与 `extra`。
-- `guild_append`：`delivered`、`running`、`commissionId`、`commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`files?`、`extra?`。
-- `extra` 收拢各实现特有字段：`sandboxPermission`、`group`、`access`、`selection`。`guild-server` 实现不把请求的 `sandboxPermission` 当作已授予值返回。
+- 所有返回委托信息的工具都使用同一个独立的 `Commission` 对象：
+  - `guild_publish_commission`：`{ commission }`。
+  - `guild_list_commissions`：`{ commissions: Commission[] }`。
+  - `guild_collect`：`{ commission, report? }`。
+  - `guild_append`：`{ commission, delivered }`。
+  - `guild_resume`：`{ resumed: [{ commission, restored, delivered }] }`。
+- `guild_report` 的结果仍是 agent 侧的动作回执（`delivered`、`delivery`、`settled`、`to`、`commissionId`、`round`、`outcome`，可选 `note`、`jobId`、`files`、`artifacts`），不是 `Commission` 包装。
+- `Commission` 的必有字段是 `commissionId`、`title`、`workspace`、`status`、`round`；可选字段是 `selection`、`group`、`access`、`sandboxPermission`、`files`、`jobId`、`delivery`、`archived`、`running`、`notes` 与 `extra`。
+- `notes` 是字符串数组；`archived` / `running` 是实时观测字段：只有实际完成观测的工具才携带它们，观测不可用或失败时省略，不用 `false` 表示未知。
+- `extra` 是实现特有的不透明对象，工具和输出 schema 不定义其内部字段、不做校验、原样透传。内置的远端实现把 `node` / `nodeName` 放在 `extra` 中，不以顶层字段返回。
+- `commissionSessionId` 是内部句柄，不进入公开 `Commission` 和任何工具结果；所有委托交互都用 `commissionId` 定位。`clientSessionId`、`workspacePath`、`implementation`、`remote` 等内部字段同样不公开。
+- `guild-server` 实现无法得知实际授予的沙箱权限，因此不把请求的 `sandboxPermission` 当作已授予值返回。
 - 文件引用只有一个 `location: { protocol, extra? }`；`extra` 由文件协议实现自行定义，工具不校验。多备份、路由和失败处理都在协议实现内部完成。
-- `status`、`round` 不是 publish 的公开返回字段；publish 后状态由 `guild_list_commissions` / `guild_collect` 读取，幂等重放的状态写在 `notes`。
-- `clientSessionId`、`path`、`implementation` 等内部字段不进入公开 output schema，也不进入第一段工具结果 JSON。文件引用的 `sha256` 与 `location` 是公开结构的一部分。
+- 发布结果同样包含 `status` 与 `round`；幂等重放的状态写在 `notes`。
 - 第一段工具结果是结果对象的紧凑 JSON，包含 `commissionId` 等字段，不包含插件的自然语言回执；持久化记录 `{"kind":"guild.commission",…}` 由 `projectContent` 在 JSON 之后追加，不在 `output.schema` 中，供 Session 重建 cache。用户向说明由模型按用户语言生成。
 
 持久化记录：
 
 - 块类型是 `guild.commission` / `guild.report`。
-- `guild.commission` 块字段包括 `commissionId`、`commissionSessionId`、`implementation`、`workspace`、`workspacePath`、`sandboxPermission`、`delivery`、`round`、`jobId`、`selection`、`group`/`access`、`remote`、`files`（文件引用，含 `location`）。
+- `guild.commission` 块字段包括 `commissionId`、`commissionSessionId`、`implementation`、`workspace`、`workspacePath`、`sandboxPermission`、`delivery`、`round`、`jobId`、`selection`、`group`/`access`、`remote`、`extra`、`files`（文件引用，含 `location`）。
 - `remote.role` 是 `client` 或 `agent`。
 
 ## 协议与兼容

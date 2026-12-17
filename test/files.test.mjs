@@ -220,10 +220,13 @@ test('local publish stages explicit files and records their metadata', async () 
     const published = await f.tools.get('guild_publish_commission').execute({
       workspace: 'beta', commission: 'x', files: [path],
     }, f.exec())
-    assert.equal(published.files.length, 1)
-    assert.equal(published.files[0].name, 'spec.txt')
-    assert.equal(published.files[0].bytes, 5)
-    assert.deepEqual(published.files[0].location, {
+    assert.equal(published.commission.status, 'in_progress')
+    assert.equal(published.commission.round, 1)
+    assert.equal(published.commission.delivery, 'job')
+    assert.equal(published.commission.files.length, 1)
+    assert.equal(published.commission.files[0].name, 'spec.txt')
+    assert.equal(published.commission.files[0].bytes, 5)
+    assert.deepEqual(published.commission.files[0].location, {
       protocol: 'local',
       extra: { path },
     })
@@ -251,8 +254,8 @@ test('publish auto-forwards the newest user message attachments', async () => {
     content: [{ type: 'file', attachment: { attachmentId: 'sha256:aa', name: 'attached.txt', bytes: 8, body: 'attached' } }],
   })
   const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
-  assert.equal(published.files[0].name, 'attached.txt')
-  assert.equal(published.files[0].bytes, 8)
+  assert.equal(published.commission.files[0].name, 'attached.txt')
+  assert.equal(published.commission.files[0].bytes, 8)
   assert.equal(f.staged.some(file => file.name === 'attached.txt'), true)
 })
 
@@ -265,9 +268,9 @@ test('publish without fileUploads falls back to local read-only paths', async ()
     const published = await f.tools.get('guild_publish_commission').execute({
       workspace: 'beta', commission: 'x', files: [path],
     }, f.exec())
-    assert.equal(published.files.length, 1)
-    assert.equal(published.files[0].name, 'spec.txt')
-    assert.deepEqual(published.files[0].location, {
+    assert.equal(published.commission.files.length, 1)
+    assert.equal(published.commission.files[0].name, 'spec.txt')
+    assert.deepEqual(published.commission.files[0].location, {
       protocol: 'local',
       extra: { path },
     })
@@ -290,9 +293,12 @@ test('append stages files for the next instruction', async () => {
       workspace: 'beta', commission: 'x', title: 'x',
     }, f.exec())
     const appended = await f.tools.get('guild_append').execute({
-      commissionId: published.commissionId, message: 'apply this', files: [path],
+      commissionId: published.commission.commissionId, message: 'apply this', files: [path],
     }, f.exec())
-    assert.equal(appended.files[0].name, 'patch.diff')
+    assert.equal(appended.delivered, true)
+    assert.equal(appended.commission.status, 'in_progress')
+    assert.equal(appended.commission.round, 1)
+    assert.equal(appended.commission.files[0].name, 'patch.diff')
     const request = f.prompts.at(-1)
     assert.equal(request.content.filter(block => block.type === 'file').length, 1)
     const block = blocksOf(request).find(item => item.kind === 'guild.commission')
@@ -346,7 +352,7 @@ test('a report with files posts a file message and settles the job', async () =>
       summary: 'done', files: [artifact],
     }, f.exec('S2'))
     assert.equal(reported.files[0].name, 'out.bin')
-    const outcome = await f.services.jobs.settled(published.jobId)
+    const outcome = await f.services.jobs.settled(published.commission.jobId)
     assert.equal(outcome.status, 'completed')
     assert.match(outcome.result, /out\.bin/)
     const fileMessage = f.sessions.get('S1').messages.find(message =>

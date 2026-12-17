@@ -134,7 +134,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   - 两者都没有时，带模型的发布直接失败（不静默降级）；目录与 `llm` 服务都没有时
     无法预检，会在 `notes` 里注明"无法确认可用性"后继续。
   - 选择会写进 `guild.commission` 块的 `selection` 字段、结果的 `commission.selection` 和委托记录；
-    `guild_list_commissions` 会显示模型。
+    `guild_list_commissions` 会按 `provider` / `model` / `reasoningEffort` 字段直接显示模型。
 - 本机实现用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
 - 远端实现走 `lib/p2p/tools`（direct）或 `lib/guild-server/tools`（guild-api）：由节点创建普通会话并投递；commissionClient 记录
@@ -310,7 +310,8 @@ skill registry 时只打一条警告，工具仍照常工作。
 ## 工具实现
 
 `lib/tools/` 是入口层：公开定义（`name` / `description` / `parameters`）、参数与
-记录校验、按 `lib/contracts/` 注册表分派，以及 `output.render`。本层不直接访问宿主
+记录校验、按 `lib/contracts/` 注册表分派；`output.render` 的纯函数独立放在
+`lib/tools/render.js`，并由 `test/render.test.mjs` 逐分支覆盖。本层不直接访问宿主
 服务，实际工作由 `runtime` 与实现完成，工具之间不互相 import；内置实现
 分别在 [local.md](local.md)、[p2p.md](p2p.md)、
 [guild-server.md](guild-server.md)，它们由 `lib/contracts/builtins.js` 注册，注册契约见
@@ -323,13 +324,14 @@ skill registry 时只打一条警告，工具仍照常工作。
 | 文件 | 用途 |
 |---|---|
 | `lib/tools/register.js` | 工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 订阅，注册时机见上节。 |
-| `lib/tools/list-workspaces.js` | 入口定义与渲染；调用所有提供 `listWorkspaces` 的实现并合并，`group` 只传给处理它的实现（内置中是 guild-server）。 |
-| `lib/tools/publish-commission.js` | 入口定义与渲染；按 `implementation` label 解析实现并调用其 `publish`；`cascadeArchive` 随该工具归档 commissionClient 的 commissionSession。 |
-| `lib/tools/list-commissions.js` | 入口定义与渲染；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 `notes`。 |
-| `lib/tools/collect.js` | 入口定义与渲染；按 `commissionId` 校验归属，按记录的 `implementation` 调用对应实现的 `refresh`，再投影成 `{ commission, report? }`。 |
+| `lib/tools/render.js` | 所有工具的 `output.render` 纯函数：工作区/委托列表、委托读取、恢复与回报文本，以及 publish/append 的结果 JSON；不依赖运行时，测试在 `test/render.test.mjs`。 |
+| `lib/tools/list-workspaces.js` | 入口定义；调用所有提供 `listWorkspaces` 的实现并合并，`group` 只传给处理它的实现（内置中是 guild-server）。 |
+| `lib/tools/publish-commission.js` | 入口定义；按 `implementation` label 解析实现并调用其 `publish`；`cascadeArchive` 随该工具归档 commissionClient 的 commissionSession。 |
+| `lib/tools/list-commissions.js` | 入口定义；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 `notes`。 |
+| `lib/tools/collect.js` | 入口定义；按 `commissionId` 校验归属，按记录的 `implementation` 调用对应实现的 `refresh`，再投影成 `{ commission, report? }`。 |
 | `lib/tools/append.js` | 入口参数/记录归属校验；按记录的 `implementation` 分派到对应实现的 `append`。 |
 | `lib/tools/resume.js` | 入口选择记录（省略 `commissionIds` 只取 `in_progress`，显式点名也接受 `completed`）；按记录的 `implementation` 分派并汇总 resumed 行。 |
-| `lib/tools/report.js` | 入口参数/记录校验与渲染；按 commissionAgent 记录的 `implementation` 分派到对应实现的 `report`。 |
+| `lib/tools/report.js` | 入口参数/记录校验；按 commissionAgent 记录的 `implementation` 分派到对应实现的 `report`。 |
 
 委托/会话状态转换见 [lifecycle.md](../lifecycle.md)；模块划分与状态模型见
 [architecture.md](../architecture.md)。

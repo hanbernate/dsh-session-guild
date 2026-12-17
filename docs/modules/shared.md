@@ -10,7 +10,7 @@
 |---|---|
 | `lib/shared/compat.js` | DSH 0.3.0-rc.1+ 的宿主契约：`catalogPresetOptions`、`directoryOf`、`sessionState`、`unarchiveSession`、`archiveSession` 与两个归档事件常量。只由具体实现（local/p2p/guild-server）使用，工具层不读取；按 profile 实际挂载的服务降级返回，不读取版本号。 |
 | `lib/shared/paths.js` | `canonical`（realpath，失败时退回词法绝对路径）、`sameDirectory`、`directoryOf`（优先 `workingDirectory.get`，退回会话头 cwd）。 |
-| `lib/shared/models.js` | `requestedSelection`（`provider`/`model` 必须成对、`reasoningEffort` 需要两者）、`checkCatalog` / `availability`（`sessionController.modelCatalog()`，没有则 `llm.resolveCallConfig`）、`apply`（优先 `agents.get(sessionId).model.select`，只影响该会话；否则退回 `sessionController.selectModel` 并在 notes 说明部署默认模型被改写；都不可用则投递前失败）、`selectionLabel`。 |
+| `lib/shared/models.js` | `requestedSelection`（`provider`/`model` 必须成对、`reasoningEffort` 需要两者）、`checkCatalog` / `availability`（`sessionController.modelCatalog()`，没有则 `llm.resolveCallConfig`）、`apply`（优先 `agents.get(sessionId).model.select`，只影响该会话；否则退回 `sessionController.selectModel` 并在 notes 说明部署默认模型被改写；都不可用则投递前失败）。 |
 | `lib/shared/sessions.js` | `liveSession`、`waitForSession`（40 次 × 10ms）、`sessionTitleOf`、`renameSession`、`commissionSessionTitle`（按 `titleMaxBytes` 组装标题：放不下时先截 `（来自 工作区）`，不够就整个去掉，标题本身最后才截）。 |
 | `lib/shared/records.js` | `commissionRecord` / `reportRecord` / `recordBlock` 生成结构化记录块；`commissionRecord` 原样保留实现透传的 `extra`，工具不校验；`messagesOf` / `machineRecord` / `rpcIdOf` 提供结构化读取，不使用正则。 |
 | `lib/shared/access.js` | Commission ACL：`group` 与 owner/group/other × rwx 归一化（默认 750）。 |

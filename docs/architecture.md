@@ -21,10 +21,10 @@
 | 模块 | 目录 | 职责 | 模块文档 |
 |---|---|---|---|
 | `shared` | `lib/shared/` | 跨实现复用的基础能力：宿主契约（只由实现使用）、配置与路径、工作区/会话/权限/模型、内存 cache 与后台任务桥、结构化记录块、文件与 blob、鉴权与协议契约、节点注册表、SSE 链路与 inbox、渲染与重试 | [modules/shared.md](modules/shared.md) |
-| `contracts` | `lib/contracts/` | 实现注册表与 `sessionGuild` 服务、契约执行上下文、三个内置实现的适配注册；工具入口通过它分派，不直接引用实现 | [contracts.md](contracts.md) |
+| `contracts` | `lib/contracts/` | 实现注册表与 `sessionGuild` 服务、契约执行上下文、文件协议注册表与四个内置协议、三个内置实现的适配注册；工具入口通过它分派，不直接引用实现 | [contracts.md](contracts.md) |
 | `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_commission` 带动态生成的 `implementation`（默认 `local`），其余按记录的 `implementation` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
 | `local` | `lib/local/` | 本机工作区委托的工具实现与生命周期（会话归档级联）：创建普通会话、权限/模型、文件、回报任务与归档恢复 | [modules/local.md](modules/local.md) |
-| `remote` | `lib/remote/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、SSE 链路、出站传输与工具实现 | [modules/remote.md](modules/remote.md) |
+| `p2p` | `lib/p2p/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、SSE 链路、出站传输与工具实现 | [modules/p2p.md](modules/p2p.md) |
 | `guild-server` | `lib/guild-server/` | Guild Server 实现：v1 客户端、出站文件上传与工具实现；信封与 Guild Server 生成的 `commissionId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
 
 `index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。`runtime` 初始化时
@@ -61,7 +61,7 @@ apply(ctx, config)
   │    ├─ createCommissionCache
   │    └─ observeCommissionSession（内联）
   ├─ mountGuildSkills（随包 skill 注册到 ctx.skills）
-  ├─ createImplementationRegistry，注册 local / remote / server 三个内置实现
+  ├─ createImplementationRegistry，注册 local / p2p / server 三个内置实现
   ├─ ctx.provide('sessionGuild', 实现注册服务)
   ├─ createRegistration
   ├─ ctx.effect(() => register(guild_list_workspaces))
@@ -91,7 +91,7 @@ apply(ctx, config)
 | commissionAgent 侧身份 | agent 会话中投递消息里的 `guild.commission` 块 |
 | 跨机身份 | `guild.commission` 块的可选 `remote: { role, node, nodeName, url?, commissionId }`；commissionClient `role: "client"`，agent 端 `role: "agent"` |
 | 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
-| 文件元数据 | `guild.commission` / `guild.report` 块的可选 `files`（`name`/`bytes`/`sha256`），只含元数据不含字节；字节在传输期间落在 `$DSH_HOME/session-guild/blobs` |
+| 文件引用 | `guild.commission` / `guild.report` 块的可选 `files`：`name`、可选 `bytes`/`sha256` 与**一个** `location: { protocol, extra? }`；字节不进入 Session 日志。接收方按注册的文件协议拉取，协议实现把字节暂存在 `$DSH_HOME/session-guild/blobs` 或自己的位置；`extra` 由协议实现定义，工具不校验 |
 | 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-commissions.json`（0600）：`commissionId`、`sessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Guild Server；wire 上没有 commissionSession `sessionId`，两端各自维护 `commissionId → 会话` |
 | guild-server 委托状态 | 由 Guild Server 持久化：`commissionId`、`Commission.group` / `Commission.access`、目标节点、轮次与状态；插件不复制，本节点只从 Session log、`POST /commissions` 状态查询与 `commission.reported` 推送观察 |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |

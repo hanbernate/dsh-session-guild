@@ -1,6 +1,6 @@
 ---
 name: guild-remote
-description: 配置并诊断两台 DSH 节点之间的远端 guild 链路——身份密钥、接收端路由、remote/guildServer 实现、listen、首条通过验签的委托，以及 401/403/超时/离线排查。首次发布远端委托前或节点不可达时加载。
+description: 配置并诊断两台 DSH 节点之间的远端 guild 链路——身份密钥、接收端路由、p2p/guildServer 实现、listen、首条通过验签的委托，以及 401/403/超时/离线排查。首次发布远端委托前或节点不可达时加载。
 whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥、验证链路，或排查 401/403/超时/离线。
 ---
 
@@ -91,7 +91,8 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
    `guild-e2e.txt`）。注意：工作区要在**对方给本节点声明的接收范围**内，否则第一封就会被
    按 `guild-receive` 拒收（`declined`），而不是收到回报。另外远端按它的默认权限启动，
    需要写文件时先确认那边默认权限够，或在 `commission` 里请那边的人放行。
-4. **收回报**：`guild_collect`，确认 `completed`、summary 与 artifacts。
+4. **收回报**：用该委托的 `commissionId` 调用 `guild_collect`，确认委托 `status` 与 `report` 里的
+   `summary`、`artifacts`、`files`。
 5. **反向**：在节点向本机投一封。两边都收到过对方的委托，配对完成。
 
 ## 远端专有约束
@@ -109,9 +110,10 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
   接收端的 `defaultPermissionPreset`，要么在 `commission` 里请那边的人在该会话中放行。
 - 报告经 commissionClient 持有的 SSE 链路推回；节点离线时 commission 保持 `in_progress` 并附说明，
   恢复后按需对账，**不会自动判失败**。
-- 产物默认只回传接收端绝对路径与存在性/大小；直连时把路径也写进 `guild_report` 的 `files`
-  时才跨机传文件。文件限额只读本机 `receiver.maxFile*`：发送端预检、接收端按自己的配置
-  再校验。
+- 产物默认只回传接收端绝对路径与存在性/大小；把路径也写进 `guild_report` 的 `files`
+  时，工具只传文件位置（一个 `{ protocol, extra? }`），接收方按对应文件协议拉取；
+  多备份与协议特有数据放在 `extra`，工具不校验。文件限额只读本机 `receiver.maxFile*`：
+  发送端预检、接收端按自己的配置再校验。
 
 ## 排错
 
@@ -129,8 +131,9 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
 
 ## 限制
 
-- 文件默认只给路径；显式 `files` 才传字节（直连走节点 blob 路由，guild-server 走
-  Guild Server 上传 + 拉取）。无端到端加密（签名只保证身份与完整性，正文靠 TLS/VPN）。
+- 文件默认只给路径；显式 `files` 才交付字节，且工具只带位置引用，接收方按协议拉取
+  （内置协议把字节放在本机/节点 blob 或 Guild Server 缓存）。无端到端加密（签名只保证
+  身份与完整性，正文靠 TLS/VPN）。
 - 一次发布一个实现：没有广播、竞价、撮合或评价。
 - commissionClient 需要 `sessionController`；接收端需要 `ctx.webServer` 或 `receiver.listen`。
 - 节点密钥是 1 私钥 + n 公钥，不是 per-pair；私钥泄露就换 keypair 并更新所有节点。

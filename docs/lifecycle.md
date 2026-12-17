@@ -57,6 +57,10 @@ commissionSession 按委托正文里的要求调用 `guild_report(summary)`。�
 1. 用摘要结算 commissionClient 会话的 `guild-commission` 任务：`JobOutcome.result = summary`。
 2. 记录置为 `completed`，写入 `reportedAt` 与 `summary`。
 
+文件（`guild_report` 的 `files`）不会随摘要或 `JobOutcome` 传字节：插件先把每个文件导出成一个
+位置引用并写进 `guild.report` 块及记录；接收方按文件协议注册表拿到位置后主动拉取并暂存。
+位置只有 `{ protocol, extra? }` 一个，协议特有数据在 `extra`，工具不校验；多备份由协议实现处理。
+
 commissionClient 会话**不会**收到 `user/message`，也不会因为等待而进入 running：任务注册后
 publish 立即返回，turn 正常结束；结果就绪时 Host 投递一条 notice（`form: "notice"`）
 唤醒会话，模型用 `job_output` 读到工具结果。若模型当时正 `job_output(wait)`，
@@ -72,8 +76,8 @@ commissionSession 工具结果里的 `guild.report` 块，不推送任何消息�
 
 `reportDelivery: "prompt"` 保留旧行为：摘要作为 queue 模式的用户消息投递到 commissionClient
 会话，请求身份是 `report:<commissionId>`（第 1 轮）或 `report:<commissionId>:r<n>`（第 n 轮），
-cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `completed`。摘要不截断，
-长度由模型决定。**一轮只能回报一次**：同一轮重复回报被拒绝；下一轮用
+cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `completed`，块里的
+`artifacts`/`files` 也会恢复。摘要不截断，长度由模型决定。**一轮只能回报一次**：同一轮重复回报被拒绝；下一轮用
 `guild_append` 打开。
 
 ## 追加指令与轮次
@@ -139,7 +143,7 @@ subagent 不出现在普通侧栏，委派时审批策略又被固定为 `never`
   （含 `round`、`jobId`、`delivery`，本地委托带模型时还有 `selection`），以及旧式 prompt
   投递产生的 `report:<commissionId>`（或 `:r<n>`）+ `guild.report` 用户消息；agent
   会话保存每轮投递消息里的 `guild.commission` 块和 `guild_report` 结果里的 `guild.report`
-  块（含 `round` 与 `summary`，这是重启后补读的来源）。
+  块（含 `round`、`outcome`、`summary`、`artifacts`、`files`，这是重启后补读的来源）。
 - 冷重建**按消息顺序折叠**：commission 块把该轮置为 `in_progress`，report 把同一轮置为
   `completed`；更高轮次的 commission 块重开委托。折叠对轮次单调：同轮的 commission 块不会把
   `completed` 降级（被 compaction 遮掉的 report 不会让旧轮复活），旧轮 report 也不会

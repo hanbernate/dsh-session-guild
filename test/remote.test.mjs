@@ -244,7 +244,7 @@ function makeFixture({
 
   const defaultTarget = config.guildServer?.length > 0
     ? 'guild-server'
-    : config.remote?.length > 0 ? 'remote' : undefined
+    : config.remote?.length > 0 ? 'p2p' : undefined
   const built = makeCtx(services, defaultTarget)
   apply(built.ctx, config)
   const exec = (sessionId = 'S1') => ({
@@ -708,9 +708,9 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(published.extra.group, 'primary-group', 'the server-resolved effective group is stored')
   assert.deepEqual(published.extra.access, { owner: 'rwx', group: 'r-x', other: '---' })
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.commissions[0].node, 'win')
-  assert.equal(collected.commissions[0].group, 'primary-group')
-  assert.deepEqual(collected.commissions[0].access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.equal(collected.node, 'win')
+  assert.equal(collected.group, 'primary-group')
+  assert.deepEqual(collected.access, { owner: 'rwx', group: 'r-x', other: '---' })
   assert.equal(publishBody.client.description, '发起端描述（自由文本）')
   assert.equal(publishBody.client.nodeId, 'linux')
   assert.equal(publishBody.client.nodeName, '开发机')
@@ -775,7 +775,8 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   }, publisher.exec())
   assert.equal(withFile.files[0].name, 'spec.txt')
   assert.equal(withFile.files[0].bytes, Buffer.byteLength('hub-file-bytes'))
-  assert.equal(Object.hasOwn(withFile.files[0], 'sha256'), false, 'transfer digest stays in the durable record')
+  assert.equal(withFile.files[0].location.protocol, 'guild-server')
+  assert.equal(withFile.files[0].location.extra.digest, blobDigest)
   const publishTool = publisher.tools.get('guild_publish_commission')
   const rendered = publishTool.output.render({}, withFile)
   const durableContent = publishTool.projectContent({}, { isError: false, value: withFile, content: rendered }) ?? rendered
@@ -786,6 +787,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
     })
     .find(block => block?.kind === 'guild.commission')
   assert.equal(durableBlock.files[0].sha256, blobDigest, 'the blob upload reads digest/bytes from data')
+  assert.equal(durableBlock.files[0].location.protocol, 'guild-server')
   assert.equal(blobBytes, Buffer.byteLength('hub-file-bytes'))
 
   const withAcl = await publisher.tools.get('guild_publish_commission').execute({
@@ -802,8 +804,8 @@ test('a guild-server publish reads the envelope and server commissionId, filters
 
   missingIds.add(withAcl.commissionId)
   const missing = await publisher.tools.get('guild_collect').execute({ commissionId: withAcl.commissionId }, publisher.exec())
-  assert.match(missing.commissions[0].note, /没有这条委托/)
-  assert.match(missing.commissions[0].note, /gone from the hub ledger/)
+  assert.match(missing.note, /没有这条委托/)
+  assert.match(missing.note, /gone from the hub ledger/)
 
   const probe = loadOrCreateIdentity({ file: join(tmp, 'probe.pem') })
   const probePeer = {
@@ -890,12 +892,12 @@ test('publish creates a peer session and the pushed report settles the local job
   assert.match(outcome.result, /以下产物路径均为该机器上的路径/)
 
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.commissions[0].status, 'completed')
-  assert.equal(collected.commissions[0].summary, '渲染完成')
-  assert.equal(collected.commissions[0].nodeName, '渲染机')
-  assert.equal(collected.commissions[0].artifacts[0].exists, true)
-  assert.equal(collected.commissions[0].artifacts[0].bytes, Buffer.byteLength('video-bytes'))
-  assert.equal(collected.commissions[0].artifacts[0].artifactLine, `${artifact}（成片，存在，11 B）`)
+  assert.equal(collected.status, 'completed')
+  assert.equal(collected.report.summary, '渲染完成')
+  assert.equal(collected.nodeName, '渲染机')
+  assert.equal(collected.report.artifacts[0].exists, true)
+  assert.equal(collected.report.artifacts[0].bytes, Buffer.byteLength('video-bytes'))
+  assert.equal(collected.report.artifacts[0].artifactLine, `${artifact}（成片，存在，11 B）`)
 })
 
 test('remote append carries a file into the existing agent session', async t => {
@@ -1286,8 +1288,8 @@ test('offline keeps the commission in_progress and surfaces a note, never an aut
   assert.ok(published.jobId)
   await server.close()
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.commissions[0].status, 'in_progress')
-  assert.match(collected.commissions[0].note, /不可达|离线/)
+  assert.equal(collected.status, 'in_progress')
+  assert.match(collected.note, /不可达|离线/)
   assert.equal(publisher.services.jobs.get(published.jobId).status, 'running', 'no automatic failed/unknown settlement')
   assert.ok(receiver)
 })
@@ -1305,8 +1307,8 @@ test('a declined report settles the job as failed with the reason', async t => {
   assert.match(outcome.detail, /由节点 win 拒绝/)
   assert.match(outcome.detail, /没有 GPU/)
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.commissions[0].status, 'declined')
-  assert.match(collected.commissions[0].note, /没有 GPU/)
+  assert.equal(collected.status, 'declined')
+  assert.match(collected.note, /没有 GPU/)
 })
 
 test('remote append opens round 2 and the next report settles the second job', async t => {
@@ -1332,8 +1334,8 @@ test('remote append opens round 2 and the next report settles the second job', a
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /第二轮结论/)
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commissionId }, publisher.exec())
-  assert.equal(collected.commissions[0].round, 2)
-  assert.equal(collected.commissions[0].summary, '第二轮结论')
+  assert.equal(collected.round, 2)
+  assert.equal(collected.report.summary, '第二轮结论')
 })
 
 test('a rebuilt remote record whose peer was removed fails collect with a clear note', async t => {
@@ -1357,7 +1359,7 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
         workspace: 'video',
         workspacePath: '/ws/video',
         sandboxPermission: 'read-only',
-        implementation: 'remote',
+        implementation: 'p2p',
         round: 1,
         delivery: 'job',
         jobId: 'j-old',
@@ -1365,10 +1367,10 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
       }),
     }],
   })
-  const collected = await fixture.tools.get('guild_collect').execute({}, fixture.exec())
-  assert.equal(collected.commissions[0].status, 'in_progress')
-  assert.equal(collected.commissions[0].node, 'win')
-  assert.match(collected.commissions[0].note, /不在本机 remote\/guildServer 配置/)
+  const collected = await fixture.tools.get('guild_collect').execute({ commissionId: 'q-old' }, fixture.exec())
+  assert.equal(collected.status, 'in_progress')
+  assert.equal(collected.node, 'win')
+  assert.match(collected.note, /不在本机 remote\/guildServer 配置/)
 })
 
 test('a remote-only publisher without a local workspace registry still discovers and publishes', async t => {

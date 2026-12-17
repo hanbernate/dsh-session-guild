@@ -63,9 +63,10 @@ guild-server 响应统一为
 `POST /commissions` 对账。工作区注册表没有变更事件可订阅，所以目前只在 `ready` 上报。
 接收方通过 `GET /events` 处理 `commission.assigned` / `commission.appended` / `commission.resumed` /
 `blob.uploaded`，发起方在同一流上收 `commission.reported`。**文本/摘要/产物位置走 SSE，
-附件字节不走 SSE**：接收方按 `commission.assigned.files` / `commission.appended.files` 从
-`GET /commissions/{commissionId}/blobs/{digest}` 拉取并校验后落进本机 blob store；发起方收到
-`commission.reported.files` 同样拉取后再 staging 到客户端会话。`blob.uploaded` 只是通知，
+附件字节不走 SSE**：事件里的 `files` 是文件引用（一个 `location: { protocol, extra? }`），
+接收方按注册的文件协议拉取；内置的 `guild-server` 协议按 `extra.digest` 从
+`GET /commissions/{commissionId}/blobs/{digest}` 拉取并校验后落进本机 blob store。发起方收到
+`commission.reported.files` 同样按协议拉取后再 staging 到客户端会话。`blob.uploaded` 只是通知，
 不触发下载。ACL 的 `group` 可省略（server 解析 owner 主 group，有效值从 `POST /commissions`
 的 `Commission.group` / `Commission.access` 读取）；`access` 默认 750（owner rwx / 有效 group
 r-x / other ---），与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire

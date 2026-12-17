@@ -182,9 +182,9 @@ test('publishing registers an owner-fenced job and never waits for it', async ()
   assert.equal(f.prompts.length, 1, 'only the agent receives a prompt')
   assert.equal(f.prompts[0].sessionId, 'S2')
 
-  const listed = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(listed.commissions[0].jobId, published.jobId)
-  assert.equal(listed.commissions[0].status, 'in_progress')
+  const listed = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(listed.jobId, published.jobId)
+  assert.equal(listed.status, 'in_progress')
 })
 
 test('guild_report settles the job result instead of prompting the client', async () => {
@@ -203,9 +203,8 @@ test('guild_report settles the job result instead of prompting the client', asyn
   })
 
   const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.commissions.length, 1)
-  assert.equal(collected.commissions[0].status, 'completed')
-  assert.equal(collected.commissions[0].summary, '改好了')
+  assert.equal(collected.status, 'completed')
+  assert.equal(collected.report.summary, '改好了')
 
   await assert.rejects(
     () => f.tools.get('guild_report').execute({ summary: 'again' }, f.agentExec()),
@@ -239,7 +238,7 @@ test('commission and report lengths are model-decided: no plugin-side caps', asy
     detail: '由 S2 回报',
   })
   const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.commissions[0].summary, longSummary, 'the whole summary survives into the commission record')
+  assert.equal(collected.report.summary, longSummary, 'the whole summary survives into the commission record')
 })
 
 test('a killed job stops the agent and marks the commission cancelled', async () => {
@@ -249,8 +248,8 @@ test('a killed job stops the agent and marks the commission cancelled', async ()
 
   assert.deepEqual(await f.services.jobs.settled(published.jobId), { status: 'killed', detail: 'cancelled by the user' })
   assert.deepEqual(f.cancels.at(-1), { sessionId: 'S2' })
-  const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.commissions[0].status, 'cancelled')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.status, 'cancelled')
 })
 
 test('a report that arrives after the job is gone is recorded, not delivered as a message', async () => {
@@ -266,9 +265,9 @@ test('a report that arrives after the job is gone is recorded, not delivered as 
   assert.equal(reported.jobId, undefined)
   assert.equal(f.prompts.length, 1, 'a late report never falls back to a client prompt')
 
-  const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.commissions[0].status, 'completed')
-  assert.equal(collected.commissions[0].summary, '晚到的结果')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.status, 'completed')
+  assert.equal(collected.report.summary, '晚到的结果')
 })
 
 test('a cold agent report is recovered from its message-aligned history', async () => {
@@ -289,7 +288,20 @@ test('a cold agent report is recovered from its message-aligned history', async 
             role: 'tool',
             content: [{
               type: 'text',
-              text: JSON.stringify({ kind: 'guild.report', commissionId: published.commissionId, summary: '冷读到的结果' }),
+              text: JSON.stringify({
+                kind: 'guild.report',
+                commissionId: published.commissionId,
+                round: 1,
+                outcome: 'completed',
+                summary: '冷读到的结果',
+                artifacts: [{ path: '/tmp/cold-out.txt', exists: true, bytes: 3 }],
+                files: [{
+                  name: 'cold.txt',
+                  bytes: 3,
+                  sha256: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                  location: { protocol: 'local', extra: { path: '/tmp/cold.txt' } },
+                }],
+              }),
             }],
           },
         },
@@ -299,8 +311,10 @@ test('a cold agent report is recovered from its message-aligned history', async 
   })
 
   const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.commissions[0].status, 'completed')
-  assert.equal(collected.commissions[0].summary, '冷读到的结果')
+  assert.equal(collected.status, 'completed')
+  assert.equal(collected.report.summary, '冷读到的结果')
+  assert.equal(collected.report.artifacts[0].path, '/tmp/cold-out.txt')
+  assert.equal(collected.report.files[0].location.extra.path, '/tmp/cold.txt')
 })
 
 test('reportDelivery: prompt keeps the legacy user-message delivery', async () => {
@@ -318,14 +332,14 @@ test('reportDelivery: prompt keeps the legacy user-message delivery', async () =
 
 test('prompt delivery also carries the full, untruncated summary', async () => {
   const f = fixture({ config: { reportDelivery: 'prompt' } })
-  await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
+  const published = await f.tools.get('guild_publish_commission').execute(publishArgs, f.clientExec())
   const longSummary = `改好了${'报'.repeat(15000)}`
   const reported = await f.tools.get('guild_report').execute({ summary: longSummary }, f.agentExec())
 
   assert.equal(reported.delivery, 'prompt')
   assert.equal(f.prompts[1].content[0].text.endsWith(longSummary), true)
-  const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.commissions[0].summary, longSummary)
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.report.summary, longSummary)
 })
 
 test('auto falls back to prompt delivery when the host has no jobs service', async () => {
@@ -379,11 +393,10 @@ test('an HMR reload loses the settlement handle: the report is recorded and coll
   // signal the lost notice could not settle: completed record + still-running
   // job + the action that frees the slot without touching the record.
   const collected = await reloaded.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.commissions.length, 1)
-  assert.equal(collected.commissions[0].status, 'completed')
-  assert.equal(collected.commissions[0].summary, '热重载后的回报')
-  assert.match(collected.commissions[0].note, new RegExp(published.jobId))
-  assert.match(collected.commissions[0].note, /job_kill/)
+  assert.equal(collected.status, 'completed')
+  assert.equal(collected.report.summary, '热重载后的回报')
+  assert.match(collected.note, new RegExp(published.jobId))
+  assert.match(collected.note, /job_kill/)
 })
 
 test('a report whose settlement handle was lost is flagged by guild_collect with the cleanup action', async () => {
@@ -417,9 +430,9 @@ test('a report whose settlement handle was lost is flagged by guild_collect with
   // The client's pull path carries the signal the notice never delivered:
   // completed record + still-running job + the action that frees the slot
   // without touching the completed record.
-  const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.commissions[0].status, 'completed')
-  assert.equal(collected.commissions[0].summary, '句柄丢失的回报')
-  assert.match(collected.commissions[0].note, new RegExp(published.jobId))
-  assert.match(collected.commissions[0].note, /job_kill/)
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.status, 'completed')
+  assert.equal(collected.report.summary, '句柄丢失的回报')
+  assert.match(collected.note, new RegExp(published.jobId))
+  assert.match(collected.note, /job_kill/)
 })

@@ -58,7 +58,7 @@
 
 ## implementation（0.0.3）
 
-委托工具通过实现注册表分派。`local`、`remote`、`server` 是随插件发布的内置实现；其他插件可以注入 `sessionGuild` 服务并调用 `registerImplementation()` 注册自己的实现。实现用稳定的 `kind` 和模型可见的 `label` 标识，每个实现拿到的是一套受限的上下文 API，而不是插件的内部 runtime。详见 [docs/contracts.md](docs/contracts.md)。
+委托工具通过实现注册表分派。`local`、`p2p`、`server` 是随插件发布的内置实现；其他插件可以注入 `sessionGuild` 服务并调用 `registerImplementation()` 注册自己的实现。实现用稳定的 `kind` 和模型可见的 `label` 标识，每个实现拿到的是一套受限的上下文 API，而不是插件的内部 runtime。详见 [docs/contracts.md](docs/contracts.md)。
 
 ## 跨机委托（0.0.3）
 
@@ -143,7 +143,7 @@ guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（
 `origin + 请求内容哈希`（重放时 `data.duplicate: true`）。`availableNodes` 支持可选的
 `group` 过滤并返回节点的 `groups`；workspace 只有 `{id, title}`，`id` 是
 `nodeId/remoteId` 路由键。
-按实现拆成三套工具：`lib/local/tools/`（本机）、`lib/remote/tools/`（直连四路由 +
+按实现拆成三套工具：`lib/local/tools/`（本机）、`lib/p2p/tools/`（直连四路由 +
 append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约）；`lib/tools/*`
 是公开入口工具，按实现分派；共享依赖在 `lib/shared/`。Guild Server 的接收方用同一条
 `/events` 处理 `commission.assigned`、`commission.appended`、`commission.resumed`、`blob.uploaded`，
@@ -172,10 +172,12 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 commissionClient 主动打开的 SSE 长连接推回；断线时任务保持 `in_progress`，恢复后自动对账，**不自动
 判失败**。`guild_report` 新增 `outcome`（`completed`/`declined`）与 `artifacts`：接收方
 用同一个工具拒收，产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
-的 `files` 时，文件会跨机传输（发送端按本机 `receiver.maxFileBytes` 等限额预检，
-接收端再按本机配置校验）。guild-server 也是同一条规则：附件字节先
-`POST /blobs` 上传，发起方按描述符从 `GET /commissions/{commissionId}/blobs/{digest}` 拉取；
-**文本/摘要/产物位置走 SSE，附件字节走拉取**。
+的 `files` 时，工具里只有文件引用 `{ name, bytes?, sha256?, location }`，其中
+`location` 只有一个 `{ protocol, extra? }`；接收方按文件协议注册表拉取
+（内置 `local`、接收方/发送方 blob、Guild Server 缓存，或其它插件注册的协议）。
+协议特有数据全部放在 `extra`，工具不校验；多备份由协议实现内部处理。
+发送端按本机 `receiver.maxFileBytes` 等限额预检，接收端再按本机配置校验；
+**文本/摘要/产物位置走 SSE，附件字节不随工具/SSE 传输**。
 
 接收规则以 `guild-receive` skill 表达，它**随插件安装**：插件加载时向宿主的 skill 注册表注册
 `guild-workflow`（工具之间如何配合）、`guild-remote`（配对与排错）、`guild-receive`（接收
@@ -322,9 +324,9 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - **一轮只能回报一次；追加可以开下一轮。** `guild_append` 在 in_progress 时只
   steering，在 completed 时开 N+1 轮并登记新的回报任务，所以可以再报一次；同一轮
   重复回报会被拒绝。cancelled/failed 的委托不能追加，需要新开一条委托。
-- **跨机文件默认只回路径，显式 `files` 才传输。** 报告默认只带远端路径与 `exists/bytes`；
-  把路径也写进 `guild_report` 的 `files` 时，文件经 blob 路由跨机传输（受两端限额与
-  `blobTtlMs` 约束）。跨机报告回收依赖 commissionClient 的常驻事件流/对账；远端离线时委托保持
+- **跨机文件默认只回路径，显式 `files` 才交付。** 报告默认只带远端路径与 `exists/bytes`；
+  把路径也写进 `guild_report` 的 `files` 时，工具里只传文件位置（一个
+  `{ protocol, extra? }`），接收方按协议拉取（受两端限额与 `blobTtlMs` 约束）。跨机报告回收依赖 commissionClient 的常驻事件流/对账；远端离线时委托保持
   `in_progress`，不会自动判失败。
 - **节点直连需要网络可达。** commissionClient 只做出站连接，因此 commissionClient 在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要
@@ -418,11 +420,11 @@ provenance，发布版本会链接回本仓库和提交。
 ## 文档
 
 - [docs/conventions.md](docs/conventions.md) — 0.0.x 项目的术语、模块、工具契约与验证规范
-- [docs/contracts.md](docs/contracts.md) — implementation 点：注册第三方实现，以及插件自带的 local / remote / server 实现
+- [docs/contracts.md](docs/contracts.md) — implementation 点：注册第三方实现，以及插件自带的 local / p2p / server 实现
 - [docs/modules/tools.md](docs/modules/tools.md) — 工具参考、可见性、注册与随包技能
 - [docs/lifecycle.md](docs/lifecycle.md) — 委托/会话生命周期、归档、恢复
 - [docs/architecture.md](docs/architecture.md) — 模块总览、调用关系与状态模型
-- [docs/modules/](docs/modules/) — 各一级目录的模块文档：shared、tools、local、remote、guild-server
+- [docs/modules/](docs/modules/) — 各一级目录的模块文档：shared、tools、local、p2p、guild-server
 - [docs/compatibility.md](docs/compatibility.md) — 宿主契约、能力探测与降级行为
 - [docs/limitations.md](docs/limitations.md) — 详细限制
 - [docs/remote.md](docs/remote.md) — 跨机委托：配置、协议、安全、网络条件、链路自检与真实 E2E

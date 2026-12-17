@@ -1,6 +1,6 @@
 # 契约与实现
 
-`guild_publish_commission` 的 `implementation`、后续工具的实现分派，都由一个进程内的实现注册表决定。`local`、`remote`、`server` 是插件自带的三个实现，但它们与第三方实现走同一套注册、校验和调用路径；工具入口不再直接 import 某个实现。
+`guild_publish_commission` 的 `implementation`、后续工具的实现分派，都由一个进程内的实现注册表决定。`local`、`p2p`、`server` 是插件自带的三个实现，但它们与第三方实现走同一套注册、校验和调用路径；工具入口不再直接 import 某个实现。
 
 本页面向想增加新实现的插件作者，以及维护实现分派的开发者。
 
@@ -36,14 +36,18 @@ ctx.sessionGuild = {
   apiVersion: 1,
   registerImplementation(descriptor), // 返回 disposer
   listImplementations(),              // [{ kind, label, description, capabilities }]
+  registerFileProtocol(descriptor),   // 返回 disposer
+  listFileProtocols(),                // [{ protocol, label, description, scope, capabilities }]
 }
 ```
 
 - 注册表属于单个 `session-guild` 插件实例；服务卸载时注册全部失效。第三方插件应在 `apply()` 中通过 `ctx.effect()` 持有返回的 disposer，不要保存服务对象，也不要使用全局注册表。
 - `kind` 是稳定标识，会写进委托记录（`implementation`），也会随 Session 日志持久化；发布后不要改名。`label` 是模型在 `implementation` 参数里使用的值，可变但必须全局唯一。
-- 内置保留 `local`、`remote`、`server` 三个 kind，以及 `local`、`remote`、`guild-server` 三个 label。第三方不能占用它们，也不能覆盖内置实现。
+- 内置保留 `local`、`p2p`、`server` 三个 kind，以及 `local`、`p2p`、`guild-server` 三个 label。第三方不能占用它们，也不能覆盖内置实现。
 - 同一时间不允许两个实现使用相同的 kind 或 label；先撤销旧注册再注册新值。
 - 至少提供一个下面的操作。`guild_publish_commission` 的 `implementation` 枚举只列出实现了 `publish` 的实现；`guild_list_workspaces` 只查询实现了 `listWorkspaces` 的实现。
+
+`registerFileProtocol` / `listFileProtocols` 注册和查看文件位置协议，见下文“文件协议”。
 
 ## 操作契约
 
@@ -98,16 +102,66 @@ ctx.sessionGuild = {
 | `commissions` | 委托记录操作：`get` / `all` / `byClient` / `byCommissionSession` / `ensureClient` / `ensureCommissionSession` / `add` / `patch` / `replace` |
 | `commissionJobs` | 后台回报任务桥 |
 | `signals` | `commit`（永不中止）与 `turn`（跟随调用方 turn） |
-| `files` | 文件源解析与 staging 辅助：`resolveSources`、`stageSources`、`fileLimitsOf`、`filesSummary`、`fallbackFileLines` |
+| `files` | 文件源解析与 staging 辅助：`resolveSources`、`stageSources`、`fileLimitsOf`、`filesSummary`、`fallbackFileLines`；`exportFile(protocol, source, options?)` 通过注册的文件协议把本地源导出一个文件位置引用 |
 | `records` | 结构化记录构造与读取：`commissionLabel`、`commissionRecord`、`recordBlock`、`reportRecord`、`machineRecord`、`remoteRecord` |
 | `observeCommissionSession` | 本机 commissionSession 的归档/运行观测 |
 | `logger` | 插件日志 |
 
 `commissions.add`、`commissions.patch`、`commissions.replace` 会把当前实现的 `kind` 写进记录；实现不能借这些入口修改成其他实现的记录，也不能直接访问内部 cache。`context` 不提供节点配置、私钥或另一个实现的状态；需要鉴权/发现时由实现自己的插件配置和传输层负责。
 
+## 文件协议
+
+文件引用是 `{ name, bytes?, sha256?, location }`，其中**只有一个**位置：
+`location: { protocol, extra? }`。没有 `locations` 数组：一个文件的多备份、重试、过期与路由由协议实现
+自己处理（可放在 `extra` 或实现内部）。`extra` 是协议实现的私有数据；工具层、文件引用规范化与协议
+注册表都不检查、不改写它。
+
+第三方插件通过 `sessionGuild.registerFileProtocol(descriptor)` 注册协议：
+
+```js
+ctx.sessionGuild.registerFileProtocol({
+  protocol: 'sftp',
+  label: 'sftp',
+  description: '从 SFTP 节点拉取文件',
+  scope: 'remote', // 默认；'local' 只允许同节点上下文读取
+  export: async ({ file, source, signal, target }, { createContext }) => {
+    const ctx = createContext()
+    const bytes = ... // ctx.files.openSource(source) 打开源字节
+    return { extra: { host: 'node-a', path: `/export/${file.name}` }, bytes, sha256 }
+  },
+  pull: async ({ file, location, signal }, { createContext }) => {
+    const ctx = createContext()
+    // 从 location.extra 取自己的地址、凭据和备份，下载到一个本地临时文件
+    return { path: '/tmp/acme-download', cleanup: async () => {} }
+  },
+})
+```
+
+描述符字段：`protocol`（稳定小写 id）、`label`、`description`、`scope`（客户端可设为 `local` 或
+`remote`；默认 `remote`）、`export` 和/或 `pull`。内置协议 id
+`local`、`receiver-blob`、`peer-blob`、`guild-server` 及其 label 保留，第三方不能覆盖。
+
+- `export` 接收 `{ file, source, signal?, target? }`。返回对象只读取 `extra`、`bytes`、`sha256`：
+  `extra` 进入 `location.extra`，其它协议特有返回字段应放进 `extra`，工具不校验。
+  发送方仍可用 `context.files.openSource(source)` 读取字节。
+- `pull` 接收 `{ file, location, signal?, limits?, sameNode?, principalId?, peerId?, commissionId?, namespace? }`。
+  返回 `{ source }` 或 `{ path, cleanup?, extra? }`。`path` 必须是接收方本机可读的临时/现有文件；
+  `sameNode` 为真时才能使用 `scope: 'local'` 的协议。协议实现自行决定是否校验摘要、使用哪个备份、
+  怎样下载或如何配置凭据；`extra` 中的特殊返回只回给调用方，不变成工具字段。
+- `createContext()` 只提供受支持的宿主与文件辅助能力（`host`、`files`、`signals`、`logger` 等），
+  不提供其它实现的内部状态、私钥或节点配置。协议实现自己的配置文件、凭据与服务由它自己的插件负责。
+
+内置实现中：`local` 的位置 `extra` 是 `{ path }` 或 `{ attachment }`（仅同节点）；
+`receiver-blob`、`peer-blob`、`guild-server` 的 `extra` 都是 `{ digest }`，分别表示字节位于
+接收方自己的 blob 存储（直接发布/追加时由发送方先放入）、发送方节点的 blob 存储、或 Guild Server
+的文件缓存。接收方都通过注册表按 `protocol` 主动拉取；字节不随工具请求、SSE 或 Session 日志传输。
+
+工具输出 schema 只有结构约束：`location` 要求 `protocol`，`extra` 不声明类型、属性或
+`additionalProperties`，因此协议实现可以扩展自己的返回而不会让工具校验失败。
+
 ## 记录与生命周期
 
-`guild.commission` 块增加 `implementation`，缓存与 Session 重建都保留该字段。新记录在 client 侧由 core 在分派时写入，在 agent 端由接收实现登记记录时写入。内置 `local`、`remote`、`server` 的发布、接收和追加路径都会写这个字段。
+`guild.commission` 块增加 `implementation`，缓存与 Session 重建都保留该字段。新记录在 client 侧由 core 在分派时写入，在 agent 端由接收实现登记记录时写入。内置 `local`、`p2p`、`server` 的发布、接收和追加路径都会写这个字段。
 
 记录必须带 `implementation`。缺失该字段的记录不参与分派，也不从 `remote` 等旧字段推断实现；旧版本节点/记录需要按当前版本重新发布或升级。
 
@@ -125,7 +179,7 @@ ctx.sessionGuild = {
 | kind | label | 模块 | 能力 |
 |---|---|---|---|
 | `local` | `local` | `lib/local` | 本机工作区发布与生命周期 |
-| `remote` | `remote` | `lib/remote` | 直连插件↔插件节点 |
+| `p2p` | `p2p` | `lib/p2p` | 直连插件↔插件节点 |
 | `server` | `guild-server` | `lib/guild-server` | Guild Server |
 
 内置实现由 `lib/contracts/builtins.js` 注册，仍可通过闭包使用插件内部的节点配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。第三方实现只能使用上面的 `context`，拿不到这些内部对象。

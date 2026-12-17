@@ -65,7 +65,7 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
   `guild_publish_commission` 全部发出去，不要发一封等一封。
 - 只有下一封的正文必须用上一封的结论或产物时，才让它等上一封；拿不准就按独立处理，
   后面用 `guild_append` 补要求。
-- 发完就结束回合。报告经 background job 回来，再逐封 `guild_collect`；不带参数一次收全部也可以。
+- 发完就结束回合。报告经 background job 回来，再按 `commissionId` 逐封 `guild_collect`。
 - 并行有边界：同一台机器、同一个 checkout 上的并行委托会写同一批文件，把并行块按目录或
   文件切开，或分到不同工作区、不同机器。并行也不等于重复：同一件事只 publish 一次。
 - workflow 编排同理：先按依赖分层，同层并行；委托只是某一层的执行载体，不要因为「要等回报」
@@ -77,7 +77,8 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 
 1. `guild_publish_commission`，`workspace` 写当前工作区，`commission` 写目标 + 验收标准。
 2. 立刻结束这一轮：报告会以 background job 的形式回来，**不要**轮询。
-3. 收到 job 通知（或用户来问）时 `guild_collect`，读 `summary` 与 `artifacts`。
+3. 收到 job 通知（或用户来问）时以该委托的 `commissionId` 调用 `guild_collect`，读结果的
+   `report.summary` 与 `report.artifacts`。
 4. 要补要求就 `guild_append`；要收尾就基于报告回复用户。
 
 当前工作区的子会话与本会话共享同一份 checkout；不要让它和本会话同时修改同一批文件。
@@ -97,8 +98,9 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 
 - commissionAgent 在**另一台机器**上，权限由那台机器的策略核定，`sandboxPermission` 省略时用它的默认值。
 - 报告经 commissionClient 维持的 SSE 链路推回；节点离线时 commission 保持 `in_progress` 并附说明，**不会自动判失败**。
-- `artifacts` 默认只有绝对路径、存在性和大小；把路径放进 `files` 才会传输文件本体
-  （直连走节点 blob 路由；guild-server 先上传 Guild Server，发起方再拉取）。
+- `artifacts` 默认只有绝对路径、存在性和大小；把路径放进 `files` 才会交付文件本体：
+  工具只传文件位置（一个 `{ protocol, extra? }`），接收方按文件协议拉取。内置协议覆盖
+  本机、直连节点 blob 与 Guild Server 缓存；多备份和特殊返回由协议实现放进 `extra`。
 
 ## 等待与收集
 
@@ -109,7 +111,8 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 - 报告默认经 background job 送达（`reportDelivery: auto`）；宿主没有 jobs 时退回消息投递，
   远端委托则降级为 collect-only——节点已经接了，不会回滚。
 - 产物：`artifacts` 只回路径与存在性/大小；需要文件本体时 commissionAgent 把同一批绝对路径再放进
-  `files`，commissionClient 收到只读附件，文本报告本身不落聊天消息。
+  `files`，插件为每个文件生成一个位置引用，commissionClient 收到只读附件前按协议主动拉取。
+  文本报告本身不落聊天消息。
 
 ## 续轮、恢复与收尾
 
@@ -150,5 +153,5 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 - 同一任务重复 publish：先 `guild_list_commissions`，已有委托就 append，不要新建。
 - 报告没到就 append 追问进度：那只是又一条消息；进度看 `guild_collect` 和 commissionSession 本身。
 - 把 `guild_report` 当聊天回复：它不向 commissionClient 发消息，只结算 round 和 job。
-- 并发几封委托却只 collect 一封：每个 commissionId 都要收，或一次不带参数收全部。
+- 并发几封委托却只 collect 一封：每封委托都要用自己的 `commissionId` 调用 `guild_collect`。
 - 把 commission 正文写成执行计划：commissionAgent 自己决定做法，给它目标和验收标准即可。

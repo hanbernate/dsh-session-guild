@@ -95,13 +95,15 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 跨机委托
 
-- **文件默认只回路径，显式 `files` 才传输。** 远端报告默认只回传 `artifacts` 的绝对
-  路径、`exists/bytes`；把路径也写进 `files` 时，文件会通过节点 blob 路由传输。限额只
-  来自各自本机的 `receiver.maxFileBytes` / `maxFilesPerSet` / `maxFileSetBytes` 与
-  `fileTimeoutMs`：发送端预检、接收端再校验，blob 在 `blobTtlMs` 后清理。节点不接受
-  文件时请求会明确报错，不会静默丢文件；本地客户端没有 `fileUploads` 时降级为只读路径
-  清单。
-- **一次发布一个实现。** `remote`/`guildServer` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
+- **文件只传位置，接收方主动拉取。** 报告默认只回 `artifacts` 的绝对路径、`exists/bytes`；
+  把路径也写进 `files` 时，工具里只有文件引用 `{ name, bytes?, sha256?, location }`，
+  `location` 只有一个 `{ protocol, extra? }`，不带字节。接收方按协议注册表拉取：内置协议包括
+  本机 `local`、接收方 blob、发送方 blob 与 Guild Server 文件缓存；第三方可以注册自己的协议，
+  一个位置的多备份由协议实现自己处理。限额只来自各自本机的 `receiver.maxFileBytes` /
+  `maxFilesPerSet` / `maxFileSetBytes` 与 `fileTimeoutMs`：发送端预检、接收端再校验，
+  拉取失败会作为 note/错误出现，不会静默丢文件；本地客户端没有 `fileUploads` 时保留文件位置
+  并降级为只读路径清单。
+- **一次发布一个实现。** `remote[]`/`guildServer[]` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
   或竞价语义；这属于未来的公会服务。
 - **直连需要网络可达。** commissionClient 只做出站 HTTP/SSE，因此 commissionClient 在 NAT 后没问题；远端在
   NAT 后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的服务中继。控制路由默认

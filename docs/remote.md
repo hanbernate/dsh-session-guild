@@ -196,9 +196,10 @@ wire 上没有 `capabilities` 对象，也不通过它判断节点能力。
 语义：
 
 - **发送端预检**：`guild_publish_commission` / `guild_append`（以及直连的 `guild_report`）
-  在读取文件后、上传字节前，用本机 `receiver.maxFile*` 拒绝超限的集合。guild-server 的
-  `guild_report` 同样先经 `POST /blobs` 上传 `files`，再在 report 里只带
-  `{digest, name, bytes}` 描述符。
+  在读取文件后、导出位置前，用本机 `receiver.maxFile*` 拒绝超限的集合。工具载荷只带
+  `{ name, bytes?, sha256?, location: { protocol, extra? } }` 文件引用，不带字节；
+  `protocol` 的实现负责把字节放到可拉取的位置。内置的 `receiver-blob`／`peer-blob`／
+  `guild-server` 位置都由对应协议实现上传或缓存字节，接收方按位置主动拉取。
 - **接收端再校验**：接收端对同一个请求按它自己的 `receiver.maxFile*` 再查一次；两端
   配置不同时，以更严格的那一端为准，超限返回 `400`/`413`，不会创建会话。
 - 没有“节点能力探测”：节点不接受文件时，`/blobs` 或 `/commissions` 会用
@@ -514,7 +515,7 @@ guild-server 共 10 个端点：`POST /availableNodes`、`POST /workspaces`、`P
 `POST /commissions/{commissionId}/resume`、`POST /commissions/{commissionId}/report`、`GET /events`、
 `POST /blobs`、`GET /commissions/{commissionId}/blobs/{digest}`。没有 cancel。
 
-按实现拆成三套工具：`lib/local/tools/` 是本机实现；`lib/remote/tools/` 是直连
+按实现拆成三套工具：`lib/local/tools/` 是本机实现；`lib/p2p/tools/` 是直连
 plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{id}?commissionSessionId=`、
 `POST /commissions/status`、append/resume/cancel，客户端仍 mint `commissionId`）；
 `lib/guild-server/tools/` 是 guild-api v1（`POST /availableNodes`、`POST /commissions/publish`、
@@ -627,7 +628,12 @@ plugin↔plugin（`GET /workspaces`、`POST /commissions`、`GET /commissions/{i
     "sessionId": "session-…",
     "title": "主会话"
   },
-  "files": [{ "digest": "sha256:…", "name": "spec.pdf", "bytes": 12345 }]
+  "files": [{
+    "name": "spec.pdf",
+    "bytes": 12345,
+    "sha256": "sha256:…",
+    "location": { "protocol": "guild-server", "extra": { "digest": "sha256:…" } }
+  }]
 }
 ```
 
@@ -680,9 +686,11 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 `---`。它与 `sandboxPermission`（目标 Session 的 sandbox preset）是**两套概念**，不要混用。
 `Commission.access` 是读取它的唯一出口。
 
-`files` 省略时是纯文本委托；给了 `files` 时，字节先经 `POST /blobs` 上传，JSON 只带
-`digest/name/bytes`。guild-server 的 blob 响应也是信封，`data` 是 `{digest, bytes}`；
-直连方言仍返回顶层 `{digest, bytes}`。文件集合参与内容哈希，重试时不要改动。
+`files` 省略时是纯文本委托；给了 `files` 时，请求 JSON 只带文件引用，其中
+`location` 是 `{ protocol, extra? }`。内置 `guild-server` / `receiver-blob` / `peer-blob`
+协议的 `extra` 是 `{ digest }`；协议实现先把字节写到自己的缓存/存储，接收方再接位置拉取。
+`location.extra` 不参与工具校验，协议实现可以放入多备份等自己的数据。文件集合参与内容哈希，
+重试时不要改动。
 
 ### 5.5 append / resume / report 与错误
 
@@ -699,7 +707,12 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
   "status": "completed",       // 只能是 completed / declined
   "summary": "渲染完成",
   "artifacts": [{ "path": "/out/trailer.mp4", "exists": true, "bytes": 12345 }],
-  "files": [{ "digest": "sha256:…", "name": "trailer.mp4", "bytes": 12345 }],
+  "files": [{
+    "name": "trailer.mp4",
+    "bytes": 12345,
+    "sha256": "sha256:…",
+    "location": { "protocol": "guild-server", "extra": { "digest": "sha256:…" } }
+  }],
   "truncated": false
 }
 ```
@@ -713,8 +726,10 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 `commissionId` 在 body 里可选，路径参数是权威；body 没有 `sessionId`，接收方从自己的
 `commissionId → 会话` 台账解析。append 的 `round` 是发起方要打开的轮次；服务端不再回显，
 插件以本地轮次为准。report 是接收方回报的唯一入口；`artifacts` 只给位置
-（`path` / `exists` / `bytes`），不带文件字节；`files` 只给
-`digest/name/bytes`，字节必须先经 `POST /blobs` 上传。`sessionId`（commissionClient 自己的会话）只在 `client` 信息里；agent 会话 id 是 `commissionSessionId`，不在任何一侧的
+（`path` / `exists` / `bytes`），不带文件字节；`files` 是文件引用
+`{ name, bytes?, sha256?, location: { protocol, extra? } }`，其中 `location` 只有一个。
+内置的 `guild-server` 协议把 `extra.digest` 指向 Guild Server 缓存；字节由协议实现放到缓存，
+再由发起方拉取。`sessionId`（commissionClient 自己的会话）只在 `client` 信息里；agent 会话 id 是 `commissionSessionId`，不在任何一侧的
 wire 上出现。
 
 ### 5.6 工作区上报与附件拉取
@@ -738,7 +753,8 @@ wire 上出现。
 - 旧 Guild Server 没有该路由时返回 404；插件只记一条 warning，链路与对账照常继续。
 
 **附件拉取（`GET /commissions/{commissionId}/blobs/{digest}`）**：SSE 只带
-`files: [{digest, name, bytes}]`，字节由接收方主动拉取：
+文件引用 `files: [{ name, bytes?, sha256?, location }]`（内置 Guild Server 协议的
+`location.extra.digest` 给出 blob 摘要），字节由接收方按协议主动拉取：
 
 ```http
 GET /guild-remote/v1/commissions/q-1a2b3c4d/blobs/sha256:<64hex>
@@ -791,7 +807,7 @@ data: {"type":"blob.uploaded","digest":"sha256:…","name":"spec.pdf","bytes":12
 
 # 发起方
 event: commission.reported
-data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"completed","summary":"…","artifacts":[…],"files":[{"digest":"sha256:…","name":"trailer.mp4","bytes":12345}]}
+data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"completed","summary":"…","artifacts":[…],"files":[{"name":"trailer.mp4","bytes":12345,"sha256":"sha256:…","location":{"protocol":"guild-server","extra":{"digest":"sha256:…"}}}]}
 ```
 
 - 接收方收到 `commission.assigned` 后在自己的本地台账里建立 `commissionId → 会话`，用
@@ -802,7 +818,8 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   `commission.assigned` / `commission.appended` / `commission.reported`。接收方按
   `GET /commissions/{commissionId}/blobs/{digest}` 把字节拉进本机 blob store（命名空间用
   `guild.nodeId`），发起方拉回时用 guild 目标自己的 id 作命名空间。
-  `commission.assigned.files` 只带 `digest/name/bytes` 元数据。
+  `commission.assigned.files` 只带文件引用（名字、可选大小/摘要与一个 `location`），
+  也就是协议与协议私有 `extra`；工具/协议核心不解释 `extra`。
 - 远端 `guild_report` 在**同一进程内**把事件发给该连接；正常路径没有轮询。
 - Guild Server 的 `ready` 带 `node` 与 `description`（自由文本），不发送 `protocol`
   或 `capabilities`；直连插件的 `ready` 仍可能带 legacy `protocol` 字段，客户端忽略它。
@@ -836,16 +853,16 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - `artifacts`：在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；路径不存在也
   不阻断回报，但会标 `exists:false`。
 - 默认只回传**远端路径 + 存在性/大小**（`artifacts`）。需要把文件本体交给发起方时，
-  把绝对路径写进 `files`：直连插件走节点 blob 路由；guild-server 先 `POST /blobs`
-  上传，再在 report 里带 `files` 描述符，发起方按
-  `GET /commissions/{commissionId}/blobs/{digest}` 拉取（见
-  [文件传输（blob 路由）](#文件传输blob-路由)）。
+  把绝对路径写进 `files`。插件把每个文件导出成一个位置引用
+  `{ name, bytes?, sha256?, location: { protocol, extra? } }`；内置协议实现可能先上传到
+  节点 blob（直连）或 Guild Server blob 缓存，再让发起方按位置拉取（见
+  [文件位置与 blob 路由](#文件位置与-blob-路由)）。
 - 本地委托同样支持 `outcome` / `artifacts`，行为对称。
 
-### 文件传输（blob 路由）
+### 文件位置与 blob 路由
 
-显式 `files` 时，字节通过控制面单独传输，JSON 请求只带元数据。**文本/摘要/产物位置
-走 SSE，附件字节一律走拉取**：
+显式 `files` 时，工具结果、JSON 与 SSE 只带文件位置引用；字节由协议实现传输，接收方按位置拉取。
+下面是内置 blob 协议的传输细节（第三方协议可以有自己的位置与拉取方式）：
 
 - `POST {path}/blobs`：原始字节流，一个文件一次。签名使用空 body，**先验签、后读 body**；
   接收端边收边算 sha256，落在 `<DSH_HOME>/session-guild/blobs/<nodeId>/<sha256hex>`，
@@ -858,15 +875,15 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   插件流式写入 `<DSH_HOME>/session-guild/blobs/<hubId>/<sha256hex>` 并校验 SHA-256 与
   长度。`401/403` 无读权限、`404` 未关联、`410` `blob-expired` 都不重试；`5xx`/超时/
   网络错误重试 3 次。
-- 发布/追加请求带 `files: [{digest, name, bytes}]`；接收端从 blob 存储通过
-  `fileUploads.uploadStream` staging 到新会话后再投递。请求 hash 包含文件元数据，
-  重试同内容幂等、改内容 409。
-- 报告回传：直连插件把文件写进 `blobs/<guild.nodeId>/`（没有 `guild` 时回退到认证
-  principal 的命名空间）；guild-server 的 `guild_report` 先 `POST /blobs` 上传，
-  report body 带 `files: [{digest,name,bytes}]`，commissionClient 收到 `commission.reported.files`
-  后拉取、校验、落库，再 staging 到客户端会话并结算 job。附件拉取失败时**不**结算
-  job、不把委托标成 `completed`，记录保持 `in_progress` 且在 `note` 里写原因；下一次
-  链路 `ready` 或 `guild_collect` 会重试。
+- 发布/追加请求带文件引用（`receiver-blob` 协议的 `location.extra` 是 `{ digest }`）；
+  接收端按 `location.protocol` 注册表拉取，通过 `fileUploads.uploadStream` staging 到
+  新会话后再投递。请求 hash 包含完整文件引用，重试同内容幂等、改内容 409。
+- 报告回传：直连 agent 用 `peer-blob` 位置把文件留在自己的 blob 存储（命名空间为负责
+  拉取的 commissionClient）；guild-server 的 `guild_report` 由 `guild-server` 协议先
+  `POST /blobs` 上传，report body 带对应的文件位置引用，commissionClient 收到
+  `commission.reported.files` 后按协议拉取、校验、落库，再 staging 到客户端会话并结算 job。
+  附件拉取失败时**不**结算 job、不把委托标成 `completed`，记录保持 `in_progress` 且在
+  `note` 里写原因；下一次链路 `ready` 或 `guild_collect` 会重试。
 - **没有能力探测**：`/identity`、`/health`（仅直连插件）、`ready` 都不带文件限额或 `capabilities`；
   发送端用本机 `receiver.maxFile*` 预检，接收端用本机 `receiver.maxFile*` 再校验。
 - 限额：`receiver.maxFileBytes`（默认 64 MiB）、`maxFilesPerSet`（默认 20）、
@@ -968,8 +985,8 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 ## 12. 限制与未实现
 
-- **文件传输需要显式 `files`**：默认报告只带远端路径与存在性/大小；带文件时受两端
-  限额、blob TTL 与 `acceptFiles` 约束。
+- **文件传输需要显式 `files`**：默认报告只带远端路径与存在性/大小；带文件时只传
+  文件位置，接收方按协议拉取，并受两端限额、blob TTL 与 `acceptFiles` 约束。
 - **一次发布一个目标**：节点可以很多，但广播/竞价/首个接受者属于未来的公会服务。
 - **节点直连需要可达性**：双向 NAT 需要隧道或服务中继。
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`**：`dsh web` 可复用 web server；桌面版必须配 `receiver.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。

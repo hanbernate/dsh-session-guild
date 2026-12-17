@@ -207,7 +207,7 @@ test('G3: append after completed opens round 2, registers a new job, and the nex
   assert.equal(reopened.commissions[0].status, 'in_progress')
   assert.equal(reopened.commissions[0].round, 2)
   const opened = await collect.execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(opened.commissions[0].jobId, appended.jobId, 'the reopened record carries the round-2 job id')
+  assert.equal(opened.jobId, appended.jobId, 'the reopened record carries the round-2 job id')
 
   // Second round reports once and settles the new job; the client's job result
   // (job_output's source) is the new summary, not the first one.
@@ -222,9 +222,9 @@ test('G3: append after completed opens round 2, registers a new job, and the nex
   })
 
   const collected = await collect.execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.commissions[0].status, 'completed')
-  assert.equal(collected.commissions[0].round, 2)
-  assert.equal(collected.commissions[0].summary, '第二轮补齐的矩阵')
+  assert.equal(collected.status, 'completed')
+  assert.equal(collected.round, 2)
+  assert.equal(collected.report.summary, '第二轮补齐的矩阵')
 
   // No append, no second report: round 2's report is the last one.
   await assert.rejects(
@@ -325,7 +325,7 @@ test('a failed round-2 delivery rolls the record back to the completed round', a
   assert.equal(listed.commissions[0].status, 'completed')
   assert.equal(listed.commissions[0].round, 1, 'the round that never durably opened is not left open')
   const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
-  assert.equal(collected.commissions[0].summary, '第一轮', 'the previous round answer survives the rollback')
+  assert.equal(collected.report.summary, '第一轮', 'the previous round answer survives the rollback')
   assert.deepEqual(await f.services.jobs.settled('guild-commission-2'), {
     status: 'failed',
     detail: '第 2 轮投递失败：delivery refused',
@@ -357,10 +357,10 @@ test('G3: reportDelivery prompt keeps one message per round with a per-round req
   assert.equal(reportBlock.round, 2)
   assert.equal(reportBlock.summary, '第二轮')
 
-  const collected = await f.tools.get('guild_collect').execute({}, f.clientExec())
-  assert.equal(collected.commissions[0].status, 'completed')
-  assert.equal(collected.commissions[0].round, 2)
-  assert.equal(collected.commissions[0].summary, '第二轮')
+  const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commissionId }, f.clientExec())
+  assert.equal(collected.status, 'completed')
+  assert.equal(collected.round, 2)
+  assert.equal(collected.report.summary, '第二轮')
 })
 
 /* ------------------- archived completed commissions (G6) ------------------- */

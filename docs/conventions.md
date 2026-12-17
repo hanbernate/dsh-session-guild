@@ -10,7 +10,7 @@
 | commissionClient | **commissionClient**，简称 **client** | 发起委托的会话；其会话 id 是 `clientSessionId` |
 | commissionAgent | **commissionAgent**，简称 **agent** | 处理委托的 agent；`remote.role` 的值是 `"agent"`，不是 `"contractor"` |
 | commissionSession | **commissionSession** / `commissionSessionId` | commissionAgent 工作的普通会话 |
-| implementation | **implementation** | 提供某个操作契约的实现，例如 local / remote / guild-server |
+| implementation | **implementation** | 提供某个操作契约的实现，例如 local / p2p / guild-server |
 | contracts 模块 | **contracts** | 代码目录是 `lib/contracts/`；不再是 `lib/targets/` |
 | Guild Server | **Guild Server** | 文档与对外说明一律写 Guild Server，不写 Hub |
 
@@ -18,6 +18,7 @@
 
 - `target` 只表示“目标工作区 / 目标节点 / 目标机器”这类目的地；不要用它指代 implementation。
 - `guild-server` 是模型可见的 implementation label/kind，保留小写连字符；`guildServer[]` 是配置键。
+- `p2p` 是直连插件↔插件的内置实现（kind 与 label 都是 `p2p`）；`remote[]` 配置表、`remote.*` 记录字段、`delivery: 'remote'` 与 `/guild-remote/v1` 协议路径保持不变。
 - 节点 id 示例（如 `guild-hub`、`hub-dev`）是配置值，不是服务名；中文/英文说明仍写 Guild Server。
 - 禁止的旧名：`questClient`、`questAgent`、`子 agent`、`guild.quest`、`guild_publish_quest`、`guild_list_quests`、`questId`、`questIds`、`contractor`、`contractorSessionId`、`targetKind`、`target` 参数、`registerTarget()`、`listTargets()`、`lib/targets/`。
 - 专业术语使用英文规范名：`commissionClient`、`commissionAgent`、`commissionSession`、`implementation`、`subagent` 等；不写成“子 agent”这类中英混合形式，也不翻译成中文后与英文标识混用。
@@ -26,12 +27,14 @@
 
 - `lib/contracts/` 是 contracts 模块：实现注册表、操作契约、执行上下文、内置实现适配。
 - `lib/tools/` 只做入口定义、参数校验、记录归属校验、分派与 output 渲染，不直接 import 某个实现的具体实现。
-- `lib/local/`、`lib/remote/`、`lib/guild-server/` 是三个内置实现。
+- `lib/local/`、`lib/p2p/`、`lib/guild-server/` 是三个内置实现。
 - 对外服务：
 
 ```js
 ctx.sessionGuild.registerImplementation(descriptor)
 ctx.sessionGuild.listImplementations()
+ctx.sessionGuild.registerFileProtocol(descriptor)
+ctx.sessionGuild.listFileProtocols()
 ```
 
 - 实现描述符的 `kind` 是稳定标识，写进委托记录；`label` 是模型可见的 `implementation` 参数值；两者都必须全局唯一。
@@ -53,22 +56,23 @@ ctx.sessionGuild.listImplementations()
 
 - `guild_publish_commission` 的 `implementation` 可选，默认 `local`；枚举来自已注册且实现 `publish` 的实现。其他参数：`workspace`、`commission`、`title`、`sandboxPermission`、`files`、`provider` / `model` / `reasoningEffort`、`group` / `access`。
 - `guild_append` 只用 `commissionId` 定位委托，参数：`commissionId`、`message`、`files`；不再接受 `sessionId`。
-- `guild_collect` 用 `commissionId`；`guild_resume` 用 `commissionIds`。
+- `guild_collect` 用必填的 `commissionId`，一次读取一条委托；`guild_resume` 用 `commissionIds`。
 - `guild_list_workspaces` 每行带 `implementation`，汇总数组是 `implementations`。
 
 公开返回（commissionClient 可见）：
 
-- `guild_publish_commission`：`commissionId`、`commissionSessionId?`、`workspace`、`notes`，可选 `files`（`name`/`bytes`）、`jobId` 与 `extra`。
+- `guild_publish_commission`：`commissionId`、`commissionSessionId?`、`workspace`、`notes`，可选 `files`（文件引用，含名字、可选大小/摘要和一个 `location`）、`jobId` 与 `extra`。
 - `guild_append`：`delivered`、`running`、`commissionId`、`commissionSessionId?`、`workspace`、`round`、`delivery?`、`jobId?`、`note?`、`files?`、`extra?`。
 - `extra` 收拢各实现特有字段：`sandboxPermission`、`group`、`access`、`selection`。`guild-server` 实现不把请求的 `sandboxPermission` 当作已授予值返回。
+- 文件引用只有一个 `location: { protocol, extra? }`；`extra` 由文件协议实现自行定义，工具不校验。多备份、路由和失败处理都在协议实现内部完成。
 - `status`、`round` 不是 publish 的公开返回字段；publish 后状态由 `guild_list_commissions` / `guild_collect` 读取，幂等重放的状态写在 `notes`。
-- `clientSessionId`、`path`、`implementation`、文件 `digest`/`sha256` 等内部字段不进入公开 output schema，也不进入第一段工具结果 JSON。
+- `clientSessionId`、`path`、`implementation` 等内部字段不进入公开 output schema，也不进入第一段工具结果 JSON。文件引用的 `sha256` 与 `location` 是公开结构的一部分。
 - 第一段工具结果是结果对象的紧凑 JSON，包含 `commissionId` 等字段，不包含插件的自然语言回执；持久化记录 `{"kind":"guild.commission",…}` 由 `projectContent` 在 JSON 之后追加，不在 `output.schema` 中，供 Session 重建 cache。用户向说明由模型按用户语言生成。
 
 持久化记录：
 
 - 块类型是 `guild.commission` / `guild.report`。
-- `guild.commission` 块字段包括 `commissionId`、`commissionSessionId`、`implementation`、`workspace`、`workspacePath`、`sandboxPermission`、`delivery`、`round`、`jobId`、`selection`、`group`/`access`、`remote`、`files`（含 `sha256`）。
+- `guild.commission` 块字段包括 `commissionId`、`commissionSessionId`、`implementation`、`workspace`、`workspacePath`、`sandboxPermission`、`delivery`、`round`、`jobId`、`selection`、`group`/`access`、`remote`、`files`（文件引用，含 `location`）。
 - `remote.role` 是 `client` 或 `agent`。
 
 ## 协议与兼容

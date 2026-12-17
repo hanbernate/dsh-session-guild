@@ -75,7 +75,7 @@ stay there, and only the goal and the summary stay here.
 
 ## Contract implementations (0.0.3)
 
-Commission tools dispatch through an implementation registry. `local`, `remote` and `guild-server` are bundled implementations; another plugin can inject the `sessionGuild` service and call `registerImplementation()` to add its own implementation. Implementations are registered by stable `kind` and a model-facing `label`, and each implementation receives a scoped API rather than the plugin's internal runtime. See [docs/contracts.md](docs/contracts.md).
+Commission tools dispatch through an implementation registry. `local`, `p2p` and `guild-server` are bundled implementations; another plugin can inject the `sessionGuild` service and call `registerImplementation()` to add its own implementation. Implementations are registered by stable `kind` and a model-facing `label`, and each implementation receives a scoped API rather than the plugin's internal runtime. See [docs/contracts.md](docs/contracts.md).
 
 ## Remote nodes (0.0.3)
 
@@ -179,7 +179,7 @@ no `protocol` field, and the Guild Server generates the `commissionId`; idempote
 `availableNodes` accepts an optional `group` filter and returns each node's
 `groups`; a workspace is only `{id, title}`, and its `id` is the
 `nodeId/remoteId` routing key. The code is split by implementation:
-`lib/local/tools/`, `lib/remote/tools/` (the four direct routes plus
+`lib/local/tools/`, `lib/p2p/tools/` (the four direct routes plus
 append/resume/cancel) and `lib/guild-server/tools/` (the guild-api v1
 contract); `lib/tools/*` are the public entry tools that dispatch, and shared
 dependencies live in `lib/shared/`. The receiving side of a guild-server commission
@@ -220,11 +220,13 @@ node leaves the commission `in_progress` and is reconciled on reconnect — neve
 failed automatically. `guild_report` gains `outcome` (`completed`/`declined`)
 and `artifacts`: a receiver declines with the same tool, and artifacts travel
 as remote absolute paths plus existence/size by default; pass those paths in `files` to
-transfer the bytes themselves. A direct node receives them over its blob route;
-a guild-server receiver uploads them with `POST /blobs`, puts descriptors in the
-report, and the initiator pulls them with
-`GET /commissions/{commissionId}/blobs/{digest}`. Text (summary and artifact locations)
-travels on SSE; attachment bytes never do.
+deliver the bytes themselves. Tools carry only file references with one
+`location: { protocol, extra? }`; the receiving node pulls the bytes through the
+registered file protocol (`local`, peer/receiver blob, Guild Server cache, or a
+protocol added by another plugin). Protocol-specific data stays in `extra` and
+is not validated by the tools; multiple backups are handled inside the protocol
+implementation. Text (summary and artifact locations) travels on SSE; attachment
+bytes never do.
 
 Acceptance rules live in the `guild-receive` skill, which ships inside the
 package: at load time the plugin registers `guild-workflow` (how the tools fit
@@ -515,11 +517,11 @@ All files under `docs/` are written in Chinese; this English README is the
 default package entry.
 
 - [docs/conventions.md](docs/conventions.md) — terminology, module, tool-contract, and verification conventions for 0.0.x
-- [docs/contracts.md](docs/contracts.md) — contract implementation point: registering third-party implementations and the built-in local/remote/server ones
+- [docs/contracts.md](docs/contracts.md) — contract implementation point: registering third-party implementations and the built-in local/p2p/server ones
 - [docs/modules/tools.md](docs/modules/tools.md) — tool reference, visibility, registration, and bundled skills
 - [docs/lifecycle.md](docs/lifecycle.md) — commission/session lifecycle, archive, resume
 - [docs/architecture.md](docs/architecture.md) — module map, call graph, and the state model
-- [docs/modules/](docs/modules/) — per-directory file inventories: shared, tools, local, remote, guild-server
+- [docs/modules/](docs/modules/) — per-directory file inventories: shared, tools, local, p2p, guild-server
 - [docs/compatibility.md](docs/compatibility.md) — host contract, capability probing, and degraded behavior
 - [docs/remote.md](docs/remote.md) — remote commissions: config, protocol, security, network conditions, and the two-instance E2E record
 - [docs/limitations.md](docs/limitations.md) — detailed limitations

@@ -17,9 +17,9 @@
  * - `lib/shared/models.js` owns per-commission model selection (Agent-level first, the
  *   deployment-default-rewriting `selectModel` only as a reported fallback).
  * - `lib/contracts/` owns implementation registration, dispatch lookup and the public
- *   `sessionGuild` service; `local`, `remote` and `server` are the three
+ *   `sessionGuild` service; `local`, `p2p` and `server` are the three
  *   bundled extensions registered there.
- * - `lib/remote/*` is the direct plugin↔plugin implementation (routes, ledger,
+ * - `lib/p2p/*` is the direct plugin↔plugin implementation (routes, ledger,
  *   receiver); `lib/guild-server/*` is the guild-api implementation; HTTP/SSE
  *   transport, push inbox and auth/policy live in `lib/shared/*`.
  * - `lib/tools/register.js` owns the tool set and the mount/event subscriptions.
@@ -69,19 +69,21 @@ import { createEventBus } from './lib/shared/bus.js'
 import { createPeerInbox } from './lib/shared/inbox.js'
 import { loadOrCreateIdentity } from './lib/shared/keys.js'
 import { defaultBlobDir, createBlobStore } from './lib/shared/blobs.js'
-import { RemoteQuestLedger, defaultLedgerFile } from './lib/remote/ledger.js'
+import { P2PQuestLedger, defaultLedgerFile } from './lib/p2p/ledger.js'
 import { createPeers } from './lib/shared/peers.js'
-import { directTarget } from './lib/remote/routes.js'
+import { directTarget } from './lib/p2p/routes.js'
 import { guildServerTarget } from './lib/guild-server/client.js'
 import { createAuthProvider } from './lib/shared/auth.js'
 import { createPermissionPolicy } from './lib/shared/policy.js'
-import { createRemoteControl, mountRemoteControl } from './lib/remote/receiver.js'
+import { createRemoteControl, mountRemoteControl } from './lib/p2p/receiver.js'
 import { createQuestJobs } from './lib/shared/commission-jobs.js'
 import { createListWorkspacesTool } from './lib/tools/list-workspaces.js'
 import { createWorkspaces } from './lib/shared/workspaces.js'
 import { commitSignal } from './lib/shared/signals.js'
 import { createImplementationRegistry, createImplementationService } from './lib/contracts/registry.js'
-import { createImplementationContext } from './lib/contracts/context.js'
+import { createFileProtocolContext, createImplementationContext } from './lib/contracts/context.js'
+import { createFileProtocolRegistry } from './lib/contracts/file-protocols.js'
+import { registerBuiltinFileProtocols } from './lib/contracts/file-builtins.js'
 import { registerBuiltinImplementations } from './lib/contracts/builtins.js'
 
 export const name = 'session-guild'
@@ -190,7 +192,7 @@ function createRuntime(ctx, settings) {
   // Receiver-side pieces exist only when the receiver route is enabled; the
   // publisher side (`remote`/`guildServer`) works without them.
   const ledger = receiver?.enabled === true
-    ? new RemoteQuestLedger({
+    ? new P2PQuestLedger({
         file: receiver.ledgerFile ?? defaultLedgerFile(),
         ttlMs: receiver.ledgerTtlMs,
         logger: host.logger,
@@ -210,6 +212,31 @@ function createRuntime(ctx, settings) {
         defaultPermissionPreset: settings.defaultPermissionPreset,
       })
     : undefined
+  // File locations are protocol-shaped from the start. The registry is
+  // assembled before the peer link/receiver because both pull from it when a
+  // commission or report arrives.
+  const runtime = {
+    settings,
+    host,
+    workspaces,
+    sessions,
+    permissions,
+    models,
+    cache,
+    bus,
+    peers,
+    blobs,
+    identity,
+    ledger,
+    auth,
+    policy,
+  }
+  const fileProtocols = createFileProtocolRegistry({
+    logger: host.logger,
+    contextFactory: entry => createFileProtocolContext({ runtime, entry }),
+  })
+  runtime.fileProtocols = fileProtocols
+  ctx.effect(() => registerBuiltinFileProtocols({ registry: fileProtocols, runtime }))
   // The receiving side of a guild-server commission uses the same session-creation
   // path as the direct receiver: the Guild Server pushes `commission.assigned` over the
   // outbound event link and this control applies it locally.
@@ -227,6 +254,7 @@ function createRuntime(ctx, settings) {
         bus,
         blobs,
         identity,
+        fileProtocols,
       })
     : undefined
   const commissionJobs = createQuestJobs({
@@ -252,7 +280,7 @@ function createRuntime(ctx, settings) {
     identity,
     host,
     serverControl,
-    blobs,
+    fileProtocols,
     statusOf: record => {
       const peer = peers.peerOfRecord(record)
       return peers.implementationOfPeer(peer) === 'server'
@@ -271,26 +299,11 @@ function createRuntime(ctx, settings) {
     return { archived, running: state?.running === true, active: state?.active === true, live: live !== undefined }
   }
 
-  return {
-    settings,
-    host,
-    workspaces,
-    sessions,
-    permissions,
-    models,
-    cache,
-    commissionJobs,
-    peers,
-    inbox,
-    blobs,
-    identity,
-    ledger,
-    auth,
-    policy,
-    bus,
-    serverControl,
-    observeCommissionSession,
-  }
+  runtime.commissionJobs = commissionJobs
+  runtime.inbox = inbox
+  runtime.serverControl = serverControl
+  runtime.observeCommissionSession = observeCommissionSession
+  return runtime
 }
 
 /**
@@ -313,7 +326,7 @@ export function apply(ctx, config = {}) {
   runtime.implementations = implementations
   const disposeBuiltins = registerBuiltinImplementations({ registry: implementations, runtime })
   ctx.effect(() => disposeBuiltins)
-  const implementationService = createImplementationService(implementations)
+  const implementationService = createImplementationService(implementations, runtime.fileProtocols)
   if (typeof ctx.provide === 'function') {
     ctx.provide('sessionGuild', implementationService)
   } else {

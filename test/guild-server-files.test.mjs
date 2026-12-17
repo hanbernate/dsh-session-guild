@@ -24,6 +24,12 @@ const PRESET_SPECS = {
 }
 
 const sha256 = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`
+const guildFileRef = (digest, name, bytes) => ({
+  name,
+  bytes,
+  sha256: digest,
+  location: { protocol: 'guild-server', extra: { digest } },
+})
 
 function makeSession(id, cwd) {
   return {
@@ -694,7 +700,7 @@ test('commission.assigned pulls files before acceptQuest, and a failed pull repo
     commission: '按附件完成',
     client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
     guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
-    files: [{ digest, name: 'spec.bin', bytes: bytes.length }],
+    files: [guildFileRef(digest, 'spec.bin', bytes.length)],
   })
   assert.equal(await waitFor(() => fixture.created.length === 1), true, 'the session is created after the file lands')
   assert.equal(await waitFor(() => fixture.stagedFiles.length === 1), true, 'the stored file is staged into the session')
@@ -718,7 +724,7 @@ test('commission.assigned pulls files before acceptQuest, and a failed pull repo
     commission: 'x',
     client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
     guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
-    files: [{ digest: missing, name: 'missing.bin', bytes: 12 }],
+    files: [guildFileRef(missing, 'missing.bin', 12)],
   })
   assert.equal(await waitFor(() => hub.reports.length === 1), true, 'a pull failure is reported')
   assert.equal(fixture.created.length, 1, 'no agent session is created on a failed pull')
@@ -786,12 +792,16 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
   assert.equal(upload.headers['x-guild-node'], 'win')
   const descriptor = hub.reports[0].body.files[0]
   assert.deepEqual(descriptor, {
-    digest: `sha256:${createHash('sha256').update('report-bytes').digest('hex')}`,
     name: 'out.bin',
     bytes: Buffer.byteLength('report-bytes'),
+    sha256: `sha256:${createHash('sha256').update('report-bytes').digest('hex')}`,
+    location: {
+      protocol: 'guild-server',
+      extra: { digest: `sha256:${createHash('sha256').update('report-bytes').digest('hex')}` },
+    },
   })
   assert.equal(hub.reports[0].body.status, 'completed')
-  assert.equal(reported.files[0].digest, descriptor.digest)
+  assert.equal(reported.files[0].location.extra.digest, descriptor.location.extra.digest)
 
   // A failed upload throws before the report: the commission stays in_progress
   // instead of silently downgrading to artifact locations.
@@ -898,7 +908,7 @@ test('commission.reported files are pulled into the client session; a failed pul
     outcome: 'completed',
     summary: '带文件的回报',
     artifacts: [],
-    files: [{ digest, name: 'report.bin', bytes: bytes.length }],
+    files: [guildFileRef(digest, 'report.bin', bytes.length)],
   })
   const outcome = await withTimeout(publisher.services.jobs.settled(published.jobId))
   assert.equal(outcome.status, 'completed')
@@ -924,7 +934,7 @@ test('commission.reported files are pulled into the client session; a failed pul
     outcome: 'completed',
     summary: '回报到了但附件没了',
     artifacts: [],
-    files: [{ digest: missing, name: 'missing.bin', bytes: 25 }],
+    files: [guildFileRef(missing, 'missing.bin', 25)],
   })
   const listed = async () => {
     const value = await publisher.tools.get('guild_list_commissions').execute({}, publisher.exec())
@@ -939,7 +949,7 @@ test('commission.reported files are pulled into the client session; a failed pul
   assert.equal(publisher.services.jobs.get(second.jobId).status, 'running', 'the report job stays open')
 
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: second.commissionId }, publisher.exec())
-  assert.match(collected.commissions[0].note, /文件投递失败|附件/u)
+  assert.match(collected.note, /文件投递失败|附件/u)
   const afterCollect = await listed()
   assert.equal(afterCollect.status, 'in_progress')
 
@@ -947,7 +957,7 @@ test('commission.reported files are pulled into the client session; a failed pul
   // commission and settles the job: the pending descriptors were remembered.
   blobMode = 'ok'
   const recovered = await publisher.tools.get('guild_collect').execute({ commissionId: second.commissionId }, publisher.exec())
-  assert.equal(recovered.commissions[0].status, 'completed')
+  assert.equal(recovered.status, 'completed')
   const settled = await withTimeout(publisher.services.jobs.settled(second.jobId))
   assert.equal(settled.status, 'completed')
   assert.equal(publisher.stagedFiles.filter(file => file.name === 'missing.bin').length, 1)

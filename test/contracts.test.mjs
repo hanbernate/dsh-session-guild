@@ -8,6 +8,8 @@ import { test } from 'node:test'
 import { createImplementationRegistry, createImplementationService, publishImplementationField } from '../lib/contracts/registry.js'
 import { BUILTIN_IMPLEMENTATIONS } from '../lib/contracts/constants.js'
 import { createImplementationContext } from '../lib/contracts/context.js'
+import { createFileProtocolRegistry } from '../lib/contracts/file-protocols.js'
+import { exportFileWithProtocol, pullFileSource } from '../lib/shared/file-flow.js'
 import { commissionRecord } from '../lib/shared/records.js'
 import { createCommissionCache } from '../lib/shared/cache.js'
 
@@ -64,11 +66,100 @@ test('the public service exposes metadata and third-party registration only', ()
   const service = createImplementationService(registry)
   assert.equal(service.apiVersion, 1)
   assert.equal(service.registerBuiltin, undefined)
-  assert.deepEqual(service.listImplementations().map(implementation => implementation.label), ['local', 'remote', 'guild-server'])
+  assert.deepEqual(service.listImplementations().map(implementation => implementation.label), ['local', 'p2p', 'guild-server'])
   assert.deepEqual(service.listImplementations().find(implementation => implementation.kind === 'server').capabilities, ['publish'])
   const dispose = service.registerImplementation({ kind: 'acme', label: 'acme', listWorkspaces() {} })
   assert.ok(service.listImplementations().some(implementation => implementation.kind === 'acme'))
   dispose()
+})
+
+test('file protocols keep one location and pass opaque extra data through', async () => {
+  const registry = createFileProtocolRegistry()
+  assert.throws(
+    () => registry.registerFileProtocol({ protocol: 'local', pull() {} }),
+    /protocol "local" 预留给内置文件协议/,
+  )
+  assert.throws(
+    () => registry.registerFileProtocol({ protocol: 'acme', pull() {}, nope: true }),
+    /未知字段 "nope"/,
+  )
+  assert.throws(
+    () => registry.registerFileProtocol({ protocol: 'acme' }),
+    /至少实现 export 或 pull/,
+  )
+
+  const seen = []
+  const dispose = registry.registerFileProtocol({
+    protocol: 'acme',
+    label: 'acme',
+    description: 'Acme storage',
+    export: async () => ({
+      extra: { replicas: ['a', 'b'], retry: { max: 2 } },
+      bytes: 9,
+      sha256: 'sha256:acme',
+      ignored: 'not part of a file reference',
+    }),
+    pull: async ({ location }) => {
+      seen.push(location.extra)
+      return { path: '/tmp/acme-file', extra: { trace: 'opaque' } }
+    },
+  })
+  const file = await exportFileWithProtocol({
+    protocols: registry,
+    protocol: 'acme',
+    source: { kind: 'path', name: 'acme.txt', path: '/not/read/by/the/export' },
+  })
+  assert.deepEqual(file, {
+    name: 'acme.txt',
+    bytes: 9,
+    sha256: 'sha256:acme',
+    location: {
+      protocol: 'acme',
+      extra: { replicas: ['a', 'b'], retry: { max: 2 } },
+    },
+  })
+  assert.equal(Object.hasOwn(file, 'ignored'), false, 'protocol-specific returns stay in extra')
+
+  const pulled = await pullFileSource({ protocols: registry, file, request: { sameNode: false } })
+  assert.deepEqual(seen, [{ replicas: ['a', 'b'], retry: { max: 2 } }])
+  assert.equal(pulled.source.kind, 'path')
+  assert.equal(pulled.source.name, 'acme.txt')
+  assert.deepEqual(pulled.extra, { trace: 'opaque' })
+  dispose()
+  assert.equal(registry.get('acme'), undefined)
+})
+
+test('a local-scope file protocol is refused for a remote pull', async () => {
+  const registry = createFileProtocolRegistry()
+  const dispose = registry.registerFileProtocol({
+    protocol: 'acme-local',
+    scope: 'local',
+    pull: async () => ({ path: '/tmp/x' }),
+  })
+  await assert.rejects(
+    () => pullFileSource({
+      protocols: registry,
+      file: { name: 'x', location: { protocol: 'acme-local' } },
+      request: { sameNode: false },
+    }),
+    /只允许在本节点读取/,
+  )
+  dispose()
+})
+
+test('the public service carries file protocol registration', () => {
+  const registry = createImplementationRegistry()
+  registerBuiltinPublish(registry)
+  const fileProtocols = createFileProtocolRegistry()
+  const service = createImplementationService(registry, fileProtocols)
+  const dispose = service.registerFileProtocol({
+    protocol: 'acme-drive',
+    label: 'acme-drive',
+    pull: async () => ({ path: '/tmp/x' }),
+  })
+  assert.deepEqual(service.listFileProtocols().map(protocol => protocol.protocol), ['acme-drive'])
+  dispose()
+  assert.deepEqual(service.listFileProtocols(), [])
 })
 
 test('the publish implementation field lists only publish-capable implementations and keeps local as default', () => {
@@ -78,7 +169,7 @@ test('the publish implementation field lists only publish-capable implementation
   registry.registerImplementation({ kind: 'discover-only', label: 'discover-only', listWorkspaces() {} })
   const field = publishImplementationField(registry)
   assert.equal(field.default, 'local')
-  assert.deepEqual(field.enum, ['local', 'remote', 'guild-server', 'acme'])
+  assert.deepEqual(field.enum, ['local', 'p2p', 'guild-server', 'acme'])
   assert.match(field.description, /Acme|Guild Server/)
 })
 

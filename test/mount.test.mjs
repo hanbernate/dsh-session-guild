@@ -200,7 +200,7 @@ test('the implementation parameter defaults to local and its enum comes from the
   const f = fixture()
   const implementation = f.tools.get('guild_publish_commission').parameters.properties.implementation
   assert.equal(implementation.default, 'local')
-  assert.deepEqual(implementation.enum, ['local', 'remote', 'guild-server'])
+  assert.deepEqual(implementation.enum, ['local', 'p2p', 'guild-server'])
 })
 
 test('the default permission text shows the localized preset label', () => {
@@ -244,7 +244,7 @@ test('a publish result exposes only delegator fields and unknown implementations
   assert.equal(block.round, 1)
   await assert.rejects(
     () => f.tools.get('guild_publish_commission').execute({ implementation: 'nope', workspace: 'beta', commission: 'y' }, f.exec()),
-    /未知的 implementation "nope"；可选值：local, remote, guild-server/,
+    /未知的 implementation "nope"；可选值：local, p2p, guild-server/,
   )
   assert.equal(f.created.length, 1, 'an unknown implementation must not create another session')
 })
@@ -262,9 +262,9 @@ test('only guild_publish_commission carries implementation; the other tools deri
   )
   assert.equal(published.extra.sandboxPermission, 'read-only')
 
-  // A local workspace cannot be reached through the remote module.
+  // A local workspace cannot be reached through the p2p module.
   await assert.rejects(
-    () => f.tools.get('guild_publish_commission').execute({ implementation: 'remote', workspace: 'beta', commission: 'y' }, f.exec()),
+    () => f.tools.get('guild_publish_commission').execute({ implementation: 'p2p', workspace: 'beta', commission: 'y' }, f.exec()),
     /未知工作区/,
   )
 
@@ -278,7 +278,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
   const f = fixture()
   const service = f.provided.get('sessionGuild')
   assert.equal(service.apiVersion, 1)
-  assert.deepEqual(service.listImplementations().map(implementation => implementation.label), ['local', 'remote', 'guild-server'])
+  assert.deepEqual(service.listImplementations().map(implementation => implementation.label), ['local', 'p2p', 'guild-server'])
   assert.equal(service.registerBuiltin, undefined, 'the public service cannot register or replace built-ins')
 
   const seen = []
@@ -387,7 +387,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
   assert.equal(reported.outcome, 'completed')
 
   // A second open commission verifies discovery/refresh after the extension leaves.
-  await f.tools.get('guild_publish_commission').execute({
+  const second = await f.tools.get('guild_publish_commission').execute({
     implementation: 'acme',
     workspace: 'w-acme',
     commission: 'second commission',
@@ -402,8 +402,7 @@ test('a third-party plugin registers an implementation through sessionGuild and 
   implementation = f.tools.get('guild_publish_commission').parameters.properties.implementation
   assert.equal(implementation.enum.includes('acme'), false, 'disposing an implementation removes it from the publish enum')
 
-  const collected = await f.tools.get('guild_collect').execute({}, f.exec())
-  const open = collected.commissions.find(item => item.title === 'acme second')
+  const open = await f.tools.get('guild_collect').execute({ commissionId: second.commissionId }, f.exec())
   assert.match(open.note, /implementation "acme" 未安装或已卸载/)
   await assert.rejects(
     () => f.tools.get('guild_append').execute({ commissionId: published.commissionId, message: 'next' }, f.exec()),
@@ -486,4 +485,38 @@ test('discovery rows keep only references to nodes and implementations', async (
       implementation: 'chatty',
     },
   )
+})
+
+test('tool schemas expose one opaque file location and collect returns one nested report', () => {
+  const f = fixture()
+  const fileArrays = [
+    f.tools.get('guild_publish_commission').output.schema.properties.files,
+    f.tools.get('guild_append').output.schema.properties.files,
+    f.tools.get('guild_report').output.schema.properties.files,
+    f.tools.get('guild_list_commissions').output.schema.properties.commissions.items.properties.files,
+    f.tools.get('guild_collect').output.schema.properties.report.properties.files,
+  ]
+  for (const files of fileArrays) {
+    const ref = files.items
+    assert.deepEqual(ref.required, ['name', 'location'])
+    const location = ref.properties.location
+    assert.deepEqual(location.required, ['protocol'])
+    assert.equal(location.properties.extra.type, undefined)
+    assert.equal(location.properties.extra.properties, undefined)
+    assert.equal(location.properties.extra.required, undefined)
+    assert.equal(location.properties.extra.additionalProperties, undefined)
+  }
+
+  const collect = f.tools.get('guild_collect')
+  assert.deepEqual(collect.parameters.required, ['commissionId'])
+  const schema = collect.output.schema
+  assert.equal(schema.properties.commissions, undefined)
+  assert.equal(schema.properties.summary, undefined)
+  assert.equal(schema.properties.artifacts, undefined)
+  assert.equal(schema.properties.files, undefined)
+  assert.equal(schema.properties.outcome, undefined)
+  assert.deepEqual(schema.properties.report.required, ['commissionId', 'round', 'outcome'])
+  assert.ok(schema.properties.report.properties.summary)
+  assert.ok(schema.properties.report.properties.artifacts)
+  assert.ok(schema.properties.report.properties.files)
 })

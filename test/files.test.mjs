@@ -223,16 +223,22 @@ test('local publish stages explicit files and records their metadata', async () 
     assert.equal(published.files.length, 1)
     assert.equal(published.files[0].name, 'spec.txt')
     assert.equal(published.files[0].bytes, 5)
+    assert.deepEqual(published.files[0].location, {
+      protocol: 'local',
+      extra: { path },
+    })
     const request = f.prompts.find(item => item.sessionId === 'S2')
     assert.equal(request.content.filter(block => block.type === 'file').length, 1)
     const block = blocksOf(request).find(item => item.kind === 'guild.commission')
     assert.equal(block.files[0].name, 'spec.txt')
+    assert.equal(block.files[0].location.protocol, 'local')
     // The tool result carries the same metadata, so a rebuild sees it.
     const tool = f.tools.get('guild_publish_commission')
     const rendered = tool.output.render({}, published)
     const content = tool.projectContent({}, { isError: false, value: published, content: rendered }) ?? rendered
     const durable = blocksOf({ content }).find(item => item.kind === 'guild.commission')
     assert.equal(durable.files[0].bytes, 5)
+    assert.equal(durable.files[0].location.protocol, 'local')
   } finally {
     await rm(tmp, { recursive: true, force: true })
   }
@@ -259,7 +265,12 @@ test('publish without fileUploads falls back to local read-only paths', async ()
     const published = await f.tools.get('guild_publish_commission').execute({
       workspace: 'beta', commission: 'x', files: [path],
     }, f.exec())
-    assert.equal(published.files, undefined)
+    assert.equal(published.files.length, 1)
+    assert.equal(published.files[0].name, 'spec.txt')
+    assert.deepEqual(published.files[0].location, {
+      protocol: 'local',
+      extra: { path },
+    })
     const request = f.prompts.find(item => item.sessionId === 'S2')
     const text = request.content.find(block => block.type === 'text').text
     assert.match(text, /spec\.txt/)

@@ -88,7 +88,7 @@ ctx.sessionGuild = {
 `round`、`outcome`，可选 `note`、`jobId`、`files`、`artifacts`），不是 `Commission` 包装，
 也不参与 commissionClient 的委托列表投影。
 
-`listWorkspaces` 返回 `{ workspaces, nodes?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`，`nodes` 只包含可用节点，不携带状态字段。core 会合并成功实现的结果，只输出 `id`/`title`/`path?`/`current`/`implementation`/`node?`，并为每行标上来源实现的 `implementation` 标签；抛错或返回 `error` 的实现不会出现在 `implementations` 中。
+`listWorkspaces` 返回 `{ workspaces, nodes?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`，`nodes` 只包含可用节点，不携带状态字段。内置 `local` 在没有本机 `workspaceRegistry` 时返回空 `workspaces`，不设置 `localError`。core 会合并成功实现的结果，只输出 `id`/`title`/`path?`/`current`/`implementation`/`node?`，并为每行标上来源实现的 `implementation` 标签；抛错或返回 `error` 的实现不会出现在 `implementations` 中。
 
 ## 执行上下文
 

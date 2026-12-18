@@ -21,8 +21,8 @@
 
 - `permissionPresets` 是插件级 `inject` 的硬依赖；`permissionPresets.catalog()` 提供权限目录，
   由 `lib/shared/compat.js` 的 `compat.catalogPresetOptions` 统一归一化为 `{ value, name, sandbox, approval }`。
-- `guild_list_workspaces` 在 `apply` 时注册，其余六个在 `sessionController` 就绪后注册；
-  7 个工具一旦注册便常驻（DSH 0.3.0 没有按 step 的 `when`），每个工具在 `execute()` 内
+- 7 个工具（含 `guild_list_workspaces`）都在 `apply` 时注册并常驻
+  （DSH 0.3.0 没有按 step 的 `when`），每个工具在 `execute()` 内
   做归属检查，误用会被拒绝。
 - `workspaceRegistry` 不再是硬依赖：headless/远端 commissionClient 可以没有本机 registry，远端发布照常，
   本机发布会给出明确错误。
@@ -40,7 +40,7 @@
   headless/纯 `file://` 两者都没有，接收端禁用。
 - **commissionClient**需要 `sessionController` 来创建并投递 commissionSession；shipped `headless` profile
   默认不挂载它，因此不能作为 commissionClient。本机 `workspaceRegistry` 不是远端发布的硬依赖：
-  `guild_list_workspaces` 会返回 `localError` 并照常列节点；`guild_publish_commission` 的
+  `guild_list_workspaces` 的本机项返回空列表并照常列节点；`guild_publish_commission` 的
   远端工作区引用不读本机 registry，本机实现仍需要它。
 - **`jobs`** 是回报的通知载体：缺失时 `reportDelivery: "auto"` 退回 prompt 消息投递，
   远端委托在 `"job"` 下降级为 collect-only（不回滚已经被节点接收的委托），本机 `"job"`
@@ -54,8 +54,8 @@
 
 - **权限服务缺失。** `permissionPresets` 是硬依赖，缺失时插件不挂载；`catalog()` 读不出可用
   项时，权限目录为空，`guild_publish_commission` 的 `sandboxPermission` 枚举也不列出值。
-- **没有 `sessionController`。** 不能创建或投递 commissionSession；shipped `headless` profile 默认
-  如此（发现仍可用）。
+- **没有 `sessionController`。** 不能创建或投递 commissionSession；shipped `headless` profile
+  默认如此。工具仍全部注册，工作区发现可用，其余调用在执行时报明确错误。
 - **没有本机 `workspaceRegistry`。** 远端发布照常，本机发布报明确错误；归档级联与恢复
   不可用。
 - **没有 `sessionController.state`。** 委托列表不显示实时 `running`；不影响委托状态本身。

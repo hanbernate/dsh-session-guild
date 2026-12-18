@@ -128,7 +128,7 @@ function fixture({ withController = true } = {}) {
   const services = {
     workspaceRegistry: registry,
     sessionController: withController ? controller : undefined,
-    permissionPresets: withController ? presets : undefined,
+    permissionPresets: presets,
     sessions: { get: id => sessions.get(id) },
     agents: { get: id => (id === 'S1' ? { session: client } : undefined) },
     sessionTitle: { get: () => ({ title: 'A' }), rename: () => ({ title: 'renamed' }) },
@@ -144,7 +144,7 @@ function fixture({ withController = true } = {}) {
   return { ...built, services, client, agent, archived, created, prompts, archiveCalls, exec, clientAgent }
 }
 
-test('apply registers discovery and all six commission tools once the Session controller is composed', () => {
+test('apply registers all seven Guild tools', () => {
   const f = fixture()
   assert.deepEqual([...f.tools.keys()].sort(), [
     'guild_append',
@@ -194,9 +194,20 @@ test('both host archive events cascade the agent archive with stopActivity', asy
   }
 })
 
-test('a profile without sessionController keeps discovery only', async () => {
+test('a profile without sessionController still registers every tool', async () => {
   const f = fixture({ withController: false })
-  assert.deepEqual([...f.tools.keys()], ['guild_list_workspaces'])
+  assert.equal(f.tools.size, 7)
+  assert.deepEqual([...f.tools.keys()].sort(), [
+    'guild_append',
+    'guild_collect',
+    'guild_list_commissions',
+    'guild_list_workspaces',
+    'guild_publish_commission',
+    'guild_report',
+    'guild_resume',
+  ])
+  const listed = await f.tools.get('guild_list_workspaces').execute({}, f.exec())
+  assert.ok(listed.workspaces.some(row => row.implementation === 'local'))
 })
 
 test('the implementation parameter defaults to local and its enum comes from the registry', () => {

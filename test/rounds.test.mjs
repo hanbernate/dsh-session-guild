@@ -418,7 +418,7 @@ test('G6: an archived agent of a completed commission can resume → append roun
     id: 'S1',
     inheritedEventCount: 0,
     deriveMessages: () => [
-      { role: 'tool', toolCallId: 'c1', content: [blockOf(questBlock({ commissionId: published.commission.commissionId, round: 1, jobId: 'j1' }))] },
+      { role: 'tool', toolCallId: 'c1', content: [blockOf(commissionBlock({ commissionId: published.commission.commissionId, round: 1, jobId: 'j1' }))] },
       { role: 'tool', toolCallId: 'c2', content: [blockOf(reportBlock({ commissionId: published.commission.commissionId, round: 1, summary: '第一轮结论' }))] },
     ],
   })
@@ -468,7 +468,7 @@ function blockOf(record) {
   return { type: 'text', text: JSON.stringify(record) }
 }
 
-function questBlock({ commissionId = 'q-1', round, jobId, delivery = 'job', client = 'S1', agent = 'S2' } = {}) {
+function commissionBlock({ commissionId = 'q-1', round, jobId, delivery = 'job', client = 'S1', agent = 'S2' } = {}) {
   return {
     kind: 'guild.commission',
     commissionId,
@@ -498,9 +498,9 @@ test('G5: the client cache folds publish → report → append → report into r
     id: 'S1',
     inheritedEventCount: 0,
     deriveMessages: () => [
-      { role: 'tool', toolCallId: 'c1', content: [blockOf(questBlock({ round: 1, jobId: 'j1' }))] },
+      { role: 'tool', toolCallId: 'c1', content: [blockOf(commissionBlock({ round: 1, jobId: 'j1' }))] },
       { role: 'tool', toolCallId: 'c2', content: [blockOf(reportBlock({ round: 1, summary: '第一轮' }))] },
-      { role: 'tool', toolCallId: 'c3', content: [blockOf(questBlock({ round: 2, jobId: 'j2' }))] },
+      { role: 'tool', toolCallId: 'c3', content: [blockOf(commissionBlock({ round: 2, jobId: 'j2' }))] },
       { role: 'tool', toolCallId: 'c4', content: [blockOf(reportBlock({ round: 2, summary: '第二轮' }))] },
     ],
   }
@@ -518,9 +518,9 @@ test('G5: an append-only replay reopens the round and keeps the new job id', asy
     id: 'S1',
     inheritedEventCount: 0,
     deriveMessages: () => [
-      { role: 'tool', toolCallId: 'c1', content: [blockOf(questBlock({ round: 1, jobId: 'j1' }))] },
+      { role: 'tool', toolCallId: 'c1', content: [blockOf(commissionBlock({ round: 1, jobId: 'j1' }))] },
       { role: 'tool', toolCallId: 'c2', content: [blockOf(reportBlock({ round: 1, summary: '第一轮' }))] },
-      { role: 'tool', toolCallId: 'c3', content: [blockOf(questBlock({ round: 2, jobId: 'j2' }))] },
+      { role: 'tool', toolCallId: 'c3', content: [blockOf(commissionBlock({ round: 2, jobId: 'j2' }))] },
     ],
   }
   await cache.ensureClient(session)
@@ -536,7 +536,7 @@ test('G5: an append-only replay reopens the round and keeps the new job id', asy
     id: 'S1',
     inheritedEventCount: 0,
     deriveMessages: () => [
-      { role: 'tool', toolCallId: 'c1', content: [blockOf(questBlock({ round: 2, jobId: 'j2' }))] },
+      { role: 'tool', toolCallId: 'c1', content: [blockOf(commissionBlock({ round: 2, jobId: 'j2' }))] },
       { role: 'tool', toolCallId: 'c2', content: [blockOf(reportBlock({ round: 1, summary: '旧轮' }))] },
     ],
   })
@@ -551,8 +551,8 @@ test('G5: the agent cache folds delivered commission blocks and report results p
     id: 'S2',
     inheritedEventCount: 0,
     deriveMessages: () => [
-      { role: 'user', content: [blockOf(questBlock({ round: 1, jobId: 'j1' }))] },
-      { role: 'user', content: [blockOf(questBlock({ round: 2, jobId: 'j2' }))] },
+      { role: 'user', content: [blockOf(commissionBlock({ round: 1, jobId: 'j1' }))] },
+      { role: 'user', content: [blockOf(commissionBlock({ round: 2, jobId: 'j2' }))] },
       { role: 'tool', toolCallId: 't1', content: [blockOf(reportBlock({ round: 1, summary: '第一轮' }))] },
       { role: 'tool', toolCallId: 't2', content: [blockOf(reportBlock({ round: 2, summary: '第二轮' }))] },
     ],
@@ -569,9 +569,9 @@ test('G5: the agent cache folds delivered commission blocks and report results p
     id: 'S2',
     inheritedEventCount: 0,
     deriveMessages: () => [
-      { role: 'user', content: [blockOf(questBlock({ round: 1, jobId: 'j1' }))] },
+      { role: 'user', content: [blockOf(commissionBlock({ round: 1, jobId: 'j1' }))] },
       { role: 'tool', toolCallId: 't1', content: [blockOf(reportBlock({ round: 1, summary: '第一轮' }))] },
-      { role: 'user', content: [blockOf(questBlock({ round: 2, jobId: 'j2' }))] },
+      { role: 'user', content: [blockOf(commissionBlock({ round: 2, jobId: 'j2' }))] },
     ],
   })
   assert.equal(open.byAgent('S2').status, 'in_progress')
@@ -585,9 +585,9 @@ test('G5: prompt-delivery completion is rebuilt from the per-round request id', 
     id: 'S1',
     inheritedEventCount: 0,
     deriveMessages: () => [
-      { role: 'tool', toolCallId: 'c1', content: [blockOf(questBlock({ round: 1, delivery: 'prompt' }))] },
+      { role: 'tool', toolCallId: 'c1', content: [blockOf(commissionBlock({ round: 1, delivery: 'prompt' }))] },
       { role: 'user', source: { kind: 'user', rpcId: 'report:q-1' }, content: [{ type: 'text', text: '第一轮' }] },
-      { role: 'tool', toolCallId: 'c2', content: [blockOf(questBlock({ round: 2, delivery: 'prompt' }))] },
+      { role: 'tool', toolCallId: 'c2', content: [blockOf(commissionBlock({ round: 2, delivery: 'prompt' }))] },
       // The round-2 rpc identity alone is enough; the block carries the summary.
       {
         role: 'user',

@@ -259,7 +259,7 @@ two-instance end-to-end record.
   tool's own contract.
 - A remote receiver needs `ctx.webServer` **or** `receiver.listen`: `dsh web` reuses its web server, while the desktop app opens its own fixed LAN listener; a composition with neither cannot receive commissions
 - A remote publisher needs `sessionController`; the shipped headless profile does
-  not mount it (discovery still works there)
+  not mount it, so only workspace discovery works there
 - Every registered workspace can host a commission by default
 
 Two sides of one relationship: the **client** session posts the commission; the
@@ -431,9 +431,11 @@ Read these before relying on the plugin in production.
   permissive for your deployment.
 - **Cross-session commission publishing needs host services.** `permissionPresets` is
   a hard dependency; without the DSH `permission-presets` plugin the Guild does
-  not mount. `sessionController` and `workspaceRegistry` are also required for
-  commission tools; a headless or minimal deployment lacking them may only provide
-  workspace discovery.
+  not mount. All Guild tools are registered at mount; a headless or minimal
+  deployment without `sessionController` can still list workspaces but cannot
+  publish or manage commissions. `workspaceRegistry` is only needed for local
+  operations: without it `guild_list_workspaces` returns no local workspaces,
+  while remote discovery and publishing still work.
 - **The current workspace is a valid target.** A commission published there opens a
   sub-session beside this one, which is how a long task leaves the main
   session's context. That sub-session shares the same checkout and the plugin

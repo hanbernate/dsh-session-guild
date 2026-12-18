@@ -68,12 +68,11 @@ import { bus as runtimeBus } from './lib/runtime/bus.js'
 import { inbox as runtimeInbox } from './lib/runtime/inbox.js'
 import { keys } from './lib/shared/keys.js'
 import { blobs as runtimeBlobs } from './lib/runtime/blobs.js'
-import { P2PQuestLedger, ledger as p2pLedger } from './lib/p2p/ledger.js'
+import { P2PCommissionLedger, ledger as p2pLedger } from './lib/p2p/ledger.js'
 import { SignedRequestAuth } from './lib/runtime/auth.js'
 import { policy as runtimePolicy } from './lib/runtime/policy.js'
 import { receiver as runtimeReceiver } from './lib/p2p/receiver.js'
 import { commissionJobs as runtimeCommissionJobs } from './lib/runtime/commission-jobs.js'
-import { listWorkspaces } from './lib/tools/list-workspaces.js'
 import { workspaces as runtimeWorkspaces } from './lib/runtime/workspaces.js'
 import { signals } from './lib/shared/signals.js'
 import { registry } from './lib/contracts/registry.js'
@@ -87,7 +86,7 @@ export const name = 'session-guild'
 
 /**
  * `tools` and the DSH permission-presets service are required. The Session
- * services are injected separately before the commission tools mount.
+ * services are probed at execute time, so the plugin still loads without them.
  */
 export const inject = ['tools', 'permissionPresets']
 
@@ -183,7 +182,7 @@ function createRuntime(ctx, settings) {
   // Receiver-side pieces exist only when the receiver route is enabled; the
   // publisher side (`remote`/`guildServer`) works without them.
   const ledger = receiver?.enabled === true
-    ? new P2PQuestLedger({
+    ? new P2PCommissionLedger({
         file: receiver.ledgerFile ?? p2pLedger.defaultLedgerFile(),
         ttlMs: receiver.ledgerTtlMs,
         logger,
@@ -263,7 +262,7 @@ function createRuntime(ctx, settings) {
         fileProtocols,
       })
     : undefined
-  const commissionJobs = runtimeCommissionJobs.createQuestJobs({
+  const commissionJobs = runtimeCommissionJobs.createCommissionJobs({
     jobs,
     controller: sessionController,
     logger,
@@ -335,8 +334,8 @@ export function apply(ctx, config = {}) {
   // provider is enough, nothing is copied into a skills directory. A profile
   // without the skill registry keeps working (the mount only warns).
   skills.mountGuildSkills(ctx)
-  // `tools` is the plugin's only hard dependency; the Session-backed tools are
-  // registered later, once `sessionController` is composed.
+  // `tools` is the plugin's only hard dependency; the Guild tools are
+  // registered below for the lifetime of the plugin.
   const registration = register.createRegistration({ ctx, runtime })
 
   // The peer event links run for the plugin's lifetime. They are what turns a
@@ -360,29 +359,9 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  // Discovery is always available. `guild_list_workspaces` is registered once
-  // at apply time; the Session-backed tools are registered by the mount below.
-  ctx.effect(() => {
-    const dispose = ctx.tools.register(listWorkspaces.createListWorkspacesTool(runtime))
-    return () => dispose()
-  })
-
-  // The commission tools need the Session services. Waiting for them here keeps a
-  // slow service from being probed before it is composed.
-  // Only the Session controller is required to mount the commission tools: a
-  // headless/remote-only publisher may compose no local workspace registry, and
-  // remote publishing must still work. A local publish then fails inside its
-  // own `workspaceRegistry is not mounted` message, which is the truthful
-  // degradation.
-  const dependencies = ['sessionController']
-  if (typeof ctx.inject === 'function') {
-    ctx.inject(dependencies, scope => register.mountQuestTools({
-      ctx,
-      scope,
-      runtime,
-      registration,
-    }))
-  } else {
-    register.mountQuestTools({ ctx, scope: ctx, runtime, registration })
-  }
+  // Registration needs only the implementation registry. Each tool resolves the
+  // Session services it needs at execute time, so a profile without
+  // `sessionController` still gets the full tool set: discovery works, while the
+  // commission tools report the missing service with their own message.
+  register.mountCommissionTools({ ctx, scope: ctx, runtime, registration })
 }

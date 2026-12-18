@@ -218,17 +218,17 @@ test('guild_report settles the job result instead of prompting the client', asyn
 
 test('commission and report lengths are model-decided: no plugin-side caps', async () => {
   // Stale config keys from older profiles must no longer bound either side.
-  const f = fixture({ config: { maxQuestChars: 1, summaryChars: 1 } })
-  const longQuest = `修一下${'细'.repeat(25000)}`
+  const f = fixture({ config: { maxCommissionChars: 1, summaryChars: 1 } })
+  const longCommission = `修一下${'细'.repeat(25000)}`
   const longSummary = `改好了${'报'.repeat(15000)}`
 
   const published = await f.tools.get('guild_publish_commission').execute(
-    { ...publishArgs, commission: longQuest }, f.clientExec(),
+    { ...publishArgs, commission: longCommission }, f.clientExec(),
   )
   assert.ok(published.commission.jobId)
   // The commission text is delivered whole; the plugin appends its reporting rule
   // after it, so the requirement is no longer the tail of the message.
-  assert.equal(f.prompts[0].content[0].text.includes(longQuest), true, 'the full commission is delivered')
+  assert.equal(f.prompts[0].content[0].text.includes(longCommission), true, 'the full commission is delivered')
   assert.equal(
     f.services.jobs.get(published.commission.jobId).spec.outputLimitBytes, undefined,
     'the job keeps unbounded output; the host bounds what reaches the model',

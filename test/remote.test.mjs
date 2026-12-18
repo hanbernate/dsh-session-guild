@@ -1513,7 +1513,8 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
 test('a remote-only publisher without a local workspace registry still discovers and publishes', async t => {
   const { receiver, publisher } = await pair(t, { publisherOptions: { omitRegistry: true } })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
-  assert.match(listed.localError, /此部署未挂载 workspaceRegistry/)
+  assert.equal(Object.hasOwn(listed, 'localError'), false)
+  assert.equal(listed.workspaces.some(workspace => workspace.implementation === 'local'), false)
   assert.ok(listed.workspaces.some(workspace => workspace.node === 'win'))
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x',

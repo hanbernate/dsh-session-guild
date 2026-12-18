@@ -656,7 +656,7 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   assert.equal(recovered.digest, digest)
 })
 
-test('commission.assigned pulls files before acceptQuest, and a failed pull reports declined', async t => {
+test('commission.assigned pulls files before acceptCommission, and a failed pull reports declined', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-assigned-'))
   const bytes = Buffer.from('inbound-spec')
   const digest = sha256(bytes)
@@ -708,7 +708,7 @@ test('commission.assigned pulls files before acceptQuest, and a failed pull repo
   assert.equal(await waitFor(() => fixture.created.length === 1), true, 'the session is created after the file lands')
   assert.equal(await waitFor(() => fixture.stagedFiles.length === 1), true, 'the stored file is staged into the session')
   assert.equal(hub.blobHits, 1)
-  assert.equal(timeline.indexOf('download') < timeline.indexOf('create'), true, 'download happens before acceptQuest')
+  assert.equal(timeline.indexOf('download') < timeline.indexOf('create'), true, 'download happens before acceptCommission')
   assert.equal(timeline.indexOf('stage') > timeline.indexOf('download'), true, 'the stored file is staged into the session')
   assert.equal(fixture.stagedFiles[0].name, 'spec.bin')
   assert.equal(fixture.stagedFiles[0].bytes, bytes.length)

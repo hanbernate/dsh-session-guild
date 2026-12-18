@@ -348,9 +348,10 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - **默认不弹确认卡。** 任何已注册工作区都可以接收委托；如果这对你的部署太宽松，
   设置 `requireApproval: true`。
 - **跨会话委托依赖宿主服务。** `permissionPresets` 是硬依赖；没有 DSH 的
-  `permission-presets` 插件时公会不会挂载。`sessionController` 和
-  `workspaceRegistry` 也是委托工具必需的；headless 或最小化部署缺少它们时可能
-  只剩工作区发现。
+  `permission-presets` 插件时公会不会挂载。所有 Guild 工具都在挂载时注册；
+  headless 或最小化部署缺少 `sessionController` 时仍可列出工作区，但不能发布或
+  管理委托。`workspaceRegistry` 只影响本机操作：没有它时
+  `guild_list_workspaces` 的本机项为空，远端发现与发布照常工作。
 - **当前工作区也可以是委托目标。** 开出来的是与本会话并列的子会话，用来把长任务从
   主会话上下文里移出去；它共用同一份 checkout，插件不做文件级冲突检测，别让两边同时
   改同一批文件。

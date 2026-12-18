@@ -28,11 +28,11 @@ GuildEndpoint {
   describe()                 // nodeId、nodeName、描述（版本由路径前缀携带）
   listWorkspaces()
   publish(commission)
-  status(questRef)
+  status(commissionRef)
   events()                   // 常驻推送流
-  append(questRef, message)
-  resume(questRef)
-  report(questRef, result)
+  append(commissionRef, message)
+  resume(commissionRef)
+  report(commissionRef, result)
 }
 ```
 
@@ -375,7 +375,7 @@ skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错�
 每个工具自己的参数、输出与幂等语义仍写在工具说明里，skill 只补跨工具的上下文。
 宿主的 skills 服务缺失（例如某些 headless 组合）时，插件只打印一条警告，其余功能不变。
 
-**没有 `guild_accept_quest` / `guild_decline_quest`。** 接收侧和发起侧使用同一套工具；
+**没有 `guild_accept_commission` / `guild_decline_commission`。** 接收侧和发起侧使用同一套工具；
 “是否接收”由 commissionSession 按 skill 判断，“拒绝”只是 `guild_report` 的另一种 outcome。
 
 ## 4. 鉴权与权限契约（独立于传输）
@@ -782,7 +782,7 @@ X-Guild-Auth: v1.<ts>.<nonce>.<fingerprint>.<signature>   # 签名覆盖空 body
   `blob-expired`（附件保留期已过）。这些都不重试。`5xx`、超时与网络错误重试 3 次，
   指数退避（200ms、400ms）。
 - 接收方处理 `commission.assigned` 时，先规范化 `event.files`，把本地缺失的 digest
-  逐个拉取、校验、落库，全部就绪后才调用 `acceptQuest` 建会话；任一下载失败则不建
+  逐个拉取、校验、落库，全部就绪后才调用 `acceptCommission` 建会话；任一下载失败则不建
   会话，并用 `POST /commissions/{commissionId}/report` 发一条 `status: "declined"` 的报告
   （summary 写明“附件拉取失败 + digest/原因”），让委托结束而不是悬挂。
 - 接收方处理 `commission.appended` 带 `files` 时同理：先补齐附件再投递该轮。
@@ -915,7 +915,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 | `guild_resume` | 是 | endpoint `resume`；远端负责取消归档/唤醒 |
 | `guild_report` | 是 | 在 commissionAgent 机器执行；新增 `outcome`/`artifacts`，不新增工具 |
 
-没有 `guild_accept_quest`、`guild_decline_quest`、`guild_pair`，也没有“接收侧工具集”。
+没有 `guild_accept_commission`、`guild_decline_commission`、`guild_pair`，也没有“接收侧工具集”。
 接收判断是 skill；配对是配置；拒绝是 `guild_report` 的一种 outcome。
 
 ## 9. 安全说明
@@ -1001,8 +1001,9 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - **一次发布一个目标**：节点可以很多，但广播/竞价/首个接受者属于未来的公会服务。
 - **节点直连需要可达性**：双向 NAT 需要隧道或服务中继。
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`**：`dsh web` 可复用 web server；桌面版必须配 `receiver.listen`（其自带 web server 只在 loopback）；两者都没有的 headless/纯 `file://` 不能作为接收端。
-- **commissionClient 需要 `sessionController`**：只有发现工具在没有 Session 服务的宿主上可用；
-  headless profile 默认不挂载该服务，不能作为 commissionClient（见 E2E 记录）。
+- **commissionClient 需要 `sessionController`**：Guild 工具在 `apply` 时全部注册，
+  没有 Session 服务的宿主上只有发现工具可用；headless profile 默认不挂载该服务，
+  不能作为 commissionClient（见 E2E 记录）。
 - **官方远程鉴权未接入**：当前实现 `SignedRequestAuth`（Ed25519/RSA-PSS 签名请求）；鉴权与传输已经解耦，
   接入时替换认证实现即可（顶层 `auth`）。
 - **公会服务/价格/评价未实现**：插件只预留 `requirements/reward` 的扩展位置；

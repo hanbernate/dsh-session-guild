@@ -42,7 +42,7 @@
 
 | 文件 | 用途 |
 |---|---|
-| `index.js` | 导出 `name`、`inject`、`apply`。内部定义 `createRuntime`：通过 `ctx.get(...)` 解析宿主服务、组装辅助模块；调用 `runtimeConfig.normalizeConfig`、`skills.mountGuildSkills`，通过 `listWorkspaces.createListWorkspacesTool` 注册 `guild_list_workspaces`，等待 Session 服务后交给 `register.mountQuestTools` 挂载。 |
+| `index.js` | 导出 `name`、`inject`、`apply`。内部定义 `createRuntime`：通过 `ctx.get(...)` 解析宿主服务、组装辅助模块；调用 `runtimeConfig.normalizeConfig`、`skills.mountGuildSkills`，并把全部 7 个 Guild 工具交给 `register.mountCommissionTools` 在 `apply` 中挂载。 |
 | `test/*.test.mjs` | 宿主契约、挂载与注册、cache 重建、追加轮次、模型、ACL、文件、鉴权/加密、远端链路、guild-server 文件、后台任务、技能与标题。 |
 | `.script/*.mjs` | 开发辅助脚本：端到端假宿主冒烟（`smoke`）、包名/patch/插件名一致性（`name-check`）、工具 token 成本测算（`token-cost`）。 |
 | `docs/*.md` | 中文文档：概览、工具、生命周期、架构、兼容性、限制；模块细节在 `docs/modules/`。 |
@@ -65,12 +65,12 @@ apply(ctx, config)
   │    ├─ runtimeCache.createCommissionCache
   │    ├─ runtimeBus.createEventBus
   │    ├─ runtimeBlobs.createBlobStore（按需）
-  │    ├─ new P2PQuestLedger / new SignedRequestAuth /
+  │    ├─ new P2PCommissionLedger / new SignedRequestAuth /
   │    │  runtimePolicy.createPermissionPolicy（receiver 开启时）
   │    ├─ runtimeFileProtocols.createFileProtocolRegistry
   │    ├─ fileBuiltins.registerBuiltinFileProtocols
   │    ├─ runtimeReceiver.createRemoteControl
-  │    ├─ runtimeCommissionJobs.createQuestJobs
+  │    ├─ runtimeCommissionJobs.createCommissionJobs
   │    ├─ runtimeInbox.createPeerInbox
   │    └─ compat.sessionState（observeCommissionSession）
   ├─ skills.mountGuildSkills（随包 skill 注册到 ctx.skills）
@@ -78,13 +78,11 @@ apply(ctx, config)
   ├─ builtins.registerBuiltinImplementations（localTool / p2pTool / guildServerTool；p2p 挂 peers、guild-server 挂 nodes）
   ├─ registry.createImplementationService → ctx.provide('sessionGuild', 实现注册服务)
   ├─ register.createRegistration
-  ├─ ctx.effect(() => ctx.tools.register(listWorkspaces.createListWorkspacesTool(runtime)))
-  ├─ ctx.inject(['sessionController'], scope =>
-       register.mountQuestTools
-         ├─ registration.register()
-         ├─ on('permission-presets/catalog-changed', 重注册)
-         ├─ implementations.onChange → 重注册（implementation 枚举随实现变化）
-         └─ lifecycle.mountLocalLifecycle（local：订阅归档事件 → lifecycle.cascadeArchive）
+  ├─ register.mountCommissionTools
+  │    ├─ registration.register()（7 个工具，含 guild_list_workspaces）
+  │    ├─ on('permission-presets/catalog-changed', 重注册)
+  │    ├─ implementations.onChange → 重注册（implementation 枚举随实现变化）
+  │    └─ lifecycle.mountLocalLifecycle（local：订阅归档事件 → lifecycle.cascadeArchive）
   ├─ ctx.effect(() => inbox.start(); dispose => inbox.close())
   └─ receiver.enabled 时 runtimeReceiver.mountRemoteControl
 ```

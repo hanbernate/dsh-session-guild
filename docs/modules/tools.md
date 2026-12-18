@@ -7,16 +7,17 @@
 
 | 工具 | 调用方 | 注册时机 | 作用 |
 |---|---|---|---|
-| `guild_list_workspaces` | 任意会话 | `apply` 时始终注册 | 列出本机与节点的工作区，标出当前工作区与远端 `node` 引用 |
-| `guild_publish_commission` | commissionClient | Session 服务就绪后 | 新建本机或远端 commissionSession、写入初始权限、按需选模型、保存委托、投递任务 |
-| `guild_list_commissions` | commissionClient | Session 服务就绪后 | 查看委托状态、节点与（本机）commissionSession 实时观测 |
-| `guild_collect` | commissionClient | Session 服务就绪后 | 按 `commissionId` 不等待地读取一条委托的回报（含重启/远端离线后的对账） |
-| `guild_append` | commissionClient | Session 服务就绪后 | 投递追加指令（本机或远端）；已完成时开下一轮并登记新的回报任务 |
-| `guild_resume` | commissionClient | Session 服务就绪后 | 用户要求后恢复/唤醒 commissionSession（本机或远端；显式指定 commissionIds 时含已结委托，供追加） |
-| `guild_report` | commissionAgent | Session 服务就绪后 | 回报本轮摘要/拒绝与产物：结算该轮的后台任务或写入远端报告，并把该轮置为 completed/declined |
+| `guild_list_workspaces` | 任意会话 | `apply` 时注册 | 列出本机与节点的工作区，标出当前工作区与远端 `node` 引用 |
+| `guild_publish_commission` | commissionClient | `apply` 时注册 | 新建本机或远端 commissionSession、写入初始权限、按需选模型、保存委托、投递任务 |
+| `guild_list_commissions` | commissionClient | `apply` 时注册 | 查看委托状态、节点与（本机）commissionSession 实时观测 |
+| `guild_collect` | commissionClient | `apply` 时注册 | 按 `commissionId` 不等待地读取一条委托的回报（含重启/远端离线后的对账） |
+| `guild_append` | commissionClient | `apply` 时注册 | 投递追加指令（本机或远端）；已完成时开下一轮并登记新的回报任务 |
+| `guild_resume` | commissionClient | `apply` 时注册 | 用户要求后恢复/唤醒 commissionSession（本机或远端；显式指定 commissionIds 时含已结委托，供追加） |
+| `guild_report` | commissionAgent | `apply` 时注册 | 回报本轮摘要/拒绝与产物：结算该轮的后台任务或写入远端报告，并把该轮置为 completed/declined |
 
-`guild_list_workspaces` 是唯一在 Session 服务挂载前就注册的工具；没有
-`sessionController` 的 profile 上，它也是唯一注册的工具。
+7 个 Guild 工具都在 `apply` 时无条件注册。每个工具在执行时探测自己需要的
+Session 服务：没有 `sessionController` 的 profile 上，工作区发现照常可用，
+委托工具则以明确的错误说明缺少的服务。
 
 只有 `guild_publish_commission` 带 `implementation`（**默认 `local`**）。`implementation` 的枚举在工具注册时从实现注册表现有实现生成：内置的 `local` / `p2p` / `guild-server` 与第三方注册的 label 都在其中；没有 `publish` 能力的实现不会出现在枚举里。省略时只使用 `local`，绝不会路由到远端；`p2p` / `guild-server` 以及其他实现都必须显式指定。
 其余工具不接受 `implementation`：委托一旦创建，实现就由记录里的 `implementation` 决定——
@@ -46,8 +47,8 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   发布时再还原成 server 需要的路由键；所以调用方始终写 `<配置节点 id>/<workspace id>`。
   guild-server 的 `nodes[].groups` 是节点组的并集；单个节点不可用时会被省略，
   不影响本机和其他节点。
-- `workspaceRegistry` 未挂载时：没有节点仍然报错；配了节点时本机列表为空，并在
-  `localError` 中说明，远端发现照常工作。
+- `workspaceRegistry` 未挂载时：本机实现返回空列表，不设置 `localError`，
+  远端发现照常工作。
 
 ## `guild_publish_commission`
 
@@ -257,7 +258,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   `guild.report` 块与内存 cache，并通过进程内事件总线通知接收端的 SSE 订阅者。commissionClient
   从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
 - `outcome: "declined"` 是接收方拒绝委托的唯一表达：同一轮关闭为 `declined`，commissionClient
-  的回报任务以失败结算并带原因；不需要 `guild_decline_quest` 之类的专用工具。
+  的回报任务以失败结算并带原因；不需要 `guild_decline_commission` 之类的专用工具。
 
 ## `guild_collect`
 
@@ -284,10 +285,10 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 
 ## 注册细节
 
-- `guild_list_workspaces` 在 `apply` 里用 `ctx.effect` 注册，随插件一起释放。
-- `permissionPresets` 由插件级 `inject` 保证；六个 Session 相关工具再等待
-  `sessionController` 就绪后注册（`workspaceRegistry` 不是硬依赖：headless/远端
-  commissionClient 可以没有本机 registry，本机发布时会给出明确错误）。
+- `permissionPresets` 由插件级 `inject` 保证；7 个 Guild 工具（含
+  `guild_list_workspaces`）由 `mountCommissionTools` 在 `apply` 时一起注册，随插件释放。
+  `sessionController` 与 `workspaceRegistry` 都不是注册前提：它们在 `execute()`
+  时按需探测（没有本机 registry 时本机发现返回空列表，本机发布时会给出明确错误）。
 - `permission-presets/catalog-changed` 事件会触发重新注册，让
   `guild_publish_commission` 的权限 enum 与实时目录一致。
 - 两个归档事件（`workspace/session-archived`、`workspace/session-stop`）都会触发
@@ -325,11 +326,11 @@ skill registry 时只打一条警告，工具仍照常工作。
 
 | 文件 | 用途 |
 |---|---|
-| `lib/tools/register.js` | 导出 `register` 命名空间（`register.createRegistration` / `register.mountQuestTools`）：工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 的 `lifecycle.mountLocalLifecycle` 订阅，注册时机见上节。 |
+| `lib/tools/register.js` | 导出 `register` 命名空间（`register.createRegistration` / `register.mountCommissionTools`）：工具集、注册/注销与挂载；归档级联由 `lib/local/lifecycle.js` 的 `lifecycle.mountLocalLifecycle` 订阅，注册时机见上节。 |
 | `lib/tools/render.js` | 导出 `render` 命名空间（`render.resultBlocks` / `render.remoteArtifactsHint`）：构造可选的提示文本块 + 结果对象紧凑 JSON 块，以及共享的远端产物提示；各工具的 `render` 在各自 tool 命名空间中（如 `append.render`）。 |
 | `lib/tools/list-workspaces.js` | 导出 `listWorkspaces` 命名空间（`listWorkspaces.createListWorkspacesTool` / `listWorkspaces.render`）：入口定义；调用所有提供 `listWorkspaces` 的实现并合并，`group` 只传给处理它的实现（内置中是 guild-server）。 |
 | `lib/tools/publish-commission.js` | 导出 `publishCommission` 命名空间（`publishCommission.createPublishCommissionTool` / `publishCommission.render`）：入口定义；按 `implementation` label 解析实现并调用其 `publish`。 |
-| `lib/tools/list-commissions.js` | 导出 `listCommissions` 命名空间（`listCommissions.createListQuestsTool` / `listCommissions.render`）：入口定义；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 `notes`。 |
+| `lib/tools/list-commissions.js` | 导出 `listCommissions` 命名空间（`listCommissions.createListCommissionsTool` / `listCommissions.render`）：入口定义；按记录的 `implementation` 调用对应实现的 `observe`，合并链状态与 `notes`。 |
 | `lib/tools/collect.js` | 导出 `collect` 命名空间（`collect.createCollectTool` / `collect.render`）：入口定义；按 `commissionId` 校验归属，按记录的 `implementation` 调用对应实现的 `refresh`，再投影成 `{ commission, report? }`。 |
 | `lib/tools/append.js` | 导出 `append` 命名空间（`append.createAppendTool` / `append.render`）：入口参数/记录归属校验；按记录的 `implementation` 分派到对应实现的 `append`。 |
 | `lib/tools/resume.js` | 导出 `resume` 命名空间（`resume.createResumeTool` / `resume.render`）：入口选择记录（省略 `commissionIds` 只取 `in_progress`，显式点名也接受 `completed`）；按记录的 `implementation` 分派并汇总 resumed 行。 |

@@ -70,9 +70,6 @@ import { inbox as runtimeInbox } from './lib/runtime/inbox.js'
 import { keys } from './lib/shared/keys.js'
 import { blobs as runtimeBlobs } from './lib/runtime/blobs.js'
 import { P2PQuestLedger, ledger as p2pLedger } from './lib/p2p/ledger.js'
-import { peers as runtimePeers } from './lib/runtime/peers.js'
-import { routes } from './lib/p2p/routes.js'
-import { guildServerClient } from './lib/guild-server/client.js'
 import { SignedRequestAuth } from './lib/runtime/auth.js'
 import { policy as runtimePolicy } from './lib/runtime/policy.js'
 import { receiver as runtimeReceiver } from './lib/p2p/receiver.js'
@@ -81,6 +78,7 @@ import { listWorkspaces } from './lib/tools/list-workspaces.js'
 import { workspaces as runtimeWorkspaces } from './lib/runtime/workspaces.js'
 import { signals } from './lib/shared/signals.js'
 import { registry } from './lib/contracts/registry.js'
+import { nodes as nodeDirectory } from './lib/contracts/nodes.js'
 import { implementationContext, fileProtocolContext } from './lib/contracts/context.js'
 import { fileProtocols as runtimeFileProtocols } from './lib/contracts/file-protocols.js'
 import { fileBuiltins } from './lib/contracts/file-builtins.js'
@@ -166,7 +164,6 @@ function createRuntime(ctx, settings) {
       host.logger?.warn?.(`session-guild: 签名身份不可用，远端委托已停用：${String(error)}`)
     }
   }
-  const peers = runtimePeers.createPeers({ settings, workspaces, identity })
   // File storage. The receiver needs it to hold bytes a peer staged before a
   // commission is accepted; an initiating node needs it to pull guild-server
   // attachments (`commission.assigned.files` on the receiving side,
@@ -224,13 +221,13 @@ function createRuntime(ctx, settings) {
     models,
     cache,
     bus,
-    peers,
     blobs,
     identity,
     ledger,
     auth,
     policy,
   }
+  const nodes = nodeDirectory.createNodeDirectory({ runtime })
   const fileProtocols = runtimeFileProtocols.createFileProtocolRegistry({
     logger: host.logger,
     contextFactory: entry => fileProtocolContext.createFileProtocolContext({ runtime, entry }),
@@ -265,31 +262,17 @@ function createRuntime(ctx, settings) {
     // controller has no session with that id. A guild-server commission has no
     // cancel route in v1: the job is dropped locally and the remote turn is not
     // touched (a commission only ends with completed or declined).
-    cancelRemote: record => {
-      const peer = peers.peerOfRecord(record)
-      if (peers.implementationOfPeer(peer) === 'server') return undefined
-      const body = { commissionId: record.id, sessionId: record.commissionSessionId }
-      return routes.cancel(peer, record.id, body, identity)
-    },
+    cancelRemote: record => nodes.cancel(record),
   })
   const inbox = runtimeInbox.createPeerInbox({
     settings,
-    peers,
+    nodes,
     cache,
     commissionJobs,
     identity,
     host,
     serverControl,
     fileProtocols,
-    statusOf: record => {
-      const peer = peers.peerOfRecord(record)
-      return peers.implementationOfPeer(peer) === 'server'
-        ? guildServerClient.status(peer, record, {}, identity)
-        : routes.status(peer, record, {}, identity)
-    },
-    reconcileQuests: (peer, items) => peers.implementationOfPeer(peer) === 'server'
-      ? guildServerClient.reconcile(peer, items, identity)
-      : routes.reconcile(peer, items, identity),
   })
   /** Observation only; it never changes commission state. */
   const observeCommissionSession = async sessionId => {

@@ -178,7 +178,10 @@ no `protocol` field, and the Guild Server generates the `commissionId`; idempote
 `origin + request content hash` (`data.duplicate: true` on replay).
 `availableNodes` accepts an optional `group` filter and returns each node's
 `groups`; a workspace is only `{id, title}`, and its `id` is the
-`nodeId/remoteId` routing key. The code is split by implementation:
+`nodeId/remoteId` routing key. The plugin strips the `nodeId/` prefix when it
+shows that workspace in `guild_list_workspaces`; `guild_publish_commission`
+takes `<node>/<workspaceId>` and restores the server's routing key on the wire.
+The code is split by implementation:
 `lib/local/tools/`, `lib/p2p/tools/` (the four direct routes plus
 append/resume/cancel) and `lib/guild-server/tools/` (the guild-api v1
 contract), aggregated by `lib/local/localTool.js` (`localTool`),

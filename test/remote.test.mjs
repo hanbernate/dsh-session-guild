@@ -715,7 +715,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   })
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   const remoteRow = listed.workspaces.find(workspace => workspace.node === 'win')
-  assert.equal(remoteRow.id, 'winbox/w-video', 'the workspace routing key is the node-qualified id from the hub')
+  assert.equal(remoteRow.id, 'w-video', 'the workspace row carries only the workspace id; the node reference is separate')
   assert.deepEqual(Object.keys(remoteRow).sort(), ['current', 'id', 'implementation', 'node', 'title'])
   assert.deepEqual(listed.nodes[0].groups, ['render-team', 'ops'])
   const availableBody = availableBodies.at(-1)
@@ -727,7 +727,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(availableBodies.at(-1).group, 'render-team', 'the group filter is a request field, not a bom leaf')
 
   const published = await publisher.tools.get('guild_publish_commission').execute({
-    workspace: 'win/winbox/w-video', commission: 'x', title: 'x',
+    workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
   assert.deepEqual(Object.keys(published), ['commission'], 'publish returns only the public Commission snapshot')
   const commission = published.commission
@@ -750,6 +750,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(collected.commission.status, 'in_progress')
   assert.equal(collected.commission.round, 1)
   assert.equal(publishBody.client.description, '发起端描述（自由文本）')
+  assert.equal(publishBody.workspace, 'winbox/w-video', 'the wire keeps the server routing key separate from the public workspace id')
   assert.equal(publishBody.client.nodeId, 'linux')
   assert.equal(publishBody.client.nodeName, '开发机')
   assert.equal(publishBody.client.sessionId, 'S1')
@@ -777,7 +778,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(paths.includes('GET /guild-remote/v1/health'), false, 'publish must not probe /health')
 
   const duplicate = await publisher.tools.get('guild_publish_commission').execute({
-    workspace: 'win/winbox/w-video', commission: 'x', title: 'x',
+    workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
   assert.equal(duplicate.commission.commissionId, commission.commissionId, 'a duplicate replay reuses the server commission id')
   assert.equal(duplicate.commission.jobId, commission.jobId, 'a duplicate replay does not register a second report job')
@@ -829,7 +830,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   const spec = join(tmp, 'spec.txt')
   await writeFile(spec, 'hub-file-bytes')
   const withFile = await publisher.tools.get('guild_publish_commission').execute({
-    workspace: 'win/winbox/w-video', commission: 'with file', title: 'file', files: [spec],
+    workspace: 'win/w-video', commission: 'with file', title: 'file', files: [spec],
   }, publisher.exec())
   assert.equal(withFile.commission.files[0].name, 'spec.txt')
   assert.equal(withFile.commission.files[0].bytes, Buffer.byteLength('hub-file-bytes'))
@@ -849,7 +850,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(blobBytes, Buffer.byteLength('hub-file-bytes'))
 
   const withAcl = await publisher.tools.get('guild_publish_commission').execute({
-    workspace: 'win/winbox/w-video',
+    workspace: 'win/w-video',
     commission: 'acl',
     title: 'acl',
     group: 'render-team',
@@ -908,7 +909,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
 
   await assert.rejects(
     () => publisher.tools.get('guild_publish_commission').execute({
-      workspace: 'win/winbox/w-video', commission: 'x', title: 'x', provider: 'opencode-go', model: 'deepseek-v4.1-flash',
+      workspace: 'win/w-video', commission: 'x', title: 'x', provider: 'opencode-go', model: 'deepseek-v4.1-flash',
     }, publisher.exec()),
     /远端委托始终使用目标部署的默认模型/,
   )
@@ -1520,6 +1521,25 @@ test('a remote-only publisher without a local workspace registry still discovers
   assert.match(published.commission.notes.join('\n'), /渲染机/)
   assert.match(receiverSession(receiver).id, /^R/)
   assert.equal(Object.hasOwn(published.commission, 'commissionSessionId'), false)
+})
+
+test('each implementation resolves only its own workspace targets', async t => {
+  const { publisher } = await pair(t)
+  const publish = (implementation, workspace) => publisher.tools.get('guild_publish_commission').execute(
+    { implementation, workspace, commission: 'x', title: 'x' },
+    publisher.exec(),
+  )
+  const localRemote = await publish('local', 'win/w-video').then(() => undefined, error => error)
+  assert.match(localRemote.message, /未知工作区/)
+  assert.doesNotMatch(localRemote.message, /远端|p2p|guild-server/, 'local errors must not mention remote implementations')
+
+  const localBare = await publish('local', 'w-video').then(() => undefined, error => error)
+  assert.match(localBare.message, /未知工作区/)
+
+  const p2pLocal = await publish('p2p', 'local').then(() => undefined, error => error)
+  assert.match(p2pLocal.message, /未知工作区/)
+  assert.doesNotMatch(p2pLocal.message, /local（|guild-server/, 'p2p errors must not mention local or server targets')
+  assert.equal(publisher.created.length, 0, 'no implementation creates a session for a foreign target')
 })
 
 test('the sender pre-checks files against its own receiver limits before uploading', async t => {

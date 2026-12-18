@@ -1,8 +1,8 @@
 # shared 模块
 
-`lib/shared/` 只存放被多个一级 `lib/` 目录共同 import 的跨目录基础模块，不实现任何工具本身，也不负责插件实例的组装。宿主契约探测、路径、模型选择辅助、结构化记录块、ACL、文件引用与协议流、信号、commissionClient 的 HTTP/SSE 传输、结果投影与报告渲染、传输级重试都在这里；入口工具层与三个实现目录只调用它。插件实例的组装与运行时辅助（配置、工作区、权限、cache、后台任务桥、节点注册表与 SSE 链路、鉴权与策略、blob、事件总线、随包 skill provider）在 `lib/runtime/`，见 [runtime.md](runtime.md)。
+`lib/shared/` 只存放被多个一级 `lib/` 目录共同 import 的跨目录基础模块，不实现任何工具本身，也不负责插件实例的组装。宿主契约探测、路径、模型选择辅助、结构化记录块、ACL、文件引用与协议流、信号、commissionClient 的 HTTP/SSE 传输、结果投影与报告渲染、传输级重试都在这里；入口工具层与三个实现目录只调用它。插件实例的组装与运行时辅助（配置、工作区、权限、cache、后台任务桥、SSE 链路、鉴权与策略、blob、事件总线、随包 skill provider）在 `lib/runtime/`，见 [runtime.md](runtime.md)。
 
-`lib/shared/` 不反向依赖 `p2p/`、`guild-server/`、`local/`、`contracts/` 或 `runtime/`；需要把实现操作组装进运行时的部分（例如节点注册表）放在 `lib/runtime/`。
+`lib/shared/` 不反向依赖 `p2p/`、`guild-server/`、`local/`、`contracts/` 或 `runtime/`。节点注册表由 `p2p/`（`peers`）与 `guild-server/`（`nodes`）各自实现，挂在 implementation 上；runtime 不持有它们。
 
 ## 文件
 

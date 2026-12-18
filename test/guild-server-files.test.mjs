@@ -896,7 +896,7 @@ test('commission.reported files are pulled into the client session; a failed pul
   t.after(() => rm(tmp, { recursive: true, force: true }))
 
   const published = await publisher.tools.get('guild_publish_commission').execute({
-    workspace: 'hub/winbox/w-video',
+    workspace: 'hub/w-video',
     commission: 'x',
     title: '回传附件',
   }, publisher.exec())
@@ -925,7 +925,7 @@ test('commission.reported files are pulled into the client session; a failed pul
   // A failed pull must not settle the job or mark the commission completed.
   blobMode = 'expired'
   const second = await publisher.tools.get('guild_publish_commission').execute({
-    workspace: 'hub/winbox/w-video',
+    workspace: 'hub/w-video',
     commission: 'y',
     title: '附件不可用',
   }, publisher.exec())

@@ -578,10 +578,14 @@ append / resume / cancel 请求体不带 `commissionSessionId`；`POST /commissi
 ```
 
 - 响应不再有 `ok`；节点归属由父节点表达，workspace 只有 `id` 和 `title`。
-- `workspaces[].id` 是路由键 `nodeId/remoteId`，publish 时原样使用。
+- `workspaces[].id` 是路由键 `nodeId/remoteId`；插件在 `guild_list_workspaces`
+  里去掉 `nodeId/` 前缀，只对外显示 `remoteId`，并通过 `node` 引用配置的 Guild Server；
+  `guild_publish_commission` 用 `<配置节点 id>/<remoteId>` 选中目标后再还原成
+  这个路由键发给 server。
 - 节点的 `groups` 是所属组列表；`group` 过滤只返回属于该组的节点。
 - 插件把每个 workspace 展平时只保留 `id`/`title`；`guild_list_workspaces`
-  的 workspace 行只用 `node` 引用配置的 Guild Server，不再重复节点信息。
+  的 workspace 行只用 `node` 引用配置的 Guild Server，不再重复节点信息；
+  `id` 只含 workspace 本身，不含 `nodeId/` 前缀。
 
 ```json
 // POST /commissions（按 commissionIds 对账/查询）
@@ -1197,7 +1201,7 @@ worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链�
 
 验证结果：
 
-- `guild_list_workspaces` 列出 `winbox/default-workspace`（publish 时写 `winbox/d19022a6-…`），与 6 个本机工作区并列且带 `[渲染机]` 归属；
+- `guild_list_workspaces` 的 workspace 行只显示 `default-workspace`（`node` 引用配置的 Guild Server）；publish 写 `<配置节点>/<workspaceId>`，插件发往 server 时还原 `winbox/<workspaceId>` 路由键，与 6 个本机工作区并列且带 `[渲染机]` 归属；
 - 从 Guild Server `guild_publish_commission` 发布 `q-beb2a911`（`read-only`），桌面侧新建普通会话
   `session-bb4e18aa-…` 真实执行；
 - 报告经推送回到 Guild Server，`guild_collect` 拿到 hostname / OS 版本 / DSH 版本 / cwd；

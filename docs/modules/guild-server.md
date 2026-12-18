@@ -10,9 +10,10 @@
 | 文件 | 用途 |
 |---|---|
 | `lib/guild-server/guildServerTool.js` | 导出 `guildServerTool` 聚合命名空间：`guildServerTool.append` / `.collect` / `.listCommissions` / `.listWorkspaces` / `.publish` / `.report` / `.resume`，分别映射到各工具命名空间的成员。 |
+| `lib/guild-server/nodes.js` | 导出 `nodes` 命名空间（`nodes.createNodes`）：guild-server implementation 自己维护的节点集（只读 `guildServer[]`）；查找、鉴权、工作区目标解析、状态/对账与工作区上报。实例挂在 implementation 的 `nodes` 上，不出现在 `runtime.peers`。 |
 | `lib/guild-server/client.js` | 导出 `guildServerClient` 命名空间：guild-api v1 客户端（`guildServerClient.listWorkspaces` / `publish` / `registerWorkspaces` / `status` / `reconcile` / `append` / `resume` / `report` / `uploadBlob` / `downloadBlob`）；统一信封、availableNodes/publish/commissions/append/resume/report/blob（无 download/cancel）。 |
 | `lib/guild-server/upload.js` | 导出 `upload` 命名空间（`upload.uploadSources`）：出站文件导出，通过 `guild-server` 协议把已解析的文件源上传到 Guild Server 的 blob 缓存，并返回 publish/append 载荷携带的位置引用（`location.extra.digest`）。 |
-| `lib/guild-server/tools/list-workspaces.js` | 导出 `listWorkspaces` 命名空间（`listWorkspaces.listServerWorkspaces`）：通过 `POST /availableNodes` 发现，每个 `guildServer[]` 实现问一次，失败实现从 `nodes` 中省略；可达节点返回其工作区与 group 列表。 |
+| `lib/guild-server/tools/list-workspaces.js` | 导出 `listWorkspaces` 命名空间（`listWorkspaces.listServerWorkspaces`）：通过 `POST /availableNodes` 发现，每个 `guildServer[]` 实现问一次，失败实现从 `nodes` 中省略；可达节点返回其工作区与 group 列表。workspace 行只带去掉 guild 节点前缀的 workspace id，server 的 node-qualified 路由键留在 client/实现内部供发布使用。 |
 | `lib/guild-server/tools/publish.js` | 导出 `publish` 命名空间（`publish.publishServerQuest`）：发布，server 解析有效 group、commissionSession 与 commissionId 并转发；本端不发送 protocol 字段、不自造 commission id、不带 `guild` 块；请求里的 `sandboxPermission` 只是需求提示，不保存为已授予值。 |
 | `lib/guild-server/tools/list-commissions.js` | 导出 `listCommissions` 命名空间（`listCommissions.observeServerQuest`）：报告 link/status pass 记录的 archived/running 事实；不改变委托状态，刷新交给 `guild_collect`。 |
 | `lib/guild-server/tools/collect.js` | 导出 `collect` 命名空间（`collect.refreshServerQuest`）：用 `POST /commissions` 状态路由读一次并 `apply.applyRemoteStatus`；not-found 与暂不可达都变成 `commission.notes`。 |

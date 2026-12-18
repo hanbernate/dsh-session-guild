@@ -184,7 +184,7 @@ ctx.sessionGuild.registerFileProtocol({
 | `p2p` | `p2p` | `lib/p2p` | 直连插件↔插件节点 |
 | `server` | `guild-server` | `lib/guild-server` | Guild Server |
 
-内置实现由 `lib/contracts/builtins.js` 的 `builtins.registerBuiltinImplementations` 注册，通过 `localTool` / `p2pTool` / `guildServerTool` 聚合命名空间调用各实现目录的工具步骤，仍可通过闭包使用插件内部的节点配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。第三方实现只能使用上面的 `context`，拿不到这些内部对象。
+内置实现由 `lib/contracts/builtins.js` 的 `builtins.registerBuiltinImplementations` 注册，通过 `localTool` / `p2pTool` / `guildServerTool` 聚合命名空间调用各实现目录的工具步骤，仍可通过闭包使用插件内部的配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。p2p 与 guild-server 各自维护自己的节点集（`lib/p2p/peers.js` 读 `remote[]`，`lib/guild-server/nodes.js` 读 `guildServer[]`），p2p 挂在 implementation 的 `peers` 上、guild-server 挂在 `nodes` 上；runtime 不直接持有节点集，链路和文件协议通过 `lib/contracts/nodes.js` 从 implementations 间接取所属实现的那一份。`local` 只用本地工作区解析，不感知 p2p/server 节点，也不能发布到它们。第三方实现只能使用上面的 `context`，拿不到这些内部对象。
 
 ## 第一阶段不做的
 

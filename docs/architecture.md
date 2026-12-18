@@ -21,12 +21,12 @@
 | 模块 | 目录 | 职责 | 模块文档 |
 |---|---|---|---|
 | `shared` | `lib/shared/` | 被多个一级目录共同 import 的跨目录基础能力：宿主契约（只由实现使用）、路径、模型选择辅助、结构化记录块、ACL 与文件引用、信号、commissionClient 传输、结果投影/报告渲染与传输级重试 | [modules/shared.md](modules/shared.md) |
-| `runtime` | `lib/runtime/` | 插件实例的运行时组装层：配置、工作区、权限、内存 cache 与后台任务桥、节点注册表、SSE 链路与 inbox、鉴权实现与权限策略、blob、事件总线、随包 skill provider；由 `index.js` 组装，传入实现与工具 | [modules/runtime.md](modules/runtime.md) |
+| `runtime` | `lib/runtime/` | 插件实例的运行时组装层：配置、工作区、权限、内存 cache 与后台任务桥、SSE 链路与 inbox、鉴权实现与权限策略、blob、事件总线、随包 skill provider；由 `index.js` 组装，传入实现与工具。节点集不在这里，由各自实现维护 | [modules/runtime.md](modules/runtime.md) |
 | `contracts` | `lib/contracts/` | 实现注册表与 `sessionGuild` 服务、契约执行上下文、文件协议注册表与四个内置协议、三个内置实现的适配注册；工具入口通过它分派，不直接引用实现 | [contracts.md](contracts.md) |
 | `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_commission` 带动态生成的 `implementation`（默认 `local`），其余按记录的 `implementation` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
 | `local` | `lib/local/` | 本机工作区委托的工具实现与生命周期（会话归档级联）：创建普通会话、权限/模型、文件、回报任务与归档恢复 | [modules/local.md](modules/local.md) |
-| `p2p` | `lib/p2p/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、SSE 链路、出站传输与工具实现 | [modules/p2p.md](modules/p2p.md) |
-| `guild-server` | `lib/guild-server/` | Guild Server 实现：v1 客户端、出站文件上传与工具实现；信封与 Guild Server 生成的 `commissionId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
+| `p2p` | `lib/p2p/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、SSE 链路、出站传输、自己的节点集与工具实现 | [modules/p2p.md](modules/p2p.md) |
+| `guild-server` | `lib/guild-server/` | Guild Server 实现：v1 客户端、出站文件上传、自己的节点集与工具实现；信封与 Guild Server 生成的 `commissionId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
 
 `index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。`runtime` 初始化时
 创建 `host` 门面：`logger` 在初始化时捕获，其余宿主服务以 getter 形式在调用时查找；之后
@@ -63,7 +63,6 @@ apply(ctx, config)
   │    ├─ runtimeModels.createModels
   │    ├─ runtimeCache.createCommissionCache
   │    ├─ runtimeBus.createEventBus
-  │    ├─ runtimePeers.createPeers
   │    ├─ runtimeBlobs.createBlobStore（按需）
   │    ├─ new P2PQuestLedger / new SignedRequestAuth /
   │    │  runtimePolicy.createPermissionPolicy（receiver 开启时）
@@ -75,7 +74,7 @@ apply(ctx, config)
   │    └─ compat.sessionState（observeCommissionSession）
   ├─ skills.mountGuildSkills（随包 skill 注册到 ctx.skills）
   ├─ registry.createImplementationRegistry（contextFactory: implementationContext.createImplementationContext）
-  ├─ builtins.registerBuiltinImplementations（localTool / p2pTool / guildServerTool）
+  ├─ builtins.registerBuiltinImplementations（localTool / p2pTool / guildServerTool；p2p 挂 peers、guild-server 挂 nodes）
   ├─ registry.createImplementationService → ctx.provide('sessionGuild', 实现注册服务)
   ├─ register.createRegistration
   ├─ ctx.effect(() => ctx.tools.register(listWorkspaces.createListWorkspacesTool(runtime)))

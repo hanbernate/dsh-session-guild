@@ -34,7 +34,7 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
   正文里），
   看不到 commissionClient 的对话、文件或会话状态。
 - 每个 commission 都投影成同一个公开 `Commission` 结构：必有 `commissionId`、`title`、`workspace`、`status`、`round`，
-  可带 `selection`、`group`/`access`、`files`、`jobId`、`delivery`、`notes` 等；实现特有的目标信息在 `extra` 中。
+  可带 `implementation`、`files`、`jobId`、`delivery`、`notes` 等；实现自己的数据（模型选择、ACL、远端拓扑等）在 `extra` 中。
   所有工具都用 `commissionId` 定位委托，`commissionSessionId` 是内部句柄，不会出现在公开结果里。
   常见状态有 `in_progress`（还没有回报）、`completed`（已回报）、`declined`（被拒收）、`cancelled` 与 `failed`。
 - **commission 状态与 commissionSession 自身的状态解耦**：会话 idle、等审批、被中断、甚至被归档，commission 仍是
@@ -45,7 +45,7 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 | 工具 | 谁调 | 在流程里的位置 |
 |---|---|---|
 | `guild_list_workspaces` | commissionClient | 开始前：发现本机工作区与远端节点的 `nodeId/workspaceId` |
-| `guild_publish_commission` | commissionClient | 第一步：建 commissionSession、写入权限、投递需求，返回 `{ commission }`（其中含 `commissionId`、`status`、`round`；模型/ACL 在 `commission.selection`、`commission.group`/`access`，实现特有目标信息在 `commission.extra`） |
+| `guild_publish_commission` | commissionClient | 第一步：建 commissionSession、写入权限、投递需求，返回 `{ commission }`（其中含 `commissionId`、`status`、`round`；模型/ACL/远端目标信息等实现数据都在 `commission.extra`） |
 | `guild_list_commissions` | commissionClient | 任何时候：返回 `{ commissions: Commission[] }`，列本会话的 commission 与状态 |
 | `guild_collect` | commissionClient | 报告到达后（或用户问“那件事怎么样了”）：返回 `{ commission, report? }`，读回报、对账远端 |
 | `guild_append` | commissionClient | 用 `commissionId` 追加：进行中是 steering，已完成则开新一轮 |

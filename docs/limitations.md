@@ -145,7 +145,7 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   策略仍会限制单次工具结果展示给模型的大小。
 - 需求留在 commissionSession 日志里；摘要在 job 投递下留在 commissionSession 的 `guild_report` 工具结果
   里（prompt 投递下留在 commissionClient 会话的日志里）；委托元数据、`round`、`jobId` 与本地
-  委托的 `selection` 来自 `guild_publish_commission` / `guild_append` 结果里的结构化
+  委托的 `selection`（放在 `extra` 中）来自 `guild_publish_commission` / `guild_append` 结果里的结构化
   `guild.commission` 块（经派生消息读取）。磁盘上只有两个受控缓存：接收端的幂等账本与
   文件 blob 存储（内容寻址、按节点隔离、带 TTL），都不承载委托状态。
 - 插件不追加自定义 Session 事件。未标记的事件类型会让会话在重启后拒绝加载。

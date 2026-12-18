@@ -8,7 +8,7 @@
 |---|---|---|
 | 委托任务 | **commission** / `commissionId` | 一次委托任务（**不是“佣金”**）；不再使用 `quest` 作为任务名词 |
 | commissionClient | **commissionClient**，简称 **client** | 发起委托的会话；其会话 id 是 `clientSessionId` |
-| commissionAgent | **commissionAgent**，简称 **agent** | 处理委托的 agent；`remote.role` 的值是 `"agent"`，不是 `"contractor"` |
+| commissionAgent | **commissionAgent**，简称 **agent** | 处理委托的 agent；内置远端实现 `extra.remote.role` 的值是 `"agent"`，不是 `"contractor"` |
 | commissionSession | **commissionSession** / `commissionSessionId` | commissionAgent 工作的普通会话 |
 | implementation | **implementation** | 提供某个操作契约的实现，例如 local / p2p / guild-server |
 | contracts 模块 | **contracts** | 代码目录是 `lib/contracts/`；不再是 `lib/targets/` |
@@ -78,10 +78,10 @@ ctx.sessionGuild.listFileProtocols()
   - `guild_append`：`{ commission, delivered }`。
   - `guild_resume`：`{ resumed: [{ commission, restored, delivered }] }`。
 - `guild_report` 的结果仍是 agent 侧的动作回执（`delivered`、`delivery`、`settled`、`to`、`commissionId`、`round`、`outcome`，可选 `note`、`jobId`、`files`、`artifacts`），不是 `Commission` 包装。
-- `Commission` 的必有字段是 `commissionId`、`title`、`workspace`、`status`、`round`；可选字段是 `selection`、`group`、`access`、`sandboxPermission`、`files`、`jobId`、`delivery`、`archived`、`running`、`notes` 与 `extra`。
+- `Commission` 的必有字段是 `commissionId`、`title`、`workspace`、`status`、`round`；可选字段是 `implementation`、`sandboxPermission`、`files`、`jobId`、`delivery`、`archived`、`running`、`notes` 与 `extra`。
 - `notes` 是字符串数组；`archived` / `running` 是实时观测字段：只有实际完成观测的工具才携带它们，观测不可用或失败时省略，不用 `false` 表示未知。
-- `extra` 是实现特有的不透明对象，工具和输出 schema 不定义其内部字段、不做校验、原样透传。内置的远端实现把 `node` / `nodeName` 放在 `extra` 中，不以顶层字段返回。
-- `commissionSessionId` 是内部句柄，不进入公开 `Commission` 和任何工具结果；所有委托交互都用 `commissionId` 定位。`clientSessionId`、`workspacePath`、`implementation`、`remote` 等内部字段同样不公开。
+- `extra` 是实现特有的不透明对象，工具和输出 schema 不定义其内部字段、不做校验、原样透传。实现自己的数据（例如 local 的 `selection`，远端实现的 `remote` 拓扑信息、`group` / `access`）都放在 `extra` 里，不占用公共顶层字段。
+- `implementation` 是稳定 kind；`commissionSessionId` 是内部句柄，不进入公开 `Commission` 和任何工具结果；所有委托交互都用 `commissionId` 定位。`clientSessionId`、`workspacePath` 等内部字段同样不公开。
 - `guild-server` 实现无法得知实际授予的沙箱权限，因此不把请求的 `sandboxPermission` 当作已授予值返回。
 - 文件引用只有一个 `location: { protocol, extra? }`；`extra` 由文件协议实现自行定义，工具不校验。多备份、路由和失败处理都在协议实现内部完成。
 - 发布结果同样包含 `status` 与 `round`；幂等重放的状态写在 `notes`。
@@ -101,15 +101,14 @@ ctx.sessionGuild.listFileProtocols()
 持久化记录：
 
 - 块类型是 `guild.commission` / `guild.report`。
-- `guild.commission` 块字段包括 `commissionId`、`commissionSessionId`、`implementation`、`workspace`、`workspacePath`、`sandboxPermission`、`delivery`、`round`、`jobId`、`selection`、`group`/`access`、`remote`、`extra`、`files`（文件引用，含 `location`）。
-- `remote.role` 是 `client` 或 `agent`。
+- `guild.commission` 块字段包括 `commissionId`、`commissionSessionId`、`implementation`、`workspace`、`workspacePath`、`sandboxPermission`、`delivery`、`round`、`jobId`、`extra`、`files`（文件引用，含 `location`）；`guild.report` 块也可携带 `implementation` 与当前的 `extra` 快照。`extra` 是唯一的实现数据槽，cache 重建原样保留。
 
 ## 协议与兼容
 
 - 公测期协议路径固定为 **`/guild-remote/v1`**，不升级 v2。
 - 资源与事件使用新名：`/commissions`、`/commissions/{commissionId}/...`、`commission.assigned|appended|reported|resumed`、`blob.uploaded`。
 - 改名不保留旧名兼容：不提供 `/quests`、`guild.quest`、`contractor*`、`targetKind`、旧工具名或旧参数名；旧节点 / 旧记录必须升级或重新发布。
-- 记录必须带 `implementation`；缺少该字段不参与分派，也不从 `remote` 等旧字段推断实现。
+- 记录必须带 `implementation`；缺少该字段不参与分派。
 - 插件与 `guild-server-community` 需要同版本升级；协议不一致时在协议校验或路由处明确失败。
 - commit/发布说明里如果提到破坏性改名，使用 `!`（例如 `refactor!:`）并列出新旧对应关系。
 

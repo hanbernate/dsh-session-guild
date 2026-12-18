@@ -197,12 +197,12 @@ test('G1: a publish selection applies to the agent session before its first mode
     reasoningEffort: 'high',
   }, f.clientExec())
 
-  assert.deepEqual(published.commission.selection, {
+  assert.deepEqual(published.commission.extra.selection, {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'high',
   })
-  assert.deepEqual(f.agentAgent.model.selected, published.commission.selection)
+  assert.deepEqual(f.agentAgent.model.selected, published.commission.extra.selection)
   assert.equal(f.selectModelCalls.length, 0, 'the deployment-default path must not run when Agent-level selection exists')
   assert.deepEqual(f.order, ['session-select', 'prompt'], 'the selection lands before the requirement that starts the first model step')
 
@@ -211,12 +211,12 @@ test('G1: a publish selection applies to the agent session before its first mode
 
   // The delivered commission block carries the selection and round 1.
   const block = recordsOf(f.prompts[0]).find(record => record.kind === 'guild.commission')
-  assert.deepEqual(block.selection, published.commission.selection)
+  assert.deepEqual(block.extra.selection, published.commission.extra.selection)
   assert.equal(block.round, 1)
 
   // The client can see the model through the commission list.
   const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
-  assert.deepEqual(listed.commissions[0].selection, {
+  assert.deepEqual(listed.commissions[0].extra.selection, {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'high',
@@ -303,7 +303,7 @@ test('a host without Agent-level selection falls back to selectModel and says th
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'low',
   }])
-  assert.deepEqual(published.commission.selection, {
+  assert.deepEqual(published.commission.extra.selection, {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'low',
@@ -338,7 +338,7 @@ test('without a catalog the llm registry validates the route', async () => {
     { ...base, provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
     f.clientExec(),
   )
-  assert.equal(published.commission.selection.model, 'deepseek-v4.1-flash')
+  assert.equal(published.commission.extra.selection.model, 'deepseek-v4.1-flash')
 
   const rejected = fixture({
     catalog: false,

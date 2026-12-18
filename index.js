@@ -61,6 +61,7 @@ import { config as runtimeConfig } from './lib/runtime/config.js'
 import { models as runtimeModels } from './lib/shared/models.js'
 import { permissions as runtimePermissions } from './lib/runtime/permissions.js'
 import { register } from './lib/tools/register.js'
+import { lifecycle as localLifecycle } from './lib/local/lifecycle.js'
 import { sessions as runtimeSessions } from './lib/shared/sessions.js'
 import { skills } from './lib/runtime/skills.js'
 import { cache as runtimeCache } from './lib/runtime/cache.js'
@@ -364,4 +365,5 @@ export function apply(ctx, config = {}) {
   // `sessionController` still gets the full tool set: discovery works, while the
   // commission tools report the missing service with their own message.
   register.mountCommissionTools({ ctx, scope: ctx, runtime, registration })
+  localLifecycle.mountLocalLifecycle({ ctx, scope: ctx, runtime })
 }

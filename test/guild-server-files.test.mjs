@@ -951,7 +951,8 @@ test('commission.reported files are pulled into the client session; a failed pul
   }), true, 'the failed pull is visible as a note')
   const failed = await listed()
   assert.equal(failed.status, 'in_progress', 'a failed attachment pull never marks the commission completed')
-  assert.deepEqual(failed.extra, { node: 'hub', nodeName: 'Hub' }, 'remote target data is inside extra')
+  assert.equal(failed.extra.remote.node, 'hub', 'remote target data is inside extra')
+  assert.equal(failed.extra.remote.nodeName, 'Hub')
   assert.equal(publisher.services.jobs.get(second.commission.jobId).status, 'running', 'the report job stays open')
 
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, publisher.exec())

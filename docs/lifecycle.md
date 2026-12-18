@@ -43,7 +43,7 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
 7. 重命名会话。
 8. 登记回报载体：默认在 commissionClient 会话名下开一个 `guild-commission` 后台任务（宿主没有
    `jobs` 服务时退化为消息投递），把 `jobId` / `delivery` / `round`（本地委托带模型
-   时还有 `selection`）写进委托记录和 `guild.commission` 块。
+   时 `selection` 放在 `extra` 中）写进委托记录和 `guild.commission` 块。
 9. 用全新的、永不中止的信号投递需求原文；回报纪律由调用方写在 `commission` 里，插件不追加。
 10. 写入 `deliveredAt`；失败则结算任务为 failed、置为 `failed` 并返回 session id。
 
@@ -140,7 +140,7 @@ subagent 不出现在普通侧栏，委派时审批策略又被固定为 `never`
   Guild Server 另持久化一份委托状态；接收端的幂等账本与 blob 缓存只是传输缓存（见
   [architecture.md](architecture.md)）。
 - client 会话保存 `guild_publish_commission` / `guild_append` 结果里的 `guild.commission` 块
-  （含 `round`、`jobId`、`delivery`、`extra`，本地委托带模型时还有 `selection`），以及旧式 prompt
+  （含 `round`、`jobId`、`delivery`、`extra`；本地委托带模型时 `selection` 在 `extra` 中），以及旧式 prompt
   投递产生的 `report:<commissionId>`（或 `:r<n>`）+ `guild.report` 用户消息；agent
   会话保存每轮投递消息里的 `guild.commission` 块和 `guild_report` 结果里的 `guild.report`
   块（含 `round`、`outcome`、`summary`、`artifacts`、`files`，这是重启后补读的来源）。

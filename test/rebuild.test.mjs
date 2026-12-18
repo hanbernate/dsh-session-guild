@@ -138,14 +138,14 @@ test('the client cache keeps the model selection and the round across a rebuild'
         delivery: 'job',
         jobId: 'guild-commission-1',
         round: 2,
-        selection: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' },
+        extra: { selection: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' } },
       })],
     }],
   }
   await cache.ensureClient(session)
   const record = cache.get('q-1')
   assert.equal(record.round, 2, 'a block that names a round keeps it')
-  assert.deepEqual(record.selection, {
+  assert.deepEqual(record.extra.selection, {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     reasoningEffort: 'high',
@@ -154,7 +154,7 @@ test('the client cache keeps the model selection and the round across a rebuild'
   assert.equal(record.jobId, 'guild-commission-1')
 })
 
-test('implementation extra data rebuilds and legacy remote markers project into extra', async () => {
+test('implementation extra data rebuilds verbatim', async () => {
   const cache = cacheModule.createCommissionCache()
   const session = {
     id: 'S1',
@@ -175,21 +175,6 @@ test('implementation extra data rebuilds and legacy remote markers project into 
           extra: { node: 'peer-a', nodeName: 'Peer A', custom: { retries: 2 } },
         })],
       },
-      {
-        role: 'tool',
-        toolCallId: 'call-2',
-        content: [recordBlock({
-          kind: 'guild.commission',
-          commissionId: 'q-legacy',
-          clientSessionId: 'S1',
-          commissionSessionId: 'S3',
-          workspace: 'gamma',
-          workspacePath: '/ws/gamma',
-          sandboxPermission: 'read-only',
-          round: 1,
-          remote: { role: 'client', node: 'peer-b', nodeName: 'Peer B', commissionId: 'q-legacy' },
-        })],
-      },
     ],
   }
   await cache.ensureClient(session)
@@ -199,7 +184,6 @@ test('implementation extra data rebuilds and legacy remote markers project into 
     custom: { retries: 2 },
   })
   assert.equal(cache.get('q-extra').remote, undefined)
-  assert.deepEqual(cache.get('q-legacy').extra, { node: 'peer-b', nodeName: 'Peer B' })
 })
 
 test('a completed record is not downgraded by a later in-progress record', async () => {

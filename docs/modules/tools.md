@@ -73,23 +73,24 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   不做文件级冲突检测。
 - 只拒绝空委托；文本长度不设上限，由模型自行决定。
 - **工具结果（给 commissionClient）**：`{ commission }`。`commission` 是公开的 `Commission`
-  快照：必有 `commissionId`、`title`、`workspace`、`status`、`round`；可选 `selection`、
-  `group`、`access`、`sandboxPermission`、`files`、`jobId`、`delivery`、`archived`、`running`、
+  快照：必有 `commissionId`、`title`、`workspace`、`status`、`round`；可选 `implementation`、
+  `sandboxPermission`、`files`、`jobId`、`delivery`、`archived`、`running`、
   `notes` 与 `extra`。`notes` 是字符串数组；`files` 是文件引用数组（名字、可选大小/摘要与一个
   `location`）；`location` 只有一个：`{ protocol, extra? }`，协议特有数据全部放在
   `location.extra`，工具不校验其内部结构。
   `status`、`round` 现在是发布结果的字段；幂等重放的状态写在 `notes` 里。
-  `extra` 是实现特有的不透明对象，工具和输出 schema 不定义其内部结构：内置的远端实现把
-  `node`/`nodeName` 放在 `extra` 里，不以顶层字段返回；`guild-server` 无法得知实际授予的
+  `extra` 是实现特有的不透明对象，工具和输出 schema 不定义其内部结构：local 把
+  `selection` 放在 `extra` 里；内置远端实现把 `remote` 拓扑、`group`/`access` 放在 `extra` 里，
+  不以顶层字段返回；`guild-server` 无法得知实际授予的
   `sandboxPermission`，不把请求值当作授予值返回。`commissionSessionId`、`clientSessionId`、
-  `path`、`implementation`、`remote` 等内部字段不进入公开 `Commission` 或工具结果 JSON。
+  `path`、`workspacePath` 等内部字段不进入公开 `Commission` 或工具结果 JSON。
   commissionClient = 发起委托的会话（commissionClient/commissionAgent 是角色名，
   简称 client/agent）；承接委托的会话 = commissionSession。
 - **持久化记录**：完整旧字段仍保存在工具结果的第二段 `{"kind":"guild.commission",…}` 文本块。
   它由实现用 `publishRender.publishCommissionBlock()` 生成 `pendingBlock`，再由工具的 `projectContent` 在结果 JSON
   之后附加，不在 `output.schema` 里；`Session.deriveMessages()`
   仍从该块重建 cache，因此 `implementation`、`clientSessionId`、`workspacePath`、`round`、
-  `delivery`、`remote`、`extra` 等字段没有真正消失，只是不再作为 commissionClient 可见的返回字段。
+  `delivery`、`extra` 中的实现数据等没有真正消失，只是不再作为 commissionClient 可见的顶层返回字段。
 - **结果渲染**：所有工具的 `output.render` 都按[项目规范](../conventions.md)返回可选的提示文本块和必有的结果对象紧凑 JSON 块（提示块在前，JSON 块在后）；提示块只用于 JSON 本身表达不了的模型提示，不把 JSON 字段翻译成自然语言，也不生成插件的自然语言回执。模型需要在自己的回复里用用户语言说明委托 id、目标工作区、文件、回报任务和 `notes` 等结果，不要把 JSON 原样当作给用户的摘要。
 - **ACL 与 sandbox 权限是两套概念。** `group` 是接收 ACL 组（可省略；server 解析为
   owner 主 group，响应/状态返回有效值；owner 无主 group 或歧义时由 server 要求显式
@@ -133,12 +134,12 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
     `sessionController.selectModel`，此时 `notes` 会明说该调用同时改写了部署默认模型。
   - 两者都没有时，带模型的发布直接失败（不静默降级）；目录与 `llm` 服务都没有时
     无法预检，会在 `notes` 里注明"无法确认可用性"后继续。
-  - 选择会写进 `guild.commission` 块的 `selection` 字段、结果的 `commission.selection` 和委托记录；
-    `guild_list_commissions` 会按 `provider` / `model` / `reasoningEffort` 字段直接显示模型。
+  - 选择会写进 `guild.commission` 块 `extra.selection`、结果的 `commission.extra.selection` 和委托记录；
+    `guild_list_commissions` 通过 `commission.extra.selection` 显示模型。
 - 本机实现用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
 - 远端实现走 `lib/p2p/tools`（direct）或 `lib/guild-server/tools`（guild-api），分别经 `p2pTool` / `guildServerTool` 聚合命名空间调用：由节点创建普通会话并投递；commissionClient 记录
-  `remote: { role: "client", node, nodeName, commissionId }`，并打开/复用该节点的 SSE
+  实现自己的 `extra.remote`（`{ role: "client", node, nodeName, commissionId }` 等），并打开/复用该节点的 SSE
   链路。guild-server 的 `commissionId` 是唯一标识，wire 上没有 commissionSession `sessionId`，因此
   记录不带 `commissionSessionId`，后续用 `commissionId` 追加/继续。远端回报通过推送或
   `guild_collect` 对账写回；本机没有 `jobs` 时降级为 collect-only（节点已经接收，不能
@@ -147,11 +148,11 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   委托。
 - 投递失败时 cache 记录变为 `failed`（重启后不会重建失败记录），工具抛出带
   session id 的错误，方便手动清理空会话。
-- 归档 commissionClient 会话时，`lifecycle.mountLocalLifecycle` 订阅的 `lifecycle.cascadeArchive` 会级联归档该 commissionClient 的 commissionSession（本地实现）。
+- 归档 commissionClient 会话时，index 在组装层挂载的 local `lifecycle.mountLocalLifecycle` 会级联归档该 commissionClient 的本地 commissionSession。
 
 投递的提示词包含任务原文（目标/验收标准）和一个结构化的 `guild.commission` 块（委托 id、
 commissionClient/commissionSession id、工作区、路径、权限、轮次、回报载体；本地委托带模型时还有
-`selection`）；不包含执行计划、方案或步骤。怎么执行、什么时候回报由委托正文和 commissionAgent
+`extra.selection`）；不包含执行计划、方案或步骤。怎么执行、什么时候回报由委托正文和 commissionAgent
 会话自己决定，插件不再追加回报纪律。
 
 ## `guild_list_commissions`
@@ -163,10 +164,10 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   远端记录的目标信息在 `extra` 中；链路离线/鉴权失败会作为 `notes` 出现，不改变状态。重建时 report 用户
   消息（`report:<commissionId>` / `report:<commissionId>:r<n>` / `guild.report` 块）会按轮次把记录置为
   `completed`。
-- `round` 是当前轮次（publish 为 1，每次重开加 1）；`selection` 是发布时指定的模型
-  `{ provider, model, reasoningEffort? }`，未指定时没有该字段。
-- `group` / `access` 是 ACL 元数据；server-mode 的有效值从 `POST /commissions` 的
-  `Commission.group` / `Commission.access` 读取（publish 响应不再回显）。
+- `round` 是当前轮次（publish 为 1，每次重开加 1）；模型选择在 `commission.extra.selection`
+  （`{ provider, model, reasoningEffort? }`），未指定时没有该字段。
+- 远端实现的 ACL 在 `commission.extra.group` / `commission.extra.access`；server-mode 的有效值从
+  `POST /commissions` 的 `Commission.group` / `Commission.access` 读取（publish 响应不再回显）。
 - `archived` 和 `running` 只是实时观测。宿主没有 `sessionController.state` 时，
   `running` 恒为 `false`。
 - 投递或权限警告会放在 `notes` 里。
@@ -254,7 +255,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   跨机使用同一套位置引用，协议实现自行决定落点、备份与失败处理。
 - 每个 artifact 带 `artifactLine` 属性：由路径、描述、存在性、大小与目录标记生成的单行文本，
   工具渲染直接读取，不再各自拼接。
-- 跨机 commissionSession（`remote.role === "agent"`）不向本地 commissionClient 投递：它写入本会话的
+- 跨机 commissionSession（`extra.remote.role === "agent"`）不向本地 commissionClient 投递：它写入本会话的
   `guild.report` 块与内存 cache，并通过进程内事件总线通知接收端的 SSE 订阅者。commissionClient
   从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
 - `outcome: "declined"` 是接收方拒绝委托的唯一表达：同一轮关闭为 `declined`，commissionClient
@@ -281,7 +282,8 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - 远端记录：未完成时向节点做**一次**状态对账（不是周期轮询）。成功则写入
   `completed`/`declined`、摘要、`artifacts` 与文件引用；节点不可达时返回
   “暂时不可达、仍保持 in_progress、恢复后自动对账”的 `notes`，不把委托判失败。
-  远端目标信息在 `commission.extra` 中；有 ACL 时带 `group`/`access`。
+  远端目标信息与 ACL 在 `commission.extra` 中；实现提示（链路状态、远端产物未传输）由实现的
+  `observe` 写入 `commission.notes`。
 
 ## 注册细节
 

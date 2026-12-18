@@ -99,6 +99,7 @@ Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路�
 | 0.3.0-rc.2（commission 改名后） | ✅ | ✅（receiver 激活即 apply 已运行；`identity`/`health` 探针 200） | 真机 publish 需工作区未走；端到端由单元套件（真实 node:http 双端）覆盖 | ✅（签名 `/health` 200） | 未重跑 | 未重跑 | 术语统一 + v1 资源改名后的复核：隔离 `DSH_HOME`、3093/3094 端口，`GET /guild-remote/v1/identity`、签名 `/health` 全通过；报告见当次 tmp/compat 运行目录 |
 | 0.3.0-rc.2（统一 Commission 返回） | ✅ | ✅ 7/7（真实宿主工具 schema 探针：publish/append `{ commission[, delivered] }`、list `{ commissions }`、collect `{ commission, report? }`、resume `{ resumed }`） | 未重跑（需模型凭据；输出形状由单元套件覆盖） | 未重跑 | 未重跑 | 未重跑 | 2026-12-17 隔离 `DSH_HOME`、3191 端口、link 安装 `0.0.x`；web 启动无激活告警，7 个 guild 工具全部注册，新 `Commission` schema 生效；`guild_report` 保持 agent 侧动作回执 |
 | 0.3.0-rc.2（apply 时统一注册 + 内部 commission 命名） | ✅ | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_commissions, guild_list_workspaces, guild_publish_commission, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 2026-12-18 隔离 `DSH_HOME`、3197 端口、link 安装 `0.0.x`；web 启动无激活告警，7 个 guild 工具在 `apply` 后全部注册（`guild_list_workspaces` 不再单独提前注册），内部 quest 标识符已统一为 commission |
+| 0.3.0-rc.2（实现数据统一进入 `extra`） | ✅ | ✅ 7/7（真实宿主探针确认 `Commission` schema 增加 `implementation`，`selection`/`group`/`access` 不再占公共顶层字段） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 2026-12-18 隔离 `DSH_HOME`、3198 端口、link 安装 `0.0.x`；另以 3199 独立 receiver 监听验证 `GET /guild-remote/v1/identity` 与签名 `GET /guild-remote/v1/health` 均 200；`sessionGuild.listImplementations()` 返回 local/p2p/guild-server |
 
 ### <a id="030rc1"></a>0.3.0-rc.1 阻断与修复
 

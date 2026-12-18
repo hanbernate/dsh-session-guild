@@ -96,12 +96,12 @@ apply(ctx, config)
 
 | 事实 | 来源 |
 |---|---|
-| 委托元数据 | client 会话中 `guild_publish_commission` / `guild_append` 结果的第二个文本块（`{"kind":"guild.commission",…}`，publish 的块由 `projectContent` 追加、不在 `output.schema` 中）：commission id、`implementation`、commissionSession、工作区、路径、权限、ACL `group`/`access`、`round`、`jobId`/`delivery`、`extra`（实现透传的目标信息，旧块可从 `remote` 还原），本地委托带模型时还有 `selection`；`commission` / `label` 来自同一消息里 assistant 的 tool-call 参数（`label` 取 `title`；缺 `title` 时取 `commission` 首行前 40 字符） |
+| 委托元数据 | client 会话中 `guild_publish_commission` / `guild_append` 结果的第二个文本块（`{"kind":"guild.commission",…}`，publish 的块由 `projectContent` 追加、不在 `output.schema` 中）：commission id、`implementation`、commissionSession、工作区、路径、权限、`round`、`jobId`/`delivery`、`extra`（实现自己的数据：local 的 `selection`，远端实现的 `remote` 拓扑、`group`/`access` 等）；`commission` / `label` 来自同一消息里 assistant 的 tool-call 参数（`label` 取 `title`；缺 `title` 时取 `commission` 首行前 40 字符） |
 | 轮次 | `guild.commission` 块的 `round`（publish 为 1，append 重开时递增）；`guild.report` 块带同一 `round`，重建时按消息顺序折叠 |
 | 完成 | 进程内 `guild_report` 直接 patch cache；重启后由 commissionSession 工具结果里的 `guild.report` 块（含 `summary`）重建，或由冷读历史页恢复。`prompt` 投递的旧委托仍以 client 会话中的 `report:<commissionId>` 用户消息为证据 |
 | 汇报载体 | 当前轮 `guild.commission` 块里的 `jobId` / `delivery`；`guild-commission` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |
 | commissionAgent 侧身份 | agent 会话中投递消息里的 `guild.commission` 块 |
-| 跨机身份 | `guild.commission` 块的可选 `remote: { role, node, nodeName, url?, commissionId }`；commissionClient `role: "client"`，agent 端 `role: "agent"`；公开结果里的节点信息位于 `commission.extra` |
+| 跨机身份 | 内置远端实现把 `remote: { role, node, nodeName, url?, commissionId }` 放在 `commission.extra` 中；commissionClient `role: "client"`，agent 端 `role: "agent"`；核心不解释这些字段 |
 | 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
 | 文件引用 | `guild.commission` / `guild.report` 块的可选 `files`：`name`、可选 `bytes`/`sha256` 与**一个** `location: { protocol, extra? }`；字节不进入 Session 日志。接收方按注册的文件协议拉取，协议实现把字节暂存在 `$DSH_HOME/session-guild/blobs` 或自己的位置；`extra` 由协议实现定义，工具不校验 |
 | 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-commissions.json`（0600）：`commissionId`、`commissionSessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Guild Server；guild-server wire 上没有 commissionSession id，两端各自维护 `commissionId → 会话`；直连 wire 也只用 `commissionId` 定位委托 |

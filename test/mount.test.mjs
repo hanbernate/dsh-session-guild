@@ -231,6 +231,7 @@ test('a publish result exposes only the public Commission and unknown implementa
   assert.deepEqual(Object.keys(commission).sort(), [
     'commissionId',
     'delivery',
+    'implementation',
     'notes',
     'round',
     'sandboxPermission',
@@ -249,7 +250,6 @@ test('a publish result exposes only the public Commission and unknown implementa
   for (const internal of [
     'clientSessionId',
     'commissionSessionId',
-    'implementation',
     'path',
     'workspacePath',
     'node',
@@ -264,19 +264,17 @@ test('a publish result exposes only the public Commission and unknown implementa
   assert.deepEqual(tool.output.schema.required, ['commission'])
   const commissionSchema = tool.output.schema.properties.commission
   assert.deepEqual(Object.keys(commissionSchema.properties).sort(), [
-    'access',
     'archived',
     'commissionId',
     'delivery',
     'extra',
     'files',
-    'group',
+    'implementation',
     'jobId',
     'notes',
     'round',
     'running',
     'sandboxPermission',
-    'selection',
     'status',
     'title',
     'workspace',
@@ -287,7 +285,6 @@ test('a publish result exposes only the public Commission and unknown implementa
   assert.equal(commissionSchema.properties.node, undefined)
   assert.equal(commissionSchema.properties.nodeName, undefined)
   assert.deepEqual(commissionSchema.properties.notes, { type: 'array', items: { type: 'string' } })
-  assert.deepEqual(commissionSchema.properties.selection.required, ['provider', 'model'])
   const extraSchema = commissionSchema.properties.extra
   assert.equal(extraSchema.type, undefined)
   assert.equal(extraSchema.properties, undefined)

@@ -739,14 +739,15 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(Object.hasOwn(commission, 'commissionSessionId'), false, 'internal ids never enter the public result')
   assert.equal(Object.hasOwn(commission, 'sessionId'), false)
   assert.equal(commission.sandboxPermission, undefined, 'the granted permission has no wire outlet')
-  assert.equal(commission.group, 'primary-group', 'the server-resolved effective group is stored')
-  assert.deepEqual(commission.access, { owner: 'rwx', group: 'r-x', other: '---' })
-  assert.deepEqual(commission.extra, { node: 'win', nodeName: '渲染机' }, 'remote target data lives in extra')
+  assert.equal(commission.extra.group, 'primary-group', 'the server-resolved effective group is stored')
+  assert.deepEqual(commission.extra.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.equal(commission.extra.remote.node, 'win', 'remote target data lives in extra')
+  assert.equal(commission.extra.remote.nodeName, '渲染机')
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: commission.commissionId }, publisher.exec())
   assert.deepEqual(Object.keys(collected), ['commission'])
-  assert.equal(collected.commission.extra.node, 'win')
-  assert.equal(collected.commission.group, 'primary-group')
-  assert.deepEqual(collected.commission.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.equal(collected.commission.extra.remote.node, 'win')
+  assert.equal(collected.commission.extra.group, 'primary-group')
+  assert.deepEqual(collected.commission.extra.access, { owner: 'rwx', group: 'r-x', other: '---' })
   assert.equal(collected.commission.status, 'in_progress')
   assert.equal(collected.commission.round, 1)
   assert.equal(publishBody.client.description, '发起端描述（自由文本）')
@@ -858,8 +859,8 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   }, publisher.exec())
   assert.equal(publishBodies.at(-1).group, 'render-team')
   assert.deepEqual(publishBodies.at(-1).access, { owner: 'rwx', group: 'r--', other: '---' })
-  assert.equal(withAcl.commission.group, 'render-team')
-  assert.deepEqual(withAcl.commission.access, { owner: 'rwx', group: 'r--', other: '---' })
+  assert.equal(withAcl.commission.extra.group, 'render-team')
+  assert.deepEqual(withAcl.commission.extra.access, { owner: 'rwx', group: 'r--', other: '---' })
 
   missingIds.add(withAcl.commission.commissionId)
   const missing = await publisher.tools.get('guild_collect').execute({ commissionId: withAcl.commission.commissionId }, publisher.exec())
@@ -928,9 +929,10 @@ test('publish creates a peer session and the pushed report settles the local job
   }, publisher.exec())
   const commission = published.commission
   assert.match(commission.notes.join('\n'), /渲染机/)
-  assert.deepEqual(commission.extra, { node: 'win', nodeName: '渲染机' }, 'remote target data lives in extra')
-  assert.equal(commission.group, undefined, 'a direct commission has no ACL group')
-  assert.deepEqual(commission.access, { owner: 'rwx', group: '---', other: '---' }, 'direct group bits are empty')
+  assert.equal(commission.extra.remote.node, 'win', 'remote target data lives in extra')
+  assert.equal(commission.extra.remote.nodeName, '渲染机')
+  assert.equal(commission.extra.group, undefined, 'a direct commission has no ACL group')
+  assert.deepEqual(commission.extra.access, { owner: 'rwx', group: '---', other: '---' }, 'direct group bits are empty')
   assert.equal(commission.sandboxPermission, 'read-only', 'the applied peer default is reported as granted')
   assert.equal(commission.title, '渲染预告片')
   assert.equal(commission.status, 'in_progress')
@@ -964,7 +966,7 @@ test('publish creates a peer session and the pushed report settles the local job
   assert.equal(collected.commission.status, 'completed')
   assert.equal(collected.commission.title, '渲染预告片')
   assert.equal(collected.report.summary, '渲染完成')
-  assert.equal(collected.commission.extra.nodeName, '渲染机')
+  assert.equal(collected.commission.extra.remote.nodeName, '渲染机')
   assert.equal(collected.commission.commissionSessionId, undefined)
   assert.equal(collected.report.artifacts[0].exists, true)
   assert.equal(collected.report.artifacts[0].bytes, Buffer.byteLength('video-bytes'))
@@ -1146,8 +1148,8 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
       try { return JSON.parse(block.text) } catch { return undefined }
     })
     .find(block => block?.kind === 'guild.commission')
-  assert.equal(assignedBlock.remote.guild.nodeId, 'hub', 'the block names the relaying guild')
-  assert.equal(assignedBlock.remote.server, 'hub', 'the block names the configured target for the report uplink')
+  assert.equal(assignedBlock.extra.remote.guild.nodeId, 'hub', 'the block names the relaying guild')
+  assert.equal(assignedBlock.extra.remote.server, 'hub', 'the block names the configured target for the report uplink')
 
   const artifact = join(tmp, 'hub-out.bin')
   await writeFile(artifact, 'hub-output')
@@ -1177,8 +1179,8 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
       try { return JSON.parse(block.text) } catch { return undefined }
     })
     .find(block => block?.kind === 'guild.commission')
-  assert.equal(appendBlock.remote.guild.nodeId, 'hub')
-  assert.equal(appendBlock.remote.server, 'hub', 'the append block keeps the report uplink target')
+  assert.equal(appendBlock.extra.remote.guild.nodeId, 'hub')
+  assert.equal(appendBlock.extra.remote.server, 'hub', 'the append block keeps the report uplink target')
   assert.equal(receiver.created.length, 1, 'append never creates a second session')
   await waitFor(() => appends.length === 0, 50)
   assert.equal(appends.length, 0, 'the receiving node does not POST append for a downlink append')
@@ -1232,8 +1234,8 @@ test('a direct publish has no guild and falls back to the authenticated principa
       try { return JSON.parse(item.text) } catch { return undefined }
     })
     .find(item => item?.kind === 'guild.commission')
-  assert.equal(Object.hasOwn(block.remote, 'guild'), false)
-  assert.equal(block.remote.namespace, HUB_ID, 'the authenticated principal is the namespace')
+  assert.equal(Object.hasOwn(block.extra.remote, 'guild'), false)
+  assert.equal(block.extra.remote.namespace, HUB_ID, 'the authenticated principal is the namespace')
 
   const agent = receiver.sessions.get(created.commissionSessionId)
   const reported = await runReport(receiver, agent, { summary: 'ok', files: [artifact] })
@@ -1256,7 +1258,8 @@ test('a remote commission starts at the peer default; the requested permission i
     workspace: 'win/w-video', commission: 'x', title: 'x',
   }, publisher.exec())
   assert.equal(inherited.commission.sandboxPermission, 'read-only', 'the peer has no caller permission to inherit')
-  assert.deepEqual(inherited.commission.extra, { node: 'win', nodeName: '渲染机' })
+  assert.equal(inherited.commission.extra.remote.node, 'win')
+  assert.equal(inherited.commission.extra.remote.nodeName, '渲染机')
   assert.equal(receiverSession(receiver, 0).preset, 'read-only')
 
   const explicit = await publisher.tools.get('guild_publish_commission').execute({
@@ -1499,13 +1502,14 @@ test('a rebuilt remote record whose peer was removed fails collect with a clear 
         round: 1,
         delivery: 'job',
         jobId: 'j-old',
-        remote: { role: 'client', node: 'win', nodeName: '渲染机', commissionId: 'q-old' },
+        extra: { remote: { role: 'client', node: 'win', nodeName: '渲染机', commissionId: 'q-old' } },
       }),
     }],
   })
   const collected = await fixture.tools.get('guild_collect').execute({ commissionId: 'q-old' }, fixture.exec())
   assert.equal(collected.commission.status, 'in_progress')
-  assert.deepEqual(collected.commission.extra, { node: 'win', nodeName: '渲染机' }, 'legacy remote marker projects into extra')
+  assert.equal(collected.commission.extra.remote.node, 'win')
+  assert.equal(collected.commission.extra.remote.nodeName, '渲染机')
   assert.equal(Object.hasOwn(collected.commission, 'node'), false)
   assert.match(collected.commission.notes.join(' '), /不在本机 remote\/guildServer 配置/)
 })

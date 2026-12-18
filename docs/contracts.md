@@ -70,17 +70,18 @@ ctx.sessionGuild = {
 - `pendingBlock` 是各实现用 `lib/shared/publish-render.js` 的 `publishRender.publishCommissionBlock()` 生成的持久化
   `guild.commission` 内容块，至少包含 `commissionId`、`workspace`、`clientSessionId`、
   `workspacePath`、`sandboxPermission`、`delivery`、`round` 与 `implementation`，并可携带
-  `commissionSessionId`、`remote`、`selection`、`files`、`group`/`access`、`jobId`、`extra` 等字段。
+  `commissionSessionId`、`files`、`jobId` 与 `extra` 等字段。实现自己的数据统一放在 `extra`
+  （例如内置远端实现的 `remote` / `group` / `access`，local 的 `selection`），不写入公共字段。
   `implementation` 由实现自己从 `runtime.implementation` 或执行上下文 `context.kind` 写入；
   工具只把该块附加在结果 JSON 之后，不解析或重写它。
 - `result` 是各实现已经用 `lib/shared/commission-view.js` 的 `commissionView.commissionView()` 投影好的结果：
-  `{ commission }`。`commission` 是公开 `Commission` 快照；实现特有的 `extra` 由实现自行定义和消费，
+  `{ commission }`。`commission` 是公开 `Commission` 快照；实现特有的 `extra` 由实现自行定义、存储和消费，
   工具与输出 schema 不校验其内部结构。core 检查 `result.commission.commissionId` 后直接返回该结果，
   不再替实现做字段投影。
 
 `append` 同样返回 `{ pendingBlock, result }`：用于构造 `pendingBlock` 的内部记录包含 `delivered`、
-`running`、`commissionId`、`round`、`delivery`、`implementation`、`jobId?`、`note?`、`files?` 加上述
-实现特有字段；`result` 是 `{ commission, delivered }`。实现不要返回自定义的渲染结果，实现特有说明放在结果的
+`running`、`commissionId`、`round`、`delivery`、`implementation`、`jobId?`、`note?`、`files?` 与
+`extra`；`result` 是 `{ commission, delivered }`。实现不要返回自定义的渲染结果，实现特有说明放在结果的
 `commission.notes` 或 `commission.extra` 里（内部 `pendingBlock` 可继续用 `note`）。
 `commissionSessionId` 是内部句柄，不进入公开结果。
 
@@ -105,7 +106,7 @@ ctx.sessionGuild = {
 | `commissionJobs` | 后台回报任务桥 |
 | `signals` | `commit`（永不中止）与 `turn`（跟随调用方 turn） |
 | `files` | 文件源解析与 staging 辅助：`resolveSources({ attachments, fs, session, files, limits, label? })`、`stageSources({ fileUploads, attachments, fs, sessionId, sources, signal? })`、`openSource({ attachments, fs, source, signal? })`、`fileLimitsOf`、`filesSummary`、`fallbackFileLines({ attachments, sources, reason })`；`exportFile(protocol, source, options?)` 通过注册的文件协议把本地源导出一个文件位置引用 |
-| `records` | 结构化记录构造与读取：`RECORD_KIND`（`guild.commission` / `guild.report`）、`commissionLabel`、`recordOf`（按 `kind` 分派构造）、`recordBlock`、`machineRecord`、`remoteRecord` |
+| `records` | 结构化记录构造与读取：`RECORD_KIND`（`guild.commission` / `guild.report`）、`commissionLabel`、`recordOf`（按 `kind` 分派构造，原样保留 `extra`）、`recordBlock`、`machineRecord` |
 | `observeCommissionSession` | 本机 commissionSession 的归档/运行观测 |
 | `logger` | 插件日志 |
 
@@ -165,7 +166,7 @@ ctx.sessionGuild.registerFileProtocol({
 
 `guild.commission` 块增加 `implementation`，缓存与 Session 重建都保留该字段。新记录在 client 侧由 core 在分派时写入，在 agent 端由接收实现登记记录时写入。内置 `local`、`p2p`、`server` 的发布、接收和追加路径都会写这个字段。
 
-记录必须带 `implementation`。缺失该字段的记录不参与分派，也不从 `remote` 等旧字段推断实现；旧版本节点/记录需要按当前版本重新发布或升级。
+记录必须带 `implementation`。缺失该字段的记录不参与分派；旧版本节点/记录需要按当前版本重新发布或升级。记录同时可带一个实现自有的 `extra`；cache、`records`、`commissionView` 和工具都不解释其内部结构，工具只通过实现的 `observe` / `refresh` 获取提示。
 
 实现卸载后：
 

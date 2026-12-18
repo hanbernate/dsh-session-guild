@@ -261,8 +261,8 @@ test('implementation round-trips through the guild.commission block and a cold c
     custom: { retries: 2 },
   })
 
-  // Old blocks have no implementation; the legacy inference remains the caller's
-  // responsibility and must not invent an extension id.
+  // A record without an implementation stays undispatched; the block builder
+  // must not invent an extension id.
   const legacy = records.recordOf({
     kind: records.RECORD_KIND.Commission,
     commissionId: 'q-old',

@@ -63,11 +63,13 @@ test('renderListCommissions keeps commissionId and all public fields in JSON', (
       workspace: 'beta',
       status: 'completed',
       round: 2,
-      selection: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' },
-      extra: { nodeName: 'winbox' },
+      implementation: 'server',
+      extra: {
+        nodeName: 'winbox',
+        group: 'render-team',
+        access: { owner: 'rwx', group: 'r-x', other: '---' },
+      },
       files: [{ name: 'a.txt' }, { name: 'b.txt' }],
-      group: 'render-team',
-      access: { owner: 'rwx', group: 'r-x', other: '---' },
     }],
   }
   const blocks = listCommissions.render({}, value)
@@ -107,7 +109,7 @@ test('renderCollect returns only JSON for local artifacts', () => {
   assert.deepEqual(resultJson(blocks), value)
 })
 
-test('renderCollect prepends a remote artifact hint before the JSON', () => {
+test('renderCollect leaves implementation hints in commission.notes and emits only JSON', () => {
   const value = {
     commission: {
       commissionId: 'c1',
@@ -115,7 +117,8 @@ test('renderCollect prepends a remote artifact hint before the JSON', () => {
       workspace: 'beta',
       status: 'completed',
       round: 1,
-      extra: { nodeName: 'winbox' },
+      extra: { remote: { role: 'client', node: 'winbox' } },
+      notes: ['报告中的交付产物位于远端机器上，文件未跨机传输'],
     },
     report: {
       commissionId: 'c1',
@@ -126,9 +129,7 @@ test('renderCollect prepends a remote artifact hint before the JSON', () => {
     },
   }
   const blocks = collect.render({}, value)
-  assert.equal(blocks.length, 2)
-  assert.match(blocks[0].text, /远端机器/)
-  assert.match(blocks[0].text, /文件未跨机传输/)
+  assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
 

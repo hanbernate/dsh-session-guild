@@ -401,7 +401,7 @@ npm run check
 
 代码按职责拆分，便于逐个 review：
 
-- `index.js` — 入口、宿主门面与 runtime 组装
+- `index.js` — 入口、通过 `ctx.get(...)` 解析服务与 runtime 组装
 - `lib/tools/register.js` — 工具集合、注册生命周期、挂载；归档级联由 `lib/local/lifecycle.js` 订阅
 - `lib/tools/` — 每个工具一个文件
 - `lib/local/localTool.js`、`lib/p2p/p2pTool.js`、`lib/guild-server/guildServerTool.js` — 各实现的工具聚合命名空间

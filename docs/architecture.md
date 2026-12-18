@@ -28,9 +28,10 @@
 | `p2p` | `lib/p2p/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、SSE 链路、出站传输、自己的节点集与工具实现 | [modules/p2p.md](modules/p2p.md) |
 | `guild-server` | `lib/guild-server/` | Guild Server 实现：v1 客户端、出站文件上传、自己的节点集与工具实现；信封与 Guild Server 生成的 `commissionId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
 
-`index.js` 为每个插件实例创建一个 `runtime`，不直接访问 Cordis 服务。`runtime` 初始化时
-创建 `host` 门面：`logger` 在初始化时捕获，其余宿主服务以 getter 形式在调用时查找；之后
-各模块只使用 `runtime.host`。`runtime` 的组成见 [modules/runtime.md](modules/runtime.md)。旧实现为 HMR 跨实例结算而做的根上下文
+`index.js` 为每个插件实例创建一个 `runtime`。`createRuntime` 用 `ctx.get(...)` 取出所需的宿主服务，
+并把具体的服务值（`workspaceRegistry`、`sessionController`、`jobs`、`attachments`、`fileUploads`、`fs` 等）
+传给 runtime 组件与工具；各组件不接收 `host` 或 `ctx` 作为创建参数。`runtime` 的组成见
+[modules/runtime.md](modules/runtime.md)。旧实现为 HMR 跨实例结算而做的根上下文
 （`Symbol.for('cordis.root')`）共享已移除：插件实例之间不共享状态，重载会重建 runtime
 与内存态。工具接收 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的
 文件清单、职责与边界见上表的模块文档。除类与 DSH 根入口 `name` / `inject` / `apply`
@@ -41,7 +42,7 @@
 
 | 文件 | 用途 |
 |---|---|
-| `index.js` | 导出 `name`、`inject`、`apply`。内部定义 `createHost` 与 `createRuntime`：懒加载宿主服务、组装辅助模块；调用 `runtimeConfig.normalizeConfig`、`skills.mountGuildSkills`，通过 `listWorkspaces.createListWorkspacesTool` 注册 `guild_list_workspaces`，等待 Session 服务后交给 `register.mountQuestTools` 挂载。 |
+| `index.js` | 导出 `name`、`inject`、`apply`。内部定义 `createRuntime`：通过 `ctx.get(...)` 解析宿主服务、组装辅助模块；调用 `runtimeConfig.normalizeConfig`、`skills.mountGuildSkills`，通过 `listWorkspaces.createListWorkspacesTool` 注册 `guild_list_workspaces`，等待 Session 服务后交给 `register.mountQuestTools` 挂载。 |
 | `test/*.test.mjs` | 宿主契约、挂载与注册、cache 重建、追加轮次、模型、ACL、文件、鉴权/加密、远端链路、guild-server 文件、后台任务、技能与标题。 |
 | `.script/*.mjs` | 开发辅助脚本：端到端假宿主冒烟（`smoke`）、包名/patch/插件名一致性（`name-check`）、工具 token 成本测算（`token-cost`）。 |
 | `docs/*.md` | 中文文档：概览、工具、生命周期、架构、兼容性、限制；模块细节在 `docs/modules/`。 |
@@ -56,7 +57,7 @@
 apply(ctx, config)
   ├─ runtimeConfig.normalizeConfig
   ├─ createRuntime（index 内部）
-  │    ├─ createHost
+  │    ├─ ctx.get(...) 解析宿主服务
   │    ├─ runtimeWorkspaces.createWorkspaces
   │    ├─ runtimeSessions.createSessions
   │    ├─ runtimePermissions.createPermissions

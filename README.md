@@ -492,7 +492,7 @@ npm run check
 
 The code is split so each tool can be reviewed on its own:
 
-- `index.js` — entry point, host facade, and runtime assembly
+- `index.js` — entry point, service resolution via `ctx.get(...)`, and runtime assembly
 - `lib/tools/register.js` — tool set, registration lifecycle, mount; the archive cascade is subscribed by `lib/local/lifecycle.js`
 - `lib/tools/` — one file per tool
 - `lib/local/localTool.js`, `lib/p2p/p2pTool.js`, `lib/guild-server/guildServerTool.js` — implementation tool aggregators

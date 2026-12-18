@@ -4,7 +4,6 @@
  * in-memory cache, and let the agent report back so the client can continue.
  *
  * This entry point owns the composition:
- * - `createHost` exposes the optional Cordis services lazily.
  * - `createRuntime` wires the shared helpers once per plugin instance.
  * - `lib/tools/*.js` holds the public entry tool definitions; each one dispatches
  *   through the implementation registry in `lib/contracts/`.
@@ -93,47 +92,42 @@ export const name = 'session-guild'
 export const inject = ['tools', 'permissionPresets']
 
 /**
- * Build the host facade shared by every tool and helper.
- *
- * Only `tools` is a hard dependency, so every other service is looked up at
- * call time. The host contract itself (catalog, directory, state, archive) is
- * provided by `lib/shared/compat.js`, which degrades instead of throwing when a
- * profile composes only some services.
- * @param {import('@deepseek-ai/cordis').Context} ctx - Host plugin context.
- */
-function createHost(ctx) {
-  const logger = ctx.logger
-  return {
-    logger,
-    registry: () => ctx.get('workspaceRegistry'),
-    controller: () => ctx.get('sessionController'),
-    presets: () => ctx.get('permissionPresets'),
-    titles: () => ctx.get('sessionTitle'),
-    approvals: () => ctx.get('approval'),
-    workingDirectory: () => ctx.get('workingDirectory'),
-    sandboxPolicy: () => ctx.get('sandboxPolicy'),
-    webServer: () => ctx.get('webServer'),
-    sessions: () => ctx.get('sessions'),
-    agents: () => ctx.get('agents'),
-    jobs: () => ctx.get('jobs'),
-    llm: () => ctx.get('llm'),
-    attachments: () => ctx.get('attachments'),
-    fileUploads: () => ctx.get('fileUploads'),
-    fs: () => ctx.get('fs'),
-  }
-}
-
-/**
  * Wire the shared helpers once per plugin instance.
  * @param {import('@deepseek-ai/cordis').Context} ctx - Host plugin context.
  * @param {import('./lib/runtime/config.js').config.DEFAULTS} settings - Normalized row config.
  */
 function createRuntime(ctx, settings) {
-  const host = createHost(ctx)
-  const workspaces = runtimeWorkspaces.createWorkspaces({ host })
-  const sessions = runtimeSessions.createSessions({ host })
-  const permissions = runtimePermissions.createPermissions({ settings, host })
-  const models = runtimeModels.createModels({ host })
+  const logger = ctx.logger
+  const workspaceRegistry = ctx.get('workspaceRegistry')
+  const sessionController = ctx.get('sessionController')
+  const permissionPresets = ctx.get('permissionPresets')
+  const approval = ctx.get('approval')
+  const workingDirectory = ctx.get('workingDirectory')
+  const sandboxPolicy = ctx.get('sandboxPolicy')
+  const sessionTitle = ctx.get('sessionTitle')
+  const sessionsService = ctx.get('sessions')
+  const agents = ctx.get('agents')
+  const jobs = ctx.get('jobs')
+  const llm = ctx.get('llm')
+  const attachments = ctx.get('attachments')
+  const fileUploads = ctx.get('fileUploads')
+  const fs = ctx.get('fs')
+  const webServer = ctx.get('webServer')
+  const workspaces = runtimeWorkspaces.createWorkspaces({ registry: workspaceRegistry, workingDirectory })
+  const sessions = runtimeSessions.createSessions({ sessions: sessionsService, agents, sessionTitle })
+  const permissions = runtimePermissions.createPermissions({
+    settings,
+    permissionPresets,
+    approval,
+    sandboxPolicy,
+    logger,
+  })
+  const models = runtimeModels.createModels({
+    controller: sessionController,
+    llm,
+    agents,
+    logger,
+  })
   const cache = runtimeCache.createCommissionCache()
   const bus = runtimeBus.createEventBus()
   const receiver = settings.receiver
@@ -150,7 +144,7 @@ function createRuntime(ctx, settings) {
       const key = keys.loadOrCreateIdentity({
         file: receiver.privateKeyFile,
         algorithm: settings.auth,
-        logger: host.logger,
+        logger,
       })
       identity = {
         algorithm: key.algorithm,
@@ -161,7 +155,7 @@ function createRuntime(ctx, settings) {
         fingerprint: key.fingerprint,
       }
     } catch (error) {
-      host.logger?.warn?.(`session-guild: 签名身份不可用，远端委托已停用：${String(error)}`)
+      logger?.warn?.(`session-guild: 签名身份不可用，远端委托已停用：${String(error)}`)
     }
   }
   // File storage. The receiver needs it to hold bytes a peer staged before a
@@ -175,7 +169,7 @@ function createRuntime(ctx, settings) {
         ttlMs: receiver.blobTtlMs,
         maxFileBytes: receiver.maxFileBytes,
         maxBytesPerNode: receiver.maxBlobBytesPerNode,
-        logger: host.logger,
+        logger,
       })
     : undefined
   if (blobs !== undefined) {
@@ -192,7 +186,7 @@ function createRuntime(ctx, settings) {
     ? new P2PQuestLedger({
         file: receiver.ledgerFile ?? p2pLedger.defaultLedgerFile(),
         ttlMs: receiver.ledgerTtlMs,
-        logger: host.logger,
+        logger,
       })
     : undefined
   let auth
@@ -200,7 +194,7 @@ function createRuntime(ctx, settings) {
     try {
       auth = new SignedRequestAuth({ nodes: receiver.trustedNodes ?? [] })
     } catch (error) {
-      host.logger?.warn?.(`session-guild: 请求认证不可用，接收端路由保持禁用：${String(error)}`)
+      logger?.warn?.(`session-guild: 请求认证不可用，接收端路由保持禁用：${String(error)}`)
     }
   }
   const policy = receiver?.enabled === true
@@ -214,7 +208,16 @@ function createRuntime(ctx, settings) {
   // commission or report arrives.
   const runtime = {
     settings,
-    host,
+    logger,
+    workspaceRegistry,
+    sessionController,
+    approval,
+    workingDirectory,
+    jobs,
+    attachments,
+    fileUploads,
+    fs,
+    webServer,
     workspaces,
     sessions,
     permissions,
@@ -229,7 +232,7 @@ function createRuntime(ctx, settings) {
   }
   const nodes = nodeDirectory.createNodeDirectory({ runtime })
   const fileProtocols = runtimeFileProtocols.createFileProtocolRegistry({
-    logger: host.logger,
+    logger,
     contextFactory: entry => fileProtocolContext.createFileProtocolContext({ runtime, entry }),
   })
   runtime.fileProtocols = fileProtocols
@@ -240,7 +243,13 @@ function createRuntime(ctx, settings) {
   const serverControl = receiver?.enabled === true && auth !== undefined && ledger !== undefined && policy !== undefined
     ? runtimeReceiver.createRemoteControl({
         settings,
-        host,
+        logger,
+        controller: sessionController,
+        registry: workspaceRegistry,
+        fileUploads,
+        attachments,
+        fs,
+        webServer,
         workspaces,
         sessions,
         permissions,
@@ -255,7 +264,9 @@ function createRuntime(ctx, settings) {
       })
     : undefined
   const commissionJobs = runtimeCommissionJobs.createQuestJobs({
-    host,
+    jobs,
+    controller: sessionController,
+    logger,
     settings,
     cache,
     // A cancelled direct commission asks the peer to stop its turn; the local
@@ -265,19 +276,23 @@ function createRuntime(ctx, settings) {
     cancelRemote: record => nodes.cancel(record),
   })
   const inbox = runtimeInbox.createPeerInbox({
+    logger,
+    controller: sessionController,
+    fileUploads,
+    attachments,
+    fs,
     settings,
     nodes,
     cache,
     commissionJobs,
     identity,
-    host,
     serverControl,
     fileProtocols,
   })
   /** Observation only; it never changes commission state. */
   const observeCommissionSession = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)
-    const state = await compat.sessionState(host.controller(), sessionId, signals.commitSignal())
+    const state = await compat.sessionState(sessionController, sessionId, signals.commitSignal())
     const live = await sessions.liveSession(sessionId)
     return { archived, running: state?.running === true, active: state?.active === true, live: live !== undefined }
   }

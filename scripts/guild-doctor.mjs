@@ -34,6 +34,7 @@ import { isIP } from 'node:net'
 
 import { config as runtimeConfig } from '../lib/runtime/config.js'
 import { keys } from '../lib/shared/keys.js'
+import { common } from '../lib/shared/common.js'
 
 const MAX_SKEW_SECONDS = 300
 const STEP_TIMEOUT_MS = 5000
@@ -63,7 +64,7 @@ function loadYaml(dir) {
       const require = createRequire(base)
       return unwrap(require('js-yaml'))
     } catch (error) {
-      attempts.push(String(error?.message ?? error))
+      attempts.push(common.errorText(error))
     }
   }
   throw new Error(
@@ -104,7 +105,7 @@ function localIdentity(receiver) {
   try {
     privateKey = createPrivateKey(readFileSync(file, 'utf8'))
   } catch (error) {
-    return { file, error: `读不到私钥 ${file}：${String(error?.message ?? error)}` }
+    return { file, error: `读不到私钥 ${file}：${common.errorText(error)}` }
   }
   const der = createPublicKey(privateKey).export({ type: 'spki', format: 'der' })
   let mode
@@ -231,7 +232,7 @@ async function diagnose({ peer, settings, receiver }) {
   try {
     peerKey = configuredPeerKey(peer)
   } catch (error) {
-    push('config', false, `节点公钥无法解析：${String(error?.message ?? error)}`)
+    push('config', false, `节点公钥无法解析：${common.errorText(error)}`)
   }
   const identity = localIdentity(receiver)
   const configProblems = []
@@ -264,7 +265,7 @@ async function diagnose({ peer, settings, receiver }) {
     )
   } catch (error) {
     dnsOk = false
-    push('dns', false, String(error?.message ?? error), '检查主机名拼写、/etc/hosts 或内网 DNS；也可以用 IP 直连')
+    push('dns', false, common.errorText(error), '检查主机名拼写、/etc/hosts 或内网 DNS；也可以用 IP 直连')
   }
 
   // ── tcp ───────────────────────────────────────────────────────────────────
@@ -277,7 +278,7 @@ async function diagnose({ peer, settings, receiver }) {
       tcpOk = true
       push('tcp', true, `TCP ${host}:${port} 连通 (${ms}ms)`)
     } catch (error) {
-      const code = error?.code ?? String(error?.message ?? error)
+      const code = error?.code ?? common.errorText(error)
       push(
         'tcp',
         false,
@@ -312,7 +313,7 @@ async function diagnose({ peer, settings, receiver }) {
         push('http', false, `GET ${identityUrl} → HTTP ${result.status} ${result.text.slice(0, 160)}`)
       }
     } catch (error) {
-      push('http', false, `GET ${identityUrl} 失败：${String(error?.message ?? error)}`, '节点可能只开了 GUI 端口但没挂 guild 路由')
+      push('http', false, `GET ${identityUrl} 失败：${common.errorText(error)}`, '节点可能只开了 GUI 端口但没挂 guild 路由')
     }
   }
 
@@ -341,7 +342,7 @@ async function diagnose({ peer, settings, receiver }) {
       reported = keys.parsePublicKey(peerFacts.publicKey)
     } catch (error) {
       reported = undefined
-      push('keys', false, `节点 /identity 的公钥无法解析：${String(error?.message ?? error)}`)
+      push('keys', false, `节点 /identity 的公钥无法解析：${common.errorText(error)}`)
     }
     if (reported !== undefined) {
       const match = reported.fingerprint === peerKey.fingerprint
@@ -379,7 +380,7 @@ async function diagnose({ peer, settings, receiver }) {
         push('sign', false, `签名 GET ${path} → HTTP ${result.status}：${result.body?.error ?? result.text.slice(0, 160)}`, explainSignatureFailure(result.status, result.body))
       }
     } catch (error) {
-      push('sign', false, `签名请求失败：${String(error?.message ?? error)}`)
+      push('sign', false, `签名请求失败：${common.errorText(error)}`)
     }
   }
 
@@ -451,7 +452,7 @@ async function main() {
   try {
     options = parseArgs(process.argv.slice(2))
   } catch (error) {
-    console.error(`guild-doctor: ${String(error?.message ?? error)}\n\n${USAGE}`)
+    console.error(`guild-doctor: ${common.errorText(error)}\n\n${USAGE}`)
     process.exit(1)
   }
   if (options.help) {
@@ -465,7 +466,7 @@ async function main() {
   try {
     settings = loadGuildRow(configFile)
   } catch (error) {
-    console.error(`guild-doctor: 读取 ${configFile} 失败：${String(error?.message ?? error)}`)
+    console.error(`guild-doctor: 读取 ${configFile} 失败：${common.errorText(error)}`)
     process.exit(1)
   }
   const configProblems = [

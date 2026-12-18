@@ -9,7 +9,7 @@ import { registry as registryModule } from '../lib/contracts/registry.js'
 import { constants } from '../lib/contracts/constants.js'
 import { implementationContext } from '../lib/contracts/context.js'
 import { fileProtocols as fileProtocolsModule } from '../lib/contracts/file-protocols.js'
-import { fileFlow } from '../lib/shared/file-flow.js'
+import { fileFlow } from '../lib/shared/files.js'
 import { records } from '../lib/shared/records.js'
 import { cache as cacheModule } from '../lib/runtime/cache.js'
 

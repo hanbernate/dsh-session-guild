@@ -13,6 +13,7 @@
 | `lib/p2p/peers.js` | 导出 `peers` 命名空间（`peers.createPeers`）：p2p implementation 自己维护的直连节点集（只读 `remote[]`）；查找、鉴权、工作区目标解析、状态/对账与取消。实例挂在该 implementation 上，不出现在 `runtime.peers`。 |
 | `lib/p2p/extra.js` | 导出 `p2pExtra` 命名空间（`p2pExtra.compose`）：构造 p2p 实现自己的 `record.extra`（`remote`、`group`、`access`、可选 `runtime`），未定义字段不写入。 |
 | `lib/p2p/routes.js` | 导出 `routes` 命名空间：direct 四路由契约（`routes.listWorkspaces` / `routes.publish` / `routes.status` / `routes.reconcile`）以及 append / resume / cancel（`routes.append` / `routes.resume` / `routes.cancel`）；状态读取不带 session 查询参数，append / resume / cancel 的请求体只用 `commissionId`，批量对账的 items 只带 `commissionId`；raw 响应与 legacy protocol 校验也在这里。 |
+| `lib/p2p/blob-transfer.js` | 导出 `blobTransfer` 命名空间（`blobTransfer.uploadBlob` / `.downloadBlobToFile`）：直连 receiver 的 `/blobs` 原始字节上传与下载，空 body 签名、SHA-256 校验与流式落盘；只服务直连 blob 协议。 |
 | `lib/p2p/ledger.js` | 直接导出 `P2PCommissionLedger` 类，并导出 `ledger` 命名空间（`ledger.defaultLedgerFile`）。直连接收端的 `commissionId → commissionSessionId` 幂等账本（唯一持久化）：只存 id、workspace、权限与请求哈希，7 天 TTL，不存委托正文或凭据。 |
 | `lib/p2p/receiver.js` | 导出 `receiver` 命名空间（`receiver.createRemoteControl` / `receiver.mountRemoteControl`）：直连接收端 receiver 路由（鉴权 → 权限 → 操作，SSE）；按 `commissionId` 在幂等账本里解析 commissionSession（旧调用方传入的会话 id 仅作兼容回退）；也向 guild-server 链路暴露 `acceptServerEvent`。 |
 | `lib/p2p/tools/list-workspaces.js` | 导出 `listWorkspaces` 命名空间（`listWorkspaces.listP2PWorkspaces`）：通过 `GET /workspaces` 发现，节点只暴露 id/title，不暴露路径；失败的节点从 `nodes` 中省略，不影响其他实现。 |

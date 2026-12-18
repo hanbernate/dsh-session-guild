@@ -47,7 +47,8 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 | `guild_list_workspaces` | commissionClient | 开始前：发现本机工作区与远端节点的 `nodeId/workspaceId` |
 | `guild_publish_commission` | commissionClient | 第一步：建 commissionSession、写入权限、投递需求，返回 `{ commission }`（其中含 `commissionId`、`status`、`round`；模型/ACL/远端目标信息等实现数据都在 `commission.extra`） |
 | `guild_list_commissions` | commissionClient | 任何时候：返回 `{ commissions: Commission[] }`，列本会话的 commission 与状态 |
-| `guild_collect` | commissionClient | 报告到达后（或用户问“那件事怎么样了”）：返回 `{ commission, report? }`，读回报、对账远端 |
+| `job_output` | commissionClient | **首选**：用 `commission.jobId` 直接读取后台回报任务的结果（任务已就绪时读取；需要等待时可传 `wait: true`） |
+| `guild_collect` | commissionClient | **降级/补读**：`job_output` 拿不到结果时（job 已消失、没有 job、插件重载、用户事后询问）返回 `{ commission, report? }`，也可对账远端 |
 | `guild_append` | commissionClient | 用 `commissionId` 追加：进行中是 steering，已完成则开新一轮 |
 | `guild_resume` | commissionClient | 重启/归档后：恢复 commissionSession 并唤醒，不新建会话 |
 | `guild_report` | agent 端 | 收尾：完成或拒收，一轮一次 |
@@ -56,7 +57,8 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 都使用同一个公开 `Commission` 结构（`guild_append` 另带 `delivered`，`guild_resume` 的每项另带
 `restored`/`delivered`），插件不生成用户向的自然语言回执。
 调用成功后，由你在回复中用**用户当前使用的语言**说明结果：委托 id、目标工作区、随委托投递的文件、
-是否登记了后台回报任务（`commission.jobId`；没有就用 `guild_collect` 读取），以及 `commission.notes` 提醒；
+是否登记了后台回报任务（`commission.jobId`；有就优先用 `job_output` 直接读取该 job 的结果，没有 job
+才走消息投递或 `guild_collect`），以及 `commission.notes` 提醒；
 不要直接把 JSON 原样贴给用户，也不要假设用户能读懂 `notes` 的原始语言。
 
 ## 计划：先拆并行，再排串行
@@ -68,7 +70,8 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
   `guild_publish_commission` 全部发出去，不要发一封等一封。
 - 只有下一封的正文必须用上一封的结论或产物时，才让它等上一封；拿不准就按独立处理，
   后面用 `guild_append` 补要求。
-- 发完就结束回合。报告经 background job 回来，再按 `commissionId` 逐封 `guild_collect`。
+- 发完就结束回合。报告经 background job 回来：收到通知后按各自的 `jobId` 逐封用 `job_output` 读取结果；
+  只有 job 拿不到结果时，才按 `commissionId` 用 `guild_collect` 补读。
 - 并行有边界：同一台机器、同一个 checkout 上的并行委托会写同一批文件，把并行块按目录或
   文件切开，或分到不同工作区、不同机器。并行也不等于重复：同一件事只 publish 一次。
 - workflow 编排同理：先按依赖分层，同层并行；委托只是某一层的执行载体，不要因为「要等回报」
@@ -80,8 +83,8 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 
 1. `guild_publish_commission`，`workspace` 写当前工作区，`commission` 写目标 + 验收标准。
 2. 立刻结束这一轮：报告会以 background job 的形式回来，**不要**轮询。
-3. 收到 job 通知（或用户来问）时以该委托的 `commissionId` 调用 `guild_collect`，读结果的
-   `report.summary` 与 `report.artifacts`。
+3. 收到 job 通知时用 `job_output` 读取该 job 的结果；如果 job 已消失、插件重载，或用户事后才问，
+   再用 `guild_collect` 按该委托的 `commissionId` 补读 `report.summary` 与 `report.artifacts`。
 4. 要补要求就 `guild_append`；要收尾就基于报告回复用户。
 
 当前工作区的子会话与本会话共享同一份 checkout；不要让它和本会话同时修改同一批文件。
@@ -107,8 +110,9 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 
 ## 等待与收集
 
-- `guild_collect` 是**对账入口，不是轮询器**：不阻塞、不轮询、不开回合。用它处理 job 通知、页面重载、
-  用户提问、以及 job 已经消失的旧 commission。
+- 回报优先用 `job_output` 直接读取：`commission.jobId` 是任务 id，收到完成通知后读它即可。
+  `guild_collect` 是**降级/对账入口，不是轮询器**：不阻塞、不轮询、不开回合；只在 job 已消失
+  （重启、插件重载、owner 释放）、没有 job（消息投递）、用户事后询问或需要远端对账时使用。
 - `in_progress` 是正常等待态。委托可能正在执行，也可能在等节点用户确认，别据此重发。
 - 结果里如果提示某个已完成 commission 的 job 还没结算，按它给出的清理动作处理，不要把这条委托当成失败。
 - 报告默认经 background job 送达（`reportDelivery: auto`）；宿主没有 jobs 时退回消息投递，
@@ -154,7 +158,8 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 ## 常见误区
 
 - 同一任务重复 publish：先 `guild_list_commissions`，已有委托就 append，不要新建。
-- 报告没到就 append 追问进度：那只是又一条消息；进度看 `guild_collect` 和 commissionSession 本身。
+- 报告没到就 append 追问进度：那只是又一条消息；进度看 `guild_list_commissions`、`guild_collect` 和 commissionSession 本身。
 - 把 `guild_report` 当聊天回复：它不向 commissionClient 发消息，只结算 round 和 job。
-- 并发几封委托却只 collect 一封：每封委托都要用自己的 `commissionId` 调用 `guild_collect`。
+- 并发几封委托却只读一封：每封委托都登记了自己的回报 job，应按各自的 `jobId` 逐个使用 `job_output`；
+  需要补读时才按各自的 `commissionId` 使用 `guild_collect`。
 - 把 commission 正文写成执行计划：commissionAgent 自己决定做法，给它目标和验收标准即可。

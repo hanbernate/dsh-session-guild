@@ -91,8 +91,9 @@ whenToUse: 首次配对、配置 auth/remote/guildServer/receiver、交换公钥
    `guild-e2e.txt`）。注意：工作区要在**对方给本节点声明的接收范围**内，否则第一封就会被
    按 `guild-receive` 拒收（`declined`），而不是收到回报。另外远端按它的默认权限启动，
    需要写文件时先确认那边默认权限够，或在 `commission` 里请那边的人放行。
-4. **收回报**：用该委托的 `commissionId` 调用 `guild_collect`，确认 `commission.status` 与 `report` 里的
-   `summary`、`artifacts`、`files`。
+4. **收回报**：收到回报通知后优先用该委托的 `jobId` 调用 `job_output` 直接读取结果；job 已消失或
+   需要与节点对账时，再用 `commissionId` 调用 `guild_collect` 补读。确认 `commission.status` 与
+   `report` 里的 `summary`、`artifacts`、`files`。
 5. **反向**：在节点向本机投一封。两边都收到过对方的委托，配对完成。
 
 ## 远端专有约束

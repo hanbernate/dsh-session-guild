@@ -153,10 +153,10 @@ append/resume/cancel）、`lib/guild-server/tools/`（guild-api v1 契约），�
 是公开入口工具，按实现分派；共享依赖在 `lib/shared/` 与 `lib/runtime/`。Guild Server 的接收方用同一条
 `/events` 处理 `commission.assigned`、`commission.appended`、`commission.resumed`、`blob.uploaded`，
 并只通过 `POST /commissions/{commissionId}/report` 回报。
-`guild_publish_commission` 还接受可选的 ACL `group` 和 `access` 位；省略 group 时由 server
+`guild_publish_commission` 还接受可选的 ACL `group` 和 `access` 模式；省略 group 时由 server
 解析为发布者主 group，有效值从 `POST /commissions` 的 `Commission.group` / `Commission.access` 读取，
-不再从 publish 响应回显；`access` 默认 750（owner `rwx` / 有效 group `r-x` / other
-`---`）。这套 ACL 与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire
+不再从 publish 响应回显；`access` 是 owner/group/other 的三位八进制字符串（每位 4/2/1 位分别表示
+读、追加/steer/取消、认领执行），默认 `750`。这套 ACL 与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire
 出口，插件不把请求提示保存为已授予值，也不在公开结果里返回；请求提示只写进投递文案，由目标节点判断。
 
 桌面版宿主自己的 web server 只在 `127.0.0.1` 随机端口，所以桌面作为接收端时必须配

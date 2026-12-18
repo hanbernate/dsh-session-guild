@@ -68,8 +68,8 @@ guild-server 响应统一为
 `GET /commissions/{commissionId}/blobs/{digest}` 拉取并校验后落进本机 blob store。发起方收到
 `commission.reported.files` 同样按协议拉取后再 staging 到客户端会话。`blob.uploaded` 只是通知，
 不触发下载。ACL 的 `group` 可省略（server 解析 owner 主 group，有效值从 `POST /commissions`
-的 `Commission.group` / `Commission.access` 读取）；`access` 默认 750（owner rwx / 有效 group
-r-x / other ---），与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire
+的 `Commission.group` / `Commission.access` 读取）；`access` 是 owner/group/other 的三位八进制
+字符串，默认 750，与 `sandboxPermission` 是两套概念；实际授予的 sandboxPermission 没有 wire
 出口。
 
 ### 文件传输的宿主能力

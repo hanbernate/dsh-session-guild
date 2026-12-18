@@ -55,7 +55,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 - 输入：`implementation`（可选，已安装实现的 label，默认 `local`；内置值为 `local` / `p2p` / `guild-server`）、`workspace`（必填）、`commission`（必填）、`title`（必填）、`sandboxPermission`（可选）、
   `provider` / `model` / `reasoningEffort`（可选，仅本地委托的模型选择）、`files`
   （可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）、`group`
-  （可选 ACL 组）、`access`（可选 ACL 位）。`commission` 是
+  （可选 ACL 组）、`access`（可选 ACL 模式）。`commission` 是
   目标与验收标准，不应包含执行计划；回报纪律需要时直接写进 `commission`，插件不追加。
   `title` 是这次委托的名字：commissionSession 在侧边栏里用它、`guild_list_commissions`
   也用它作为条目名，所以写成短标题（几个词，中文约 12 字以内），不要句子、不要复述需求、
@@ -94,8 +94,8 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 - **结果渲染**：所有工具的 `output.render` 都按[项目规范](../conventions.md)返回可选的提示文本块和必有的结果对象紧凑 JSON 块（提示块在前，JSON 块在后）；提示块只用于 JSON 本身表达不了的模型提示，不把 JSON 字段翻译成自然语言，也不生成插件的自然语言回执。模型需要在自己的回复里用用户语言说明委托 id、目标工作区、文件、回报任务和 `notes` 等结果，不要把 JSON 原样当作给用户的摘要。
 - **ACL 与 sandbox 权限是两套概念。** `group` 是接收 ACL 组（可省略；server 解析为
   owner 主 group，响应/状态返回有效值；owner 无主 group 或歧义时由 server 要求显式
-  指定）。`access` 默认 750（owner rwx / 有效 group r-x / other ---）；直连没有 group，
-  group bits 为空。`sandboxPermission` 仍是 commissionSession 的 sandbox preset，不受 `access` 影响。
+  指定）。`access` 是 owner / 有效 group / other 的三位八进制字符串，默认 750；直连没有
+  group，group 位为 0。`sandboxPermission` 仍是 commissionSession 的 sandbox preset，不受 `access` 影响。
 - **没有回报模式参数。** 投递的需求正文就是 `commission` 原文；需要「先确认再回报」这类
   纪律时，由调用方写进 `commission`。
 - 本机权限解析顺序：

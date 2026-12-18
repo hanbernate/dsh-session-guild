@@ -67,7 +67,7 @@ test('renderListCommissions keeps commissionId and all public fields in JSON', (
       extra: {
         nodeName: 'winbox',
         group: 'render-team',
-        access: { owner: 'rwx', group: 'r-x', other: '---' },
+        access: '750',
       },
       files: [{ name: 'a.txt' }, { name: 'b.txt' }],
     }],

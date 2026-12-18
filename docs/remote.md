@@ -600,7 +600,7 @@ append / resume / cancel 请求体不带 `commissionSessionId`；`POST /commissi
       "round": "",
       "title": "",
       "group": "",
-      "access": { "owner": "", "group": "", "other": "" },
+      "access": "",
       "artifacts": { "path": "", "description": "", "exists": "", "bytes": "", "isDirectory": "" },
       "archived": "",
       "running": "",
@@ -630,7 +630,7 @@ append / resume / cancel 请求体不带 `commissionSessionId`；`POST /commissi
   "questValue": 1000,
   "sandboxPermission": "workspace-write",
   "group": "render-team",
-  "access": { "owner": "rwx", "group": "r-x", "other": "---" },
+  "access": "750",
   "client": {
     "nodeId": "linux-box",
     "nodeName": "开发机",
@@ -689,11 +689,11 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 `group` 是**接收 ACL 组**，只是受众，不是执行目标；`workspace` 仍是执行目标。它可以
 省略/传空：server 解析为发布者所属的主 group，**有效 group 只从 `POST /commissions` 的
 `Commission.group` 读取**，publish 响应不再回显；owner 没有主 group 或归属有歧义时 server
-返回 400/403，要求显式传 group。直连没有 group，group bits 视为空。
+返回 400/403，要求显式传 group。直连没有 group，group 位为 0。
 
-`access` 是 ACL 三主体 × 三动作（r 读正文/状态/报告/事件；w 追加/steer；x
-领取/执行/提交完成或拒绝），默认 **750**：owner `rwx` / 有效 group `r-x` / other
-`---`。它与 `sandboxPermission`（目标 Session 的 sandbox preset）是**两套概念**，不要混用。
+`access` 是 ACL 模式：三位八进制字符串，依次为 owner / 有效 group / other；每位
+4=读正文/状态/报告/事件，2=追加/steer/取消，1=领取/执行/提交完成或拒绝，默认 **750**。
+它与 `sandboxPermission`（目标 Session 的 sandbox preset）是**两套概念**，不要混用。
 `Commission.access` 是读取它的唯一出口。
 
 `files` 省略时是纯文本委托；给了 `files` 时，请求 JSON 只带文件引用，其中

@@ -191,11 +191,12 @@ dependencies live in `lib/shared/` and `lib/runtime/`. The receiving side of a g
 opens the same `/events` stream and handles `commission.assigned`, `commission.appended`,
 `commission.resumed` and `blob.uploaded`; it reports only through
 `POST /commissions/{commissionId}/report`.
-`guild_publish_commission` also accepts an optional ACL `group` and `access` bits.
+`guild_publish_commission` also accepts an optional ACL `group` and `access` mode.
 The server resolves an omitted group to the publisher's primary group; the
 effective values are read back from `POST /commissions` (`Commission.group`,
-`Commission.access`), not from the publish response. `access` defaults to 750 (owner
-`rwx`, effective group `r-x`, other `---`). This ACL is separate from the
+`Commission.access`), not from the publish response. `access` is a three-digit octal
+string for owner/group/other (each digit's 4/2/1 bits mean read, append/steer/cancel,
+claim/execute) and defaults to `750`. This ACL is separate from the
 sandbox `sandboxPermission`; the granted preset has no wire outlet, so the plugin never
 stores or returns the request hint as a granted value — it is only written into the
 delivered commission text for the target node to judge.

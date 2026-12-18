@@ -636,7 +636,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
                 status: 'in_progress',
                 round: 1,
                 group: 'primary-group',
-                access: { owner: 'rwx', group: 'r-x', other: '---' },
+                access: '750',
               }),
         })
       })
@@ -740,14 +740,14 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(Object.hasOwn(commission, 'sessionId'), false)
   assert.equal(commission.sandboxPermission, undefined, 'the granted permission has no wire outlet')
   assert.equal(commission.extra.group, 'primary-group', 'the server-resolved effective group is stored')
-  assert.deepEqual(commission.extra.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.deepEqual(commission.extra.access, '750')
   assert.equal(commission.extra.remote.node, 'win', 'remote target data lives in extra')
   assert.equal(commission.extra.remote.nodeName, '渲染机')
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: commission.commissionId }, publisher.exec())
   assert.deepEqual(Object.keys(collected), ['commission'])
   assert.equal(collected.commission.extra.remote.node, 'win')
   assert.equal(collected.commission.extra.group, 'primary-group')
-  assert.deepEqual(collected.commission.extra.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.deepEqual(collected.commission.extra.access, '750')
   assert.equal(collected.commission.status, 'in_progress')
   assert.equal(collected.commission.round, 1)
   assert.equal(publishBody.client.description, '发起端描述（自由文本）')
@@ -758,7 +758,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(Object.hasOwn(publishBody, 'protocol'), false, 'the version is carried only by the path prefix')
   assert.equal(Object.hasOwn(publishBody, 'commissionId'), false, 'the hub generates the commission id')
   assert.equal(Object.hasOwn(publishBody, 'group'), false, 'an omitted group is resolved by the server')
-  assert.deepEqual(publishBody.access, { owner: 'rwx', group: 'r-x', other: '---' })
+  assert.deepEqual(publishBody.access, '750')
   assert.equal(Object.hasOwn(publishBody, 'guild'), false, 'the plugin leaves guild to the server')
   assert.equal(Object.hasOwn(publishBody, 'initiator'), false, 'initiator is gone from the wire')
   assert.equal(Object.hasOwn(publishBody, 'mode'), false, 'mode is gone from the wire')
@@ -768,7 +768,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(Object.hasOwn(queryBody.bom.commissions, 'sessionId'), false, 'the Commission schema has no sessionId')
   assert.equal(Object.hasOwn(queryBody.bom.commissions, 'files'), false, 'the Commission schema has no files')
   assert.equal(queryBody.bom.commissions.group, '')
-  assert.equal(queryBody.bom.commissions.access.owner, '')
+  assert.equal(queryBody.bom.commissions.access, '')
   assert.equal(queryBody.bom.commissions.code, '')
   assert.equal(queryBody.bom.commissions.error, '')
   assert.equal(paths.includes('POST /guild-remote/v1/availableNodes'), true)
@@ -855,12 +855,12 @@ test('a guild-server publish reads the envelope and server commissionId, filters
     commission: 'acl',
     title: 'acl',
     group: 'render-team',
-    access: { owner: 'rwx', group: 'r--', other: '---' },
+    access: '740',
   }, publisher.exec())
   assert.equal(publishBodies.at(-1).group, 'render-team')
-  assert.deepEqual(publishBodies.at(-1).access, { owner: 'rwx', group: 'r--', other: '---' })
+  assert.equal(publishBodies.at(-1).access, '740')
   assert.equal(withAcl.commission.extra.group, 'render-team')
-  assert.deepEqual(withAcl.commission.extra.access, { owner: 'rwx', group: 'r--', other: '---' })
+  assert.equal(withAcl.commission.extra.access, '740')
 
   missingIds.add(withAcl.commission.commissionId)
   const missing = await publisher.tools.get('guild_collect').execute({ commissionId: withAcl.commission.commissionId }, publisher.exec())
@@ -932,7 +932,7 @@ test('publish creates a peer session and the pushed report settles the local job
   assert.equal(commission.extra.remote.node, 'win', 'remote target data lives in extra')
   assert.equal(commission.extra.remote.nodeName, '渲染机')
   assert.equal(commission.extra.group, undefined, 'a direct commission has no ACL group')
-  assert.deepEqual(commission.extra.access, { owner: 'rwx', group: '---', other: '---' }, 'direct group bits are empty')
+  assert.equal(commission.extra.access, '700', 'a direct commission zeroes the group digit')
   assert.equal(commission.sandboxPermission, 'read-only', 'the applied peer default is reported as granted')
   assert.equal(commission.title, '渲染预告片')
   assert.equal(commission.status, 'in_progress')
@@ -1132,7 +1132,7 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
     commission: '按约定完成',
     questValue: 10,
     group: 'render-team',
-    access: { owner: 'rwx', group: 'r-x', other: '---' },
+    access: '750',
     sandboxPermission: 'workspace-write',
     client: { nodeId: 'linux', nodeName: '开发机', description: '发起端', sessionId: 'C1', title: '主会话' },
     guild: { nodeId: 'hub', nodeName: 'Hub', description: '社区 hub' },

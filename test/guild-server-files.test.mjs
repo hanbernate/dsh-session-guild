@@ -312,7 +312,7 @@ function createHub({ onBlob, onBlobUpload } = {}) {
           status: 'in_progress',
           round: 1,
           group: 'primary-group',
-          access: { owner: 'rwx', group: 'r-x', other: '---' },
+          access: '750',
         })
         ok({ commissionId, duplicate: false, notes: [], relay: { targetNodeId: 'winbox' } }, 201)
         void body

@@ -606,6 +606,7 @@ append / resume / cancel 请求体不带 `commissionSessionId`；`POST /commissi
       "running": "",
       "active": "",
       "checkedAt": "",
+      "extra": "",
       "code": "",
       "error": ""
     }
@@ -742,6 +743,12 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 再由发起方拉取。`sessionId`（commissionClient 自己的会话）只在 `client` 信息里；agent 会话 id 是
 `commissionSessionId`，不出现在 guild-server wire 上；直连方言只在发布响应中回传它，后续
 append / resume / cancel 只用 `commissionId`。
+
+报告正文（供发起方 `job_output` 展示的文本）由委托处理方生成，放在实现自有的
+`extra.report = { round, result }` 扩展里，而不是由发起方插件按 summary/产物重新拼装。
+直连实现的 status 响应与 `commission.reported` 事件会携带该扩展；Guild Server 若直接返回结果，
+也放在同一位置。发起方的 `applyStatus` 只原样使用 `extra.report.result`（按 round 校验），
+再追加只有发起方知道的附件投递结果；缺少该扩展时退回中性的 summary/产物兜底。
 
 ### 5.6 工作区上报与附件拉取
 

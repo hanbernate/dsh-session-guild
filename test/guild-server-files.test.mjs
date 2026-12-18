@@ -970,3 +970,58 @@ test('commission.reported files are pulled into the client session; a failed pul
   assert.equal(settled.status, 'completed')
   assert.equal(publisher.stagedFiles.filter(file => file.name === 'missing.bin').length, 1)
 })
+
+test('a guild-server report result is used verbatim from the implementation extra', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-server-result-'))
+  const hub = createHub()
+  const port = await hub.listen()
+  const publisher = makeFixture({
+    config: {
+      receiver: {
+        enabled: false,
+        nodeId: 'linux',
+        nodeName: '开发机',
+        privateKeyFile: join(tmp, 'linux.pem'),
+        blobDir: join(tmp, 'blobs-client'),
+      },
+      guildServer: [{
+        id: 'hub',
+        name: 'Hub',
+        url: `http://127.0.0.1:${port}`,
+        path: '/guild-remote/v1',
+        timeoutMs: 2000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+  })
+  cleanup(t, { fixtures: [publisher], hub })
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'hub/w-video',
+    commission: 'x',
+    title: '服务端结果',
+  }, publisher.exec())
+  assert.equal(await waitFor(() => hub.commissions.size === 1), true)
+  const commissionId = published.commission.commissionId
+  hub.commissions.get(commissionId).status = 'completed'
+  const serverText = '服务端直接返回的委托结果\n\n交付产物：\n- /remote/out.bin'
+  hub.push({
+    type: 'commission.reported',
+    commissionId,
+    round: 1,
+    status: 'completed',
+    outcome: 'completed',
+    summary: '模型摘要不应覆盖实现结果',
+    artifacts: [],
+    extra: { report: { round: 1, result: serverText } },
+  })
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.equal(outcome.result, serverText, 'the implementation result is passed through without plugin composition')
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId }, publisher.exec())
+  assert.equal(collected.report.summary, '模型摘要不应覆盖实现结果')
+})

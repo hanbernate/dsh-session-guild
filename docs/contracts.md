@@ -168,6 +168,8 @@ ctx.sessionGuild.registerFileProtocol({
 
 记录必须带 `implementation`。缺失该字段的记录不参与分派；旧版本节点/记录需要按当前版本重新发布或升级。记录同时可带一个实现自有的 `extra`；cache、`records`、`commissionView` 和工具都不解释其内部结构，工具只通过实现的 `observe` / `refresh` 获取提示。
 
+内置远端实现把供 `job_output` 展示的报告正文放在 `extra.report = { round, result }` 里：直连由委托处理方（接收方 agent）生成并随 status/事件透传，Guild Server 由 server 直接返回；发起方共享的 `applyStatus` 只按 round 取用该文本，再追加本地的附件投递结果。
+
 实现卸载后：
 
 - 已存在的委托仍留在 Session 日志和 cache 中；

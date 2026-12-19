@@ -143,9 +143,11 @@ guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（
 `code: ""`），请求不带 `protocol` 字段，`commissionId` 由 Guild Server 生成；幂等键是
 `origin + 请求内容哈希`（重放时 `data.duplicate: true`）。`availableNodes` 支持可选的
 `group` 过滤并返回节点的 `groups`；workspace 为 `{id, title, description}`，`id` 是
-`nodeId/remoteId` 路由键；插件在 `guild_list_workspaces` 中去掉 `nodeId/` 前缀，
-只显示 workspace id（节点信息由 `node` 引用），`guild_publish_commission` 用
-`<node>/<workspaceId>` 选择后在发往 server 时还原路由键。
+`nodeId/remoteId` 路由键；插件在 `guild_list_workspaces` 中去掉 `nodeId/` 前缀得到
+兼容的 workspace id（节点信息由 `node` 引用），并把完整路由键保留为 `routingId`；
+`guild_publish_commission` 用 `<node>/<workspaceId>` 或 `<node>/<routingId>`
+（如 `S/N1/main`）选择后在发往 server 时还原路由键。同一 server 背后多节点同名
+工作区未限定时会报错并列出候选，不会静默取第一个。
 按实现拆成三套工具：`lib/local/tools/`（本机）、`lib/p2p/tools/`（直连路由 + append/resume）、`lib/guild-server/tools/`（guild-api v1 契约），分别由
 `lib/local/localTool.js`（`localTool`）、`lib/p2p/p2pTool.js`（`p2pTool`）与
 `lib/guild-server/guildServerTool.js`（`guildServerTool`）聚合；`lib/tools/*`

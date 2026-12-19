@@ -868,7 +868,7 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
   assert.equal(failing.uploadHits, 3, 'the upload is retried three times')
 })
 
-test('commission.reported files are pulled into the client session; a failed pull keeps the commission in_progress', async t => {
+test('commission.reported files are pulled into the client session; a permanent pull failure settles with a note', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-reported-files-'))
   const bytes = Buffer.from('report-attachment')
   const digest = sha256(bytes)
@@ -906,6 +906,12 @@ test('commission.reported files are pulled into the client session; a failed pul
   })
   cleanup(t, { fixtures: [publisher], hub })
   t.after(() => rm(tmp, { recursive: true, force: true }))
+  assert.equal(await waitFor(() => hub.readyCount === 1), true, 'the publisher opens the hub event stream')
+  assert.equal(await waitFor(() => hub.workspaces.length === 1), true, 'the ready hook has run its initial reconcile')
+  const listedCommission = async id => {
+    const value = await publisher.tools.get('guild_list_commissions').execute({}, publisher.exec())
+    return value.commissions.find(commission => commission.commissionId === id)
+  }
 
   const published = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'hub/w-video',
@@ -914,8 +920,11 @@ test('commission.reported files are pulled into the client session; a failed pul
   }, publisher.exec())
   assert.deepEqual(Object.keys(published), ['commission'])
   assert.equal(Object.hasOwn(published.commission, 'commissionSessionId'), false, 'guild-server results never carry an agent session id')
-  assert.equal(await waitFor(() => hub.readyCount === 1), true)
   assert.equal(await waitFor(() => hub.commissions.size === 1), true)
+  assert.equal(await waitFor(async () => {
+    const commission = await listedCommission(published.commission.commissionId)
+    return typeof commission?.extra?.runtime?.checkedAt === 'number'
+  }), true, 'the publish reconciliation has been applied')
   hub.commissions.get(published.commission.commissionId).status = 'completed'
   hub.push({
     type: 'commission.reported',
@@ -936,7 +945,8 @@ test('commission.reported files are pulled into the client session; a failed pul
   const pulledContents = await Promise.all(pulled.map(name => readFile(join(tmp, 'tmp-files', name), 'utf8')))
   assert.ok(pulledContents.includes('report-attachment'), 'the server file is pulled to the configured temporary directory')
 
-  // A failed pull must not settle the job or mark the commission completed.
+  // A permanent pull failure (expired blob, 410) settles the report with a
+  // note instead of leaving the job and commission open forever.
   blobMode = 'expired'
   const second = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'hub/w-video',
@@ -944,6 +954,10 @@ test('commission.reported files are pulled into the client session; a failed pul
     title: '附件不可用',
   }, publisher.exec())
   assert.equal(await waitFor(() => hub.commissions.size === 2), true)
+  assert.equal(await waitFor(async () => {
+    const commission = await listedCommission(second.commission.commissionId)
+    return typeof commission?.extra?.runtime?.checkedAt === 'number'
+  }), true, 'the second publish reconciliation has been applied')
   hub.commissions.get(second.commission.commissionId).status = 'completed'
   hub.push({
     type: 'commission.reported',
@@ -955,34 +969,124 @@ test('commission.reported files are pulled into the client session; a failed pul
     artifacts: [],
     files: [guildFileRef(missing, 'missing.bin', 25)],
   })
-  const listed = async () => {
-    const value = await publisher.tools.get('guild_list_commissions').execute({}, publisher.exec())
-    return value.commissions.find(commission => commission.commissionId === second.commission.commissionId)
-  }
-  assert.equal(await waitFor(async () => {
-    const commission = await listed()
-    return Array.isArray(commission?.notes) && commission.notes.some(note => /附件拉取失败/u.test(note))
-  }), true, 'the failed pull is visible as a note')
-  const failed = await listed()
-  assert.equal(failed.status, 'in_progress', 'a failed attachment pull never marks the commission completed')
-  assert.equal(failed.extra.remote.node, 'hub', 'remote target data is inside extra')
-  assert.equal(failed.extra.remote.nodeName, 'Hub')
-  assert.equal(publisher.services.jobs.get(second.commission.jobId).status, 'running', 'the report job stays open')
-
-  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, publisher.exec())
-  assert.match(collected.commission.notes.join(' '), /文件投递失败|附件/u)
-  const afterCollect = await listed()
-  assert.equal(afterCollect.status, 'in_progress')
-
-  // Once the bytes are reachable again, the same reconciliation completes the
-  // commission and settles the job: the pending descriptors were remembered.
-  blobMode = 'ok'
-  const recovered = await publisher.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, publisher.exec())
-  assert.equal(recovered.commission.status, 'completed')
-  assert.equal(recovered.commission.commissionSessionId, undefined)
-  const settled = await withTimeout(publisher.services.jobs.settled(second.commission.jobId))
+  const fragileOutcome = await withTimeout(publisher.services.jobs.settled(second.commission.jobId))
+  assert.equal(fragileOutcome.status, 'completed')
+  assert.match(fragileOutcome.result, /文件未取回/u)
+  assert.match(fragileOutcome.result, /410|blob-expired|retention/u)
+  const settled = await listedCommission(second.commission.commissionId)
   assert.equal(settled.status, 'completed')
-  assert.equal(publisher.stagedFiles.filter(file => file.name === 'missing.bin').length, 1)
+  assert.match(settled.notes.join(' '), /文件未取回/u)
+  assert.match(settled.notes.join(' '), /410|blob-expired|retention/u)
+  assert.equal(settled.extra.remote.node, 'hub', 'remote target data is inside extra')
+  assert.equal(settled.extra.remote.nodeName, 'Hub')
+  assert.equal(await waitFor(() => publisher.services.jobs.get(second.commission.jobId).status === 'completed'), true, 'the report job is settled')
+  assert.equal(publisher.stagedFiles.some(file => file.name === 'missing.bin'), false, 'the missing file was never staged')
+
+  // The settled record must not remember the failed descriptors: a later
+  // report frame without `files` must not trigger another pull.
+  const hitsBefore = hub.blobHits
+  hub.push({
+    type: 'commission.reported',
+    commissionId: second.commission.commissionId,
+    round: 1,
+    status: 'completed',
+    outcome: 'completed',
+    summary: '第二次回报（无附件）',
+    artifacts: [],
+    files: [],
+  })
+  assert.equal(await waitFor(async () => {
+    const collected = await publisher.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, publisher.exec())
+    return collected.report?.summary === '第二次回报（无附件）'
+  }), true, 'the repeated report is applied')
+  assert.equal(hub.blobHits, hitsBefore, 'cleared pending descriptors are not retried')
+})
+
+test('a retryable guild-server attachment failure keeps the commission in_progress and retries on collect', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-reported-retry-'))
+  const bytes = Buffer.from('retry-attachment')
+  const digest = sha256(bytes)
+  let blobMode = 'server'
+  const hub = createHub({
+    onBlob: ({ digest: requested }) => blobMode === 'server'
+      ? { status: 500, payload: failure('server', 'blob store temporarily down') }
+      : { stream: bytes, digest: requested },
+  })
+  const port = await hub.listen()
+  const publisher = makeFixture({
+    config: {
+      receiver: {
+        enabled: false,
+        nodeId: 'linux',
+        nodeName: '开发机',
+        privateKeyFile: join(tmp, 'linux.pem'),
+        blobDir: join(tmp, 'blobs-client'),
+        tempDir: join(tmp, 'tmp-files'),
+      },
+      guildServer: [{
+        id: 'hub',
+        name: 'Hub',
+        url: `http://127.0.0.1:${port}`,
+        path: '/guild-remote/v1',
+        timeoutMs: 2000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+  })
+  cleanup(t, { fixtures: [publisher], hub })
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  assert.equal(await waitFor(() => hub.readyCount === 1), true, 'the publisher opens the hub event stream')
+  assert.equal(await waitFor(() => hub.workspaces.length === 1), true, 'the ready hook has run its initial reconcile')
+  const listedCommission = async id => {
+    const value = await publisher.tools.get('guild_list_commissions').execute({}, publisher.exec())
+    return value.commissions.find(commission => commission.commissionId === id)
+  }
+
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'hub/w-video',
+    commission: 'x',
+    title: '附件稍后可取',
+  }, publisher.exec())
+  assert.equal(await waitFor(() => hub.commissions.size === 1), true)
+  const commissionId = published.commission.commissionId
+  assert.equal(await waitFor(async () => {
+    const commission = await listedCommission(commissionId)
+    return typeof commission?.extra?.runtime?.checkedAt === 'number'
+  }), true, 'the publish reconciliation has been applied')
+  hub.commissions.get(commissionId).status = 'completed'
+  hub.push({
+    type: 'commission.reported',
+    commissionId,
+    round: 1,
+    status: 'completed',
+    outcome: 'completed',
+    summary: '回报到了但附件暂时拉不到',
+    artifacts: [],
+    files: [guildFileRef(digest, 'retry.bin', bytes.length)],
+  })
+  assert.equal(await waitFor(async () => {
+    const commission = await listedCommission(commissionId)
+    return Array.isArray(commission?.notes) && commission.notes.some(note => /附件拉取失败/u.test(note))
+  }), true, 'the retryable failure is visible as a note')
+  const pending = await listedCommission(commissionId)
+  assert.equal(pending.status, 'in_progress', 'a retryable attachment failure keeps the commission open')
+  assert.equal(publisher.services.jobs.get(published.commission.jobId).status, 'running', 'the report job stays open')
+  assert.equal(hub.blobHits, 3, 'the blob download retries a 5xx three times')
+  assert.equal(publisher.stagedFiles.some(file => file.name === 'retry.bin'), false)
+
+  // The remembered descriptors make a later reconciliation pull successfully.
+  blobMode = 'ok'
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId }, publisher.exec())
+  assert.equal(collected.commission.status, 'completed')
+  const settled = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
+  assert.equal(settled.status, 'completed')
+  assert.match(settled.result, /回传文件/u)
+  assert.match(settled.result, /retry\.bin/u)
+  assert.equal(publisher.stagedFiles.filter(file => file.name === 'retry.bin').length, 1)
+  assert.equal(hub.blobHits, 4, 'the retry on collect succeeds on the first attempt')
 })
 
 test('a guild-server report result is used verbatim from the implementation extra', async t => {

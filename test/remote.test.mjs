@@ -19,6 +19,8 @@ import { config as configModule } from '../lib/runtime/config.js'
 import { client } from '../lib/shared/client.js'
 import { keys as keysModule } from '../lib/shared/keys.js'
 import { guildServerClient } from '../lib/guild-server/client.js'
+import { receiver as receiverModule } from '../lib/p2p/receiver.js'
+import { records } from '../lib/shared/records.js'
 
 const HUB_ID = 'linux'
 const DESKTOP_ID = 'win'
@@ -464,6 +466,129 @@ function authFor(identity, nodeId) {
   }
 }
 
+function unitSession(id, messages = []) {
+  return {
+    id,
+    messages,
+    deriveMessages() {
+      return messages
+    },
+  }
+}
+
+function recordMessage(record) {
+  return { role: 'tool', content: [records.recordBlock(record)] }
+}
+
+function commissionRecordFor(commissionId, owner, sessionId) {
+  return records.recordOf({
+    kind: records.RECORD_KIND.Commission,
+    commissionId,
+    clientSessionId: 'S1',
+    ...(sessionId === undefined ? {} : { commissionSessionId: sessionId }),
+    workspace: 'video',
+    workspacePath: '/ws/video',
+    sandboxPermission: 'read-only',
+    delivery: 'remote',
+    round: 1,
+    extra: {
+      remote: {
+        role: 'agent',
+        node: owner,
+        nodeName: owner,
+        commissionId,
+      },
+    },
+  })
+}
+
+function reportRecordFor(commissionId, summary) {
+  return records.recordOf({
+    kind: records.RECORD_KIND.Report,
+    commissionId,
+    round: 1,
+    outcome: 'completed',
+    summary,
+  })
+}
+
+/** A minimal receiver control for ledger/auth cases that need an exact entry table. */
+function makeUnitReceiver({ perNode = true, entries = [], sessions = [] } = {}) {
+  const sessionMap = new Map(sessions.map(session => [String(session.id), session]))
+  const byAgent = new Map()
+  const cached = new Map()
+  const prompts = []
+  const archived = []
+  const unarchiveCalls = []
+  const cache = {
+    byAgent: id => byAgent.get(String(id)),
+    get: id => cached.get(String(id)),
+    add(record) {
+      const id = String(record.id)
+      cached.set(id, record)
+      if (typeof record.commissionSessionId === 'string' && record.commissionSessionId !== '') {
+        byAgent.set(record.commissionSessionId, record)
+      }
+    },
+    patch(id, changes) {
+      const current = cached.get(String(id))
+      if (current === undefined) return undefined
+      const next = { ...current, ...changes }
+      cached.set(String(id), next)
+      if (typeof next.commissionSessionId === 'string' && next.commissionSessionId !== '') {
+        byAgent.set(next.commissionSessionId, next)
+      }
+      return next
+    },
+  }
+  const controller = {
+    async prompt(request) {
+      prompts.push(request)
+      return { accepted: true }
+    },
+    async state() {
+      return { running: false, active: true }
+    },
+    async events() {
+      return { records: [] }
+    },
+  }
+  const ledgerEntries = new Map(entries.map(([id, entry]) => [String(id), entry]))
+  const control = receiverModule.createRemoteControl({
+    settings: {
+      receiver: {
+        maxFilesPerSet: 20,
+        maxFileSetBytes: 1024 * 1024,
+        acceptFiles: true,
+      },
+    },
+    logger: { info() {}, warn() {} },
+    controller,
+    registry: {
+      async unarchiveSession(id) {
+        unarchiveCalls.push(String(id))
+        const index = archived.indexOf(String(id))
+        if (index >= 0) archived.splice(index, 1)
+      },
+      archiveSession(id) {
+        if (!archived.includes(String(id))) archived.push(String(id))
+      },
+    },
+    workspaces: { archivedIds: () => archived },
+    sessions: {
+      liveSession: async id => sessionMap.get(String(id)),
+      sessionTitleOf: async () => undefined,
+    },
+    permissions: {},
+    cache,
+    ledger: { async get(id) { return ledgerEntries.get(String(id)) } },
+    auth: { perNode },
+    policy: {},
+    identity: {},
+  })
+  return { control, cache, prompts, archived, unarchiveCalls }
+}
+
 const peerConfig = (port, receiverKey, overrides = {}) => ({
   id: 'win',
   name: '渲染机',
@@ -722,7 +847,11 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   const remoteRow = listed.workspaces.find(workspace => workspace.node === 'win')
   assert.equal(remoteRow.id, 'w-video', 'the workspace row carries only the workspace id; the node reference is separate')
-  assert.deepEqual(Object.keys(remoteRow).sort(), ['current', 'description', 'id', 'implementation', 'node', 'title'])
+  assert.equal(remoteRow.routingId, 'winbox/w-video', 'the server routing key is exposed for disambiguation')
+  assert.deepEqual(
+    Object.keys(remoteRow).sort(),
+    ['current', 'description', 'id', 'implementation', 'node', 'routingId', 'title'],
+  )
   assert.deepEqual(listed.nodes[0].groups, ['render-team', 'ops'])
   const availableBody = availableBodies.at(-1)
   assert.equal(Object.hasOwn(availableBody, 'group'), false, 'an omitted group filter is not sent')
@@ -920,6 +1049,216 @@ test('a guild-server publish reads the envelope and server commissionId, filters
     }, publisher.exec()),
     /远端委托始终使用目标部署的默认模型/,
   )
+})
+
+test('guild-server multi-node workspace selectors disambiguate and fail closed', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-server-multinode-'))
+  const publishBodies = []
+  const listedBodies = []
+  const commissions = new Map()
+  let seq = 0
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://guild.local')
+    const respond = (status, payload) => {
+      const text = `${JSON.stringify(payload)}\n`
+      res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) })
+      res.end(text)
+    }
+    const ok = (status, data) => respond(status, { code: '', error: null, traceId: null, data })
+    const readBody = done => {
+      const chunks = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => done(Buffer.concat(chunks)))
+    }
+    const prefix = url.pathname.startsWith('/guild/s/')
+      ? '/guild/s/'
+      : url.pathname.startsWith('/guild/t/') ? '/guild/t/' : undefined
+    if (prefix === undefined) {
+      respond(404, { code: 'not-found', error: 'not found', traceId: null })
+      return
+    }
+    const owner = prefix === '/guild/s/' ? 'S' : 'T'
+    const route = url.pathname.slice(prefix.length)
+    if (req.method === 'GET' && route === 'events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+      res.write(`event: ready\ndata: ${JSON.stringify({
+        node: { id: `hub-${owner}`, name: owner },
+        description: owner,
+      })}\n\n`)
+      return
+    }
+    if (req.method === 'POST' && route === 'availableNodes') {
+      readBody(buffer => {
+        listedBodies.push({ owner, body: JSON.parse(buffer.toString('utf8')) })
+        const nodes = owner === 'S'
+          ? [
+              {
+                id: 'N1',
+                name: '节点一',
+                groups: ['render-team'],
+                workspaces: [
+                  { id: 'N1/main', title: 'main' },
+                  { id: 'N1/solo', title: 'solo' },
+                ],
+              },
+              {
+                id: 'N2',
+                name: '节点二',
+                groups: ['render-team'],
+                workspaces: [{ id: 'N2/main', title: 'main' }],
+              },
+            ]
+          : [{
+              id: 'N1',
+              name: '镜像节点一',
+              groups: ['render-team'],
+              workspaces: [{ id: 'N1/main', title: 'main' }],
+            }]
+        ok(200, { nodes })
+      })
+      return
+    }
+    if (req.method === 'POST' && route === 'commissions/publish') {
+      readBody(buffer => {
+        const body = JSON.parse(buffer.toString('utf8'))
+        publishBodies.push({ owner, body })
+        seq += 1
+        const commissionId = `q-multi-${seq}`
+        commissions.set(commissionId, {
+          commissionId,
+          status: 'in_progress',
+          round: 1,
+          group: body.group ?? 'primary-group',
+          access: body.access,
+        })
+        ok(201, { commissionId, duplicate: false, notes: [] })
+      })
+      return
+    }
+    if (req.method === 'POST' && route === 'commissions') {
+      readBody(buffer => {
+        const body = JSON.parse(buffer.toString('utf8'))
+        const ids = Array.isArray(body.commissionIds) ? body.commissionIds : []
+        ok(200, {
+          commissions: ids.map(id => commissions.get(id) ?? {
+            commissionId: id,
+            status: 'in_progress',
+            round: 1,
+            group: 'primary-group',
+            access: '750',
+          }),
+        })
+      })
+      return
+    }
+    respond(404, { code: 'not-found', error: 'not found', traceId: null })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const target = {
+    url: `http://127.0.0.1:${server.address().port}`,
+    timeoutMs: 2000,
+    connectTimeoutMs: 1000,
+    idleTimeoutMs: 5000,
+    reconnectMinMs: 50,
+    reconnectMaxMs: 100,
+  }
+  const publisher = makeFixture({
+    config: {
+      receiver: {
+        enabled: false,
+        nodeId: 'linux',
+        nodeName: '开发机',
+        description: '发起端',
+        privateKeyFile: join(tmp, 'linux.pem'),
+      },
+      guildServer: [
+        { id: 'S', name: '双节点服务器', url: target.url, path: '/guild/s', ...target },
+        { id: 'T', name: '镜像服务器', url: target.url, path: '/guild/t', ...target },
+      ],
+    },
+    workspaces: [{ id: 'local', title: 'guild', path: '/ws/local' }],
+    initialSessions: [['S1', '/ws/local']],
+  })
+  t.after(async () => {
+    for (const cleanup of publisher.cleanups) {
+      try { cleanup() } catch {}
+    }
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+    await rm(tmp, { recursive: true, force: true })
+  })
+
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
+  const rows = listed.workspaces.filter(row => row.implementation === 'guild-server')
+  assert.equal(rows.length, 4, 'every internal-node workspace is listed')
+  const rowOf = (node, routingId) => rows.find(row => row.node === node && row.routingId === routingId)
+  assert.ok(rowOf('S', 'N1/main'))
+  assert.ok(rowOf('S', 'N2/main'))
+  assert.ok(rowOf('T', 'N1/main'))
+  assert.equal(rowOf('S', 'N1/solo').id, 'solo')
+  const sMains = rows.filter(row => row.node === 'S' && row.id === 'main')
+  assert.deepEqual(
+    sMains.map(row => row.routingId).sort(),
+    ['N1/main', 'N2/main'],
+    'same-id workspaces under one server stay distinguishable through routingId',
+  )
+  assert.ok(sMains.every(row => row.title === 'main'))
+  assert.equal(
+    listed.nodes.find(node => node.id === 'S')?.groups?.[0],
+    'render-team',
+    'internal node groups still merge into the configured node row',
+  )
+
+  const publish = async (workspace, title) =>
+    await publisher.tools.get('guild_publish_commission').execute({
+      workspace,
+      commission: `commission for ${workspace}`,
+      title,
+    }, publisher.exec())
+  const assertWire = routingId => assert.equal(publishBodies.at(-1).body.workspace, routingId)
+
+  const n1 = await publish('S/N1/main', 'n1-main')
+  assertWire('N1/main')
+  assert.equal(n1.commission.title, 'n1-main')
+  assert.equal(n1.commission.workspace, 'main')
+  const n2 = await publish('S/N2/main', 'n2-main')
+  assertWire('N2/main')
+  assert.equal(n2.commission.title, 'n2-main')
+  assert.equal(n2.commission.workspace, 'main')
+  assert.notEqual(n1.commission.commissionId, n2.commission.commissionId)
+  assert.equal(n1.commission.extra.remote.node, 'S')
+  assert.equal(n2.commission.extra.remote.node, 'S')
+
+  const solo = await publish('S/N1/solo', 'solo-title')
+  assertWire('N1/solo')
+  assert.equal(solo.commission.workspace, 'solo')
+  const bareId = await publish('solo', 'bare-solo')
+  assertWire('N1/solo')
+  assert.equal(bareId.commission.workspace, 'solo')
+  const bareRouting = await publish('N1/solo', 'bare-routing')
+  assertWire('N1/solo')
+  assert.equal(bareRouting.commission.workspace, 'solo')
+
+  const ambiguous = async (workspace, candidates) => {
+    const before = publishBodies.length
+    await assert.rejects(
+      () => publish(workspace, 'ambiguous'),
+      error => {
+        for (const candidate of candidates) {
+          assert.ok(
+            error.message.includes(candidate),
+            `error for "${workspace}" must list ${candidate}: ${error.message}`,
+          )
+        }
+        return true
+      },
+    )
+    assert.equal(publishBodies.length, before, `ambiguous selector "${workspace}" sends no publish request`)
+  }
+  await ambiguous('S/main', ['S/N1/main', 'S/N2/main'])
+  await ambiguous('main', ['S/N1/main', 'S/N2/main', 'T/N1/main'])
+  await ambiguous('N1/main', ['S/N1/main', 'T/N1/main'])
+  assert.equal(listedBodies.length >= 2, true, 'both configured guild servers were discovered')
 })
 
 test('publish creates a peer session and the pushed report settles the local job', async t => {
@@ -1941,4 +2280,320 @@ test('workspace descriptions come from receiver.allowedWorkspaces entries for re
     listed.workspaces.find(row => row.node === 'win' && row.id === 'w-video')?.description,
     '视频渲染',
   )
+})
+
+test('a trusted peer cannot fall back to a self-reported session id without a ledger entry', async t => {
+  const { receiver, server, keys } = await pair(t)
+  const peer = peerConfig(server.port, keys.receiver)
+  const auth = authFor(keys.publisher, HUB_ID)
+  const commissionId = 'q-victim'
+  const targetId = 'R-victim'
+  const target = makeSession(targetId, '/ws/video')
+  target.messages.push(
+    recordMessage(commissionRecordFor(commissionId, HUB_ID, targetId)),
+    recordMessage({
+      ...reportRecordFor(commissionId, 'TOP-SECRET-SUMMARY'),
+      artifacts: [{ path: '/secret/artifact', description: 'SECRET-NOTE' }],
+    }),
+  )
+  receiver.sessions.set(targetId, target)
+  receiver.agents.set(targetId, { session: target })
+  receiver.registry.archiveSession(targetId, { stopActivity: true })
+  const messagesBefore = target.messages.length
+
+  await assert.rejects(
+    () => client.requestJson(peer, {
+      method: 'POST',
+      route: `/commissions/${commissionId}/append`,
+      body: { commissionId, commissionSessionId: targetId, message: 'injected prompt' },
+      auth,
+    }),
+    error => {
+      assert.equal(error.status, 404)
+      assert.match(error.message, /台账|归属/)
+      return true
+    },
+  )
+  assert.equal(receiver.prompts.length, 0, 'no prompt reaches the self-reported session')
+  assert.equal(target.messages.length, messagesBefore)
+
+  const status = await client.requestJson(peer, {
+    method: 'POST',
+    route: '/commissions/status',
+    body: { commissions: [{ commissionId, commissionSessionId: targetId }] },
+    auth,
+  })
+  assert.equal(status.ok, true)
+  assert.equal(status.commissions.length, 1)
+  const row = status.commissions[0]
+  assert.equal(row.ok, false)
+  assert.equal(row.status, 'missing')
+  assert.ok(['not-found', 'forbidden'].includes(row.code))
+  const serialized = JSON.stringify(row)
+  assert.doesNotMatch(serialized, /TOP-SECRET-SUMMARY|SECRET-NOTE/)
+  assert.equal(Object.hasOwn(row, 'summary'), false)
+
+  await assert.rejects(
+    () => client.requestJson(peer, {
+      method: 'POST',
+      route: `/commissions/${commissionId}/resume`,
+      body: { commissionId, commissionSessionId: targetId },
+      auth,
+    }),
+    error => {
+      assert.equal(error.status, 404)
+      assert.match(error.message, /台账|归属/)
+      return true
+    },
+  )
+  assert.equal(receiver.prompts.length, 0, 'resume does not wake the self-reported session')
+  assert.equal(receiver.archiveCalls.length, 1, 'resume does not touch the archive registry')
+  assert.equal(receiver.archived.includes(targetId), true)
+  assert.equal(target.messages.length, messagesBefore)
+})
+
+test('per-node append, resume, and status use the owned ledger session over a self-reported one', async t => {
+  const { receiver, server, keys } = await pair(t)
+  const peer = peerConfig(server.port, keys.receiver)
+  const auth = authFor(keys.publisher, HUB_ID)
+  const commissionId = 'q-owned-wire'
+  const created = await client.requestJson(peer, {
+    method: 'POST',
+    route: '/commissions',
+    body: { commissionId, workspace: 'w-video', title: 'owned', commission: 'x' },
+    auth,
+  })
+  const agent = receiver.sessions.get(created.commissionSessionId)
+  assert.ok(agent)
+  const decoy = makeSession('R-decoy', '/ws/video')
+  receiver.sessions.set(decoy.id, decoy)
+  receiver.agents.set(decoy.id, { session: decoy })
+
+  const appended = await client.requestJson(peer, {
+    method: 'POST',
+    route: `/commissions/${commissionId}/append`,
+    body: { commissionId, commissionSessionId: decoy.id, message: 'follow up' },
+    auth,
+  })
+  assert.equal(appended.ok, true)
+  assert.equal(appended.commissionSessionId, agent.id)
+  assert.equal(receiver.prompts.at(-1).sessionId, agent.id)
+  assert.equal(receiver.prompts.some(prompt => prompt.sessionId === decoy.id), false)
+
+  receiver.registry.archiveSession(agent.id, { stopActivity: true })
+  const resumed = await client.requestJson(peer, {
+    method: 'POST',
+    route: `/commissions/${commissionId}/resume`,
+    body: { commissionId, commissionSessionId: decoy.id },
+    auth,
+  })
+  assert.equal(resumed.ok, true)
+  assert.equal(resumed.restored, true)
+  assert.equal(resumed.commissionSessionId, agent.id)
+  assert.equal(receiver.prompts.at(-1).sessionId, agent.id)
+  assert.equal(receiver.archived.includes(agent.id), false)
+  assert.equal(receiver.archived.includes(decoy.id), false)
+
+  agent.messages.push(recordMessage(reportRecordFor(commissionId, 'owned-summary')))
+  const status = await client.requestJson(peer, {
+    method: 'POST',
+    route: '/commissions/status',
+    body: { commissions: [{ commissionId, commissionSessionId: decoy.id }] },
+    auth,
+  })
+  const row = status.commissions[0]
+  assert.equal(row.ok, true)
+  assert.equal(row.commissionId, commissionId)
+  assert.equal(row.commissionSessionId, agent.id)
+  assert.equal(row.status, 'completed')
+  assert.equal(row.summary, 'owned-summary')
+})
+
+test('a per-node ledger entry owned by another node remains forbidden', async t => {
+  const otherTmp = await mkdtemp(join(tmpdir(), 'guild-other-'))
+  const otherKey = keysModule.loadOrCreateIdentity({ file: join(otherTmp, 'other.pem') })
+  t.after(() => rm(otherTmp, { recursive: true, force: true }))
+  const { receiver, server, keys } = await pair(t, {
+    receiverConfig: {
+      remote: [{ id: 'other', name: '另一节点', publicKey: otherKey.publicKeyBase64 }],
+    },
+  })
+  const peer = peerConfig(server.port, keys.receiver)
+  const auth = authFor(keys.publisher, HUB_ID)
+  const otherAuth = authFor(otherKey, 'other')
+  const commissionId = 'q-other-owned'
+  const created = await client.requestJson(peer, {
+    method: 'POST',
+    route: '/commissions',
+    body: { commissionId, workspace: 'w-video', title: 'owner', commission: 'x' },
+    auth,
+  })
+  const agent = receiver.sessions.get(created.commissionSessionId)
+  agent.messages.push(recordMessage(reportRecordFor(commissionId, 'OWNER-SECRET')))
+  const promptsBefore = receiver.prompts.length
+
+  await assert.rejects(
+    () => client.requestJson(peer, {
+      method: 'POST',
+      route: `/commissions/${commissionId}/append`,
+      body: { commissionId, commissionSessionId: agent.id, message: 'steal' },
+      auth: otherAuth,
+    }),
+    error => {
+      assert.equal(error.status, 403)
+      assert.match(error.message, /另一个节点/)
+      return true
+    },
+  )
+  await assert.rejects(
+    () => client.requestJson(peer, {
+      method: 'POST',
+      route: `/commissions/${commissionId}/resume`,
+      body: { commissionId, commissionSessionId: agent.id },
+      auth: otherAuth,
+    }),
+    error => {
+      assert.equal(error.status, 403)
+      return true
+    },
+  )
+  const status = await client.requestJson(peer, {
+    method: 'POST',
+    route: '/commissions/status',
+    body: { commissions: [{ commissionId, commissionSessionId: agent.id }] },
+    auth: otherAuth,
+  })
+  const row = status.commissions[0]
+  assert.equal(row.ok, false)
+  assert.equal(row.status, 'missing')
+  assert.ok(['forbidden', 'not-found'].includes(row.code))
+  assert.doesNotMatch(JSON.stringify(row), /OWNER-SECRET/)
+  assert.equal(receiver.prompts.length, promptsBefore)
+})
+
+test('per-node auth refuses a ledger entry without nodeId', async () => {
+  const targetId = 'R-no-node'
+  const commissionId = 'q-no-node'
+  const target = unitSession(targetId, [
+    recordMessage(commissionRecordFor(commissionId, HUB_ID, targetId)),
+    recordMessage(reportRecordFor(commissionId, 'NO-NODE-SECRET')),
+  ])
+  const { control, prompts, archived, unarchiveCalls } = makeUnitReceiver({
+    perNode: true,
+    entries: [[commissionId, {
+      commissionId,
+      commissionSessionId: targetId,
+      workspaceId: 'w-video',
+      workspace: 'video',
+      path: '/ws/video',
+      sandboxPermission: 'read-only',
+      round: 1,
+    }]],
+    sessions: [target],
+  })
+  archived.push(targetId)
+  const principal = { id: HUB_ID, name: '开发机' }
+
+  await assert.rejects(
+    () => control.appendCommission({
+      commissionId,
+      commissionSessionId: targetId,
+      message: 'x',
+    }, principal),
+    error => {
+      assert.equal(error.status, 403)
+      assert.match(error.message, /nodeId|归属/)
+      return true
+    },
+  )
+  await assert.rejects(
+    () => control.resumeCommission({ commissionId, commissionSessionId: targetId }, principal),
+    error => {
+      assert.equal(error.status, 403)
+      return true
+    },
+  )
+  await assert.rejects(
+    () => control.statusOfCommission({ commissionId, sessionId: targetId, principal }),
+    error => {
+      assert.equal(error.status, 403)
+      assert.doesNotMatch(error.message, /NO-NODE-SECRET/)
+      return true
+    },
+  )
+  assert.equal(prompts.length, 0)
+  assert.deepEqual(unarchiveCalls, [])
+  assert.equal(archived.includes(targetId), true)
+})
+
+test('non-per-node status fallback requires an owned in-session commission record', async () => {
+  const principal = { id: HUB_ID, name: '开发机' }
+  const owned = unitSession('R-owned', [
+    recordMessage(commissionRecordFor('q-owned', HUB_ID, 'R-owned')),
+    recordMessage(reportRecordFor('q-owned', 'OWNED-SUMMARY')),
+  ])
+  const reportOnly = unitSession('R-report-only', [
+    recordMessage(reportRecordFor('q-owned', 'LEAKED-SUMMARY')),
+  ])
+  const otherOwner = unitSession('R-other', [
+    recordMessage(commissionRecordFor('q-owned', 'other', 'R-other')),
+    recordMessage(reportRecordFor('q-owned', 'OTHER-SUMMARY')),
+  ])
+  const cachedReport = unitSession('R-cached', [
+    recordMessage(reportRecordFor('q-cached', 'CACHED-SUMMARY')),
+  ])
+  const { control, cache, prompts } = makeUnitReceiver({
+    perNode: false,
+    sessions: [owned, reportOnly, otherOwner, cachedReport],
+  })
+
+  const ok = await control.statusOfCommission({
+    commissionId: 'q-owned',
+    sessionId: 'R-owned',
+    principal,
+  })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.commissionSessionId, 'R-owned')
+  assert.equal(ok.summary, 'OWNED-SUMMARY')
+
+  for (const sessionId of ['R-report-only', 'R-other']) {
+    await assert.rejects(
+      () => control.statusOfCommission({
+        commissionId: 'q-owned',
+        sessionId,
+        principal,
+      }),
+      error => {
+        assert.equal(error.status, 404)
+        assert.doesNotMatch(error.message, /LEAKED-SUMMARY|OTHER-SUMMARY/)
+        return true
+      },
+    )
+  }
+
+  cache.add({
+    id: 'q-cached',
+    commissionSessionId: 'R-cached',
+    extra: { remote: { role: 'agent', node: HUB_ID } },
+  })
+  const cached = await control.statusOfCommission({
+    commissionId: 'q-cached',
+    sessionId: 'R-cached',
+    principal,
+  })
+  assert.equal(cached.summary, 'CACHED-SUMMARY')
+
+  const appended = await control.appendCommission({
+    commissionId: 'q-owned',
+    commissionSessionId: 'R-owned',
+    message: 'legacy fallback',
+  }, principal)
+  assert.equal(appended.commissionSessionId, 'R-owned')
+  assert.equal(prompts.at(-1).sessionId, 'R-owned')
+  const resumed = await control.resumeCommission({
+    commissionId: 'q-owned',
+    commissionSessionId: 'R-owned',
+  }, principal)
+  assert.equal(resumed.commissionSessionId, 'R-owned')
+  assert.equal(prompts.at(-1).sessionId, 'R-owned')
 })

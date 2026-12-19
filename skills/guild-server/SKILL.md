@@ -60,8 +60,11 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
 ## Guild Server 端点与行为
 
 - 发现：`POST /availableNodes` 返回可达节点与工作区（`id`、`title`、`description`）。
-  `guild_list_workspaces` 去掉 server 的节点前缀，用配置的 `guildServer` 节点名显示；调用方
-  写 `<配置节点 id>/<workspaceId>`，插件发往 server 时再还原 server 路由键。
+  `guild_list_workspaces` 去掉 server 的节点前缀得到兼容的 `id`，用配置的 `guildServer`
+  节点名显示，并把完整路由键保留为 `routingId`。调用方写 `<配置节点 id>/<workspaceId>`，
+  同一 server 背后有多个内部节点且同名工作区时写 `<配置节点 id>/<routingId>`
+  （如 `S/N1/main`）；未限定且多命中会报错并列出全部候选，不会静默取第一个。
+  插件发往 server 时再还原 server 路由键（如 `N1/main`）。
 - 发布：`POST /commissions/publish`；响应是统一信封 `{ code, error, traceId, data }`，
   `commissionId` 由 **Guild Server 生成**。请求不带 `protocol` 字段；幂等键是
   origin + 请求内容哈希，同内容重放返回第一次结果并置 `duplicate: true`。
@@ -85,8 +88,9 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
 
 1. 先在 server 侧登记本节点公钥，并配置本机 `guildServer[]` 的 `url` / `path`。
 2. `guild_list_workspaces` 应能看到 `guildServer[]` 配置的节点及其工作区（每行带 `node`
-   引用与 `description`）。
-3. 用 `guild_publish_commission` 写 `workspace: "<配置节点 id>/<workspaceId>"`；确认返回的
+   引用、`description`，多内部节点时还带 `routingId`）。
+3. 用 `guild_publish_commission` 写 `workspace: "<配置节点 id>/<routingId>"`（单节点也可写
+   `"<配置节点 id>/<workspaceId>"`）；确认返回的
    `commissionId` 与本地记录一致，收到报告通知后用 `job_output` 读取，必要时 `guild_collect` 补读。
 4. 从 server 侧向本节点推一条委托：本节点应在本地创建普通 commissionSession；若日志有
    `commission.assigned` 但没有会话，检查 `receiver.enabled`、`listen` 与 server 侧工作区/节点配置。

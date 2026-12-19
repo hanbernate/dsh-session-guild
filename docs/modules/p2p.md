@@ -11,6 +11,7 @@
 |---|---|
 | `lib/p2p/p2pTool.js` | 导出 `p2pTool` 聚合命名空间：`p2pTool.append` / `.collect` / `.listCommissions` / `.listWorkspaces` / `.publish` / `.report` / `.resume` / `.transfer`，分别映射到各工具命名空间的成员。 |
 | `lib/p2p/peers.js` | 导出 `peers` 命名空间（`peers.createPeers`）：p2p implementation 自己维护的直连节点集（只读 `remote[]`）；查找、鉴权、工作区目标解析与批量对账。实例挂在该 implementation 上，不出现在 `runtime.peers`。 |
+| `lib/p2p/status.js` | 导出 `p2pStatus` 命名空间：通过 `statusPolicy.define` 实现共享状态策略接口的 p2p 版本，挂在 p2p 节点集的 `statusPolicy` 上，由共享节点目录经 `statusPolicyOf(node)` 提供给 `applyRemoteStatus`；p2p 不保留待拉取描述符，可重试错误原样抛出，永久错误由共享流程带 note 结算。 |
 | `lib/p2p/poller.js` | 导出 `poller` 命名空间（`poller.createPoller`）：p2p 专属的状态轮询调度（`start` / `close` / `ensure` / `stateOf`），按 `pollIntervalMs` 触发 `inbox.reconcile`；没有 SSE。 |
 | `lib/p2p/extra.js` | 导出 `p2pExtra` 命名空间（`p2pExtra.compose`）：构造 p2p 实现自己的 `record.extra`（`remote`、`group`、`access`、可选 `runtime`），未定义字段不写入。 |
 | `lib/p2p/routes.js` | 导出 `routes` 命名空间：`routes.listWorkspaces` / `routes.publish` / `routes.reconcile` 以及 append / resume（`routes.append` / `routes.resume`）；批量查询 body 的 `commissionIds` 只带 id，append / resume 的请求体只用 `commissionId`；响应形状由这里返回。 |

@@ -89,7 +89,7 @@ ctx.sessionGuild = {
 `round`、`outcome`，可选 `note`、`jobId`、`files`、`artifacts`），不是 `Commission` 包装，
 也不参与 commissionClient 的委托列表投影。
 
-`listWorkspaces` 返回 `{ workspaces, nodes?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`，`nodes` 只包含可用节点，不携带状态字段。内置 `local` 在没有本机 `workspaceRegistry` 时返回空 `workspaces`，不设置 `localError`。core 会合并成功实现的结果，只输出 `id`/`title`/`path?`/`current`/`implementation`/`node?`，并为每行标上来源实现的 `implementation` 标签；抛错或返回 `error` 的实现不会出现在 `implementations` 中。
+`listWorkspaces` 返回 `{ workspaces, nodes?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`，`nodes` 只包含可用节点，不携带状态字段。内置 `local` 在没有本机 `workspaceRegistry` 时返回空 `workspaces`，不设置 `localError`。core 会合并成功实现的结果，只输出 `id`/`title`/`path?`/`current`/`implementation`/`node?`/`routingId?`，并为每行标上来源实现的 `implementation` 标签；`routingId` 是 guild-server 行的节点限定路由键（例如 `N1/main`），用于在同一 server 的多个内部节点之间消歧。抛错或返回 `error` 的实现不会出现在 `implementations` 中。
 
 ## 执行上下文
 
@@ -191,7 +191,7 @@ ctx.sessionGuild.registerFileProtocol({
 | `p2p` | `p2p` | `lib/p2p` | 直连插件↔插件节点 |
 | `server` | `guild-server` | `lib/guild-server` | Guild Server |
 
-内置实现由 `lib/contracts/builtins.js` 的 `builtins.registerBuiltinImplementations` 注册，通过 `localTool` / `p2pTool` / `guildServerTool` 聚合命名空间调用各实现目录的工具步骤，仍可通过闭包使用插件内部的配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。p2p 与 guild-server 各自维护自己的节点集（`lib/p2p/peers.js` 读 `remote[]`，`lib/guild-server/nodes.js` 读 `guildServer[]`），p2p 挂在 implementation 的 `peers` 上、guild-server 挂在 `nodes` 上；runtime 不直接持有节点集，链路和文件协议通过 `lib/contracts/nodes.js` 从 implementations 间接取所属实现的那一份。`local` 只用本地工作区解析，不感知 p2p/server 节点，也不能发布到它们。第三方实现只能使用上面的 `context`，拿不到这些内部对象。
+内置实现由 `lib/contracts/builtins.js` 的 `builtins.registerBuiltinImplementations` 注册，通过 `localTool` / `p2pTool` / `guildServerTool` 聚合命名空间调用各实现目录的工具步骤，仍可通过闭包使用插件内部的配置、身份与 receiver 基础设施；注册表只负责工具侧的实现分派，工具入口不再按目录 import 三个实现。p2p 与 guild-server 各自维护自己的节点集（`lib/p2p/peers.js` 读 `remote[]`，`lib/guild-server/nodes.js` 读 `guildServer[]`），p2p 挂在 implementation 的 `peers` 上、guild-server 挂在 `nodes` 上；runtime 不直接持有节点集，链路和文件协议通过 `lib/contracts/nodes.js` 从 implementations 间接取所属实现的那一份，远端状态应用策略同样通过 `nodes.statusPolicyOf(node)` 从所属实现取得（p2p 在 `lib/p2p/status.js`，guild-server 在 `lib/guild-server/status.js`）。`local` 只用本地工作区解析，不感知 p2p/server 节点，也不能发布到它们。第三方实现只能使用上面的 `context`，拿不到这些内部对象。
 
 ## 第一阶段不做的
 

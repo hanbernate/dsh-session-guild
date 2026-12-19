@@ -36,15 +36,18 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 ## `guild_list_workspaces`
 
 - 输入：可选的 `group`（guild-server 节点组过滤；直连节点没有组，不受影响）。
-- 输出：`{ workspaces: [{ id, title, description?, path?, current, implementation, node? }], nodes?: [{ id, name, url, groups?, implementation }], implementations?: [{ implementation, kind }], localError? }`。远端 p2p/Guild Server 行带 `description`（来自所属接收端 `receiver.allowedWorkspaces` 的 `{ id, description }` 条目）；本地行不带 `description`，本机 LLM 可直接查看工作区内的 README。
+- 输出：`{ workspaces: [{ id, title, description?, path?, current, implementation, node?, routingId? }], nodes?: [{ id, name, url, groups?, implementation }], implementations?: [{ implementation, kind }], localError? }`。远端 p2p/Guild Server 行带 `description`（来自所属接收端 `receiver.allowedWorkspaces` 的 `{ id, description }` 条目）；本地行不带 `description`，本机 LLM 可直接查看工作区内的 README。guild-server 行还可能带 `routingId`（server 的节点限定路由键，例如 `N1/main`）。
   `implementation` 引用 implementations 中的条目，`node` 引用 nodes 中的条目；workspace 行不再重复节点的名称等描述信息或 implementation 的元数据。`implementations` 只列出完成本次发现的实现，`nodes` 只列出可达的节点。不可用的实现或节点直接省略，不返回状态字段。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
-- 配了节点时，远端项只带 `node` 引用和**不含节点信息的 workspace id**；调用
+- 配了节点时，远端项带 `node` 引用和**不含配置节点信息的 workspace id**；调用
   `guild_publish_commission` 时把 `workspace` 写成 `<node>/<id>`。guild-server
-  在协议层把 workspace id 编码成 `<guild 节点 id>/<远端 workspace id>`，插件
-  在 `guild_list_workspaces` 中会去掉这个 guild 节点前缀（只用 `node` 引用配置目标），
-  发布时再还原成 server 需要的路由键；所以调用方始终写 `<配置节点 id>/<workspace id>`。
+  在协议层把 workspace id 编码成 `<server 内部节点 id>/<远端 workspace id>`（例如
+  `N1/main`），插件在 `guild_list_workspaces` 中把它保留为公开行的 `routingId`，
+  同时去掉这个前缀得到兼容的 `id`；发布时再还原成 server 需要的路由键。因此单节点
+  场景可继续写 `<配置节点 id>/<workspace id>`，同一 server 背后多节点同名工作区时写
+  `<配置节点 id>/<routingId>`（例如 `S/N1/main`）精确指定；未限定且命中多个候选会
+  报错并列出全部候选，不会静默取第一个。
   guild-server 的 `nodes[].groups` 是节点组的并集；单个节点不可用时会被省略，
   不影响本机和其他节点。
 - `workspaceRegistry` 未挂载时：本机实现返回空列表，不设置 `localError`，

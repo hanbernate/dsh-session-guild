@@ -615,14 +615,17 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
 ```
 
 - 响应不再有 `ok`；节点归属由父节点表达，workspace 只有 `id` 和 `title`。
-- `workspaces[].id` 是路由键 `nodeId/remoteId`；插件在 `guild_list_workspaces`
-  里去掉 `nodeId/` 前缀，只对外显示 `remoteId`，并通过 `node` 引用配置的 Guild Server；
-  `guild_publish_commission` 用 `<配置节点 id>/<remoteId>` 选中目标后再还原成
-  这个路由键发给 server。
+- `workspaces[].id` 是路由键 `nodeId/remoteId`（`nodeId` 是 server 内部节点 id）；
+  插件在 `guild_list_workspaces` 里去前缀得到 `id`/`remoteId`，并保留完整路由键为
+  `routingId`，同时通过 `node` 引用配置的 Guild Server。`guild_publish_commission`
+  用 `<配置节点 id>/<remoteId>` 或精确的 `<配置节点 id>/<routingId>`（如 `S/N1/main`）
+  选中目标后再把这个路由键发给 server；同一 server 内多节点同名工作区未限定时会
+  报错并列出所有候选，不会静默取第一个。
 - 节点的 `groups` 是所属组列表；`group` 过滤只返回属于该组的节点。
-- 插件把每个 workspace 展平时只保留 `id`/`title`；`guild_list_workspaces`
-  的 workspace 行只用 `node` 引用配置的 Guild Server，不再重复节点信息；
-  `id` 只含 workspace 本身，不含 `nodeId/` 前缀。
+- 插件把每个 workspace 展平时保留 `id`/`title`/`description`，并把完整路由键作为
+  `routingId` 暴露；`guild_list_workspaces` 的 workspace 行只用 `node` 引用配置的
+  Guild Server，不再重复节点信息；`id` 只含 workspace 本身，不含 `nodeId/` 前缀，
+  `routingId` 则保留节点前缀供多节点消歧。
 
 ```json
 // POST /commissions（按 commissionIds 对账/查询）

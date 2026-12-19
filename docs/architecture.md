@@ -36,7 +36,8 @@
 与内存态。工具接收 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的
 文件清单、职责与边界见上表的模块文档。除类与 DSH 根入口 `name` / `inject` / `apply`
 外，各模块导出与文件同名的命名空间对象，调用方按命名空间成员访问（例如 `keys.signRequest`、
-`config.normalizeConfig`、`client.requestJson`）。
+`config.normalizeConfig`、`client.requestJson`）。每个模块只导出自身职责内的能力，不把另一个
+模块的导出重新挂到自己的命名空间下；需要共享 helper 时直接 import 其源模块。
 
 ## 根入口与仓库资产
 

@@ -16,6 +16,6 @@
 | `lib/runtime/auth.js` | 直接导出 `SignedRequestAuth` 类，并导出 `auth` 命名空间（`auth.nodeIdOf` / `auth.outbound`）。`SignedRequestAuth` 是唯一认证实现，按信任节点公钥验签入站，ed25519/rsa 各按密钥类型分派；`auth.outbound(identity)` 提供各实现出站请求共用的签名身份句柄。 |
 | `lib/runtime/contracts.js` | 直接导出 `PermissionPolicy` 类，并导出 `contracts` 命名空间（`contracts.GUILD_ACTIONS` / `contracts.deny` / `contracts.allow`）；其余为共享 JSDoc 类型（`GuildPrincipal` / `PermissionRequest` / `PermissionDecision`）。 |
 | `lib/runtime/policy.js` | 直接导出 `RemoteCatalogPolicy` 类，并导出 `policy` 命名空间（`policy.createPermissionPolicy`）：远端目录与默认权限；暴露范围之外的事交给 skill。 |
-| `lib/runtime/blobs.js` | 导出 `blobs` 命名空间（`blobs.defaultBlobDir` / `blobs.isDigest` / `blobs.createBlobStore`）：内容寻址的文件 blob 存储（按节点命名空间，TTL 清理）。 |
+| `lib/runtime/blobs.js` | 导出 `blobs` 命名空间（`blobs.defaultBlobDir` / `blobs.createBlobStore`）：内容寻址的文件 blob 存储（按节点命名空间，TTL 清理）。 |
 | `lib/runtime/bus.js` | 导出 `bus` 命名空间（`bus.createEventBus`）：报告事件总线（`guild_report` → SSE 订阅者）。 |
 | `lib/runtime/skills.js` | 导出 `skills` 命名空间（`skills.mountGuildSkills` / `skills.BUNDLED_SKILL_NAMES` 等）：随包内置三个 skill（`guild-workflow` / `guild-remote` / `guild-receive`）的 provider，`skills.mountGuildSkills` 注册到 `ctx.skills`，禁用时移除；profile 没有 skill registry 时只告警。 |

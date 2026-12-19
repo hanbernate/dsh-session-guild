@@ -83,6 +83,20 @@ import { fileProtocols as runtimeFileProtocols } from './lib/contracts/file-prot
 import { fileBuiltins } from './lib/contracts/file-builtins.js'
 import { builtins } from './lib/contracts/builtins.js'
 
+/** @typedef {import('./types/domain.js').GuildRuntime} GuildRuntime */
+/** @typedef {import('./types/domain.js').ImplementationRegistry} ImplementationRegistry */
+/** @typedef {import('./types/domain.js').NormalizedConfig} NormalizedConfig */
+
+/**
+ * Composition-root runtime after the dynamic wiring in `createRuntime`.
+ * @typedef {GuildRuntime & {
+ *   inbox?: ReturnType<typeof import('./lib/runtime/inbox.js').inbox.createPeerInbox>
+ * }} Runtime
+ */
+
+/** @type {readonly ('configErrors' | 'remoteErrors' | 'guildServerErrors' | 'receiverErrors')[]} */
+const ERROR_SECTIONS = Object.freeze(['configErrors', 'remoteErrors', 'guildServerErrors', 'receiverErrors'])
+
 export const name = 'session-guild'
 
 /**
@@ -94,7 +108,8 @@ export const inject = ['tools', 'permissionPresets']
 /**
  * Wire the shared helpers once per plugin instance.
  * @param {import('@deepseek-ai/cordis').Context} ctx - Host plugin context.
- * @param {import('./lib/runtime/config.js').config.DEFAULTS} settings - Normalized row config.
+ * @param {NormalizedConfig} settings - Normalized row config.
+ * @returns {Runtime}
  */
 function createRuntime(ctx, settings) {
   const logger = ctx.logger
@@ -184,7 +199,11 @@ function createRuntime(ctx, settings) {
   let auth
   if (receiver?.enabled === true) {
     try {
-      auth = new SignedRequestAuth({ nodes: receiver.trustedNodes ?? [] })
+      auth = new SignedRequestAuth({
+        nodes: /** @type {Array<{ id: string, name: string, publicKey?: string, publicKeyFile?: string }>} */ (
+          receiver.trustedNodes ?? []
+        ),
+      })
     } catch (error) {
       logger?.warn?.(`session-guild: 请求认证不可用，接收端路由保持禁用：${String(error)}`)
     }
@@ -198,6 +217,7 @@ function createRuntime(ctx, settings) {
   // File locations are protocol-shaped from the start. The registry is
   // assembled before the peer link/receiver because both pull from it when a
   // commission or report arrives.
+  /** @type {Runtime} */
   const runtime = {
     settings,
     logger,
@@ -232,26 +252,30 @@ function createRuntime(ctx, settings) {
   // path as the direct receiver: the Guild Server pushes `commission.assigned` over the
   // outbound event link and this control applies it locally.
   const serverControl = receiver?.enabled === true && auth !== undefined && ledger !== undefined && policy !== undefined
-    ? runtimeReceiver.createRemoteControl({
-        settings,
-        logger,
-        controller: sessionController,
-        registry: workspaceRegistry,
-        fileUploads,
-        attachments,
-        fs,
-        webServer,
-        workspaces,
-        sessions,
-        permissions,
-        cache,
-        ledger,
-        auth,
-        policy,
+    ? runtimeReceiver.createRemoteControl(
+        /** @type {Parameters<typeof runtimeReceiver.createRemoteControl>[0]} */ (
+          /** @type {unknown} */ ({
+            settings,
+            logger,
+            controller: sessionController,
+            registry: workspaceRegistry,
+            fileUploads,
+            attachments,
+            fs,
+            webServer,
+            workspaces,
+            sessions,
+            permissions,
+            cache,
+            ledger,
+            auth,
+            policy,
             blobs,
-        identity,
-        fileProtocols,
-      })
+            identity,
+            fileProtocols,
+          })
+        ),
+      )
     : undefined
   const commissionJobs = runtimeCommissionJobs.createCommissionJobs({
     jobs,
@@ -272,7 +296,11 @@ function createRuntime(ctx, settings) {
     commissionJobs,
     fileProtocols,
   })
-  /** Observation only; it never changes commission state. */
+  /**
+   * Observation only; it never changes commission state.
+   * @param {string} sessionId
+   * @returns {Promise<{ archived: boolean, running: boolean, active: boolean, live: boolean }>}
+   */
   const observeCommissionSession = async sessionId => {
     const archived = workspaces.archivedIds().includes(sessionId)
     const state = await compat.sessionState(sessionController, sessionId, signals.commitSignal())
@@ -294,7 +322,7 @@ function createRuntime(ctx, settings) {
  */
 export function apply(ctx, config = {}) {
   const settings = runtimeConfig.normalizeConfig(config)
-  for (const section of ['configErrors', 'remoteErrors', 'guildServerErrors', 'receiverErrors']) {
+  for (const section of ERROR_SECTIONS) {
     for (const message of settings[section] ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
   }
   const runtime = createRuntime(ctx, settings)
@@ -302,7 +330,10 @@ export function apply(ctx, config = {}) {
   // service only exposes registration and metadata; dispatch stays internal.
   const implementations = registry.createImplementationRegistry({
     logger: ctx.logger,
-    contextFactory: entry => implementationContext.createImplementationContext({ runtime, entry }),
+    contextFactory: entry => implementationContext.createImplementationContext({
+      runtime: /** @type {import('./lib/contracts/context.js').ContextRuntime} */ (runtime),
+      entry,
+    }),
   })
   runtime.implementations = implementations
   const disposeBuiltins = builtins.registerBuiltinImplementations({ registry: implementations, runtime })

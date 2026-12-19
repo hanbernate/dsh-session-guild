@@ -49,7 +49,9 @@ jobs:
 
       - name: Check and test
         run: |
+          npm ci
           npm run check
+          npm run typecheck
           npm test
 
       # The dist-tag defaults to beta, so an accidental tag cannot replace

@@ -57,6 +57,57 @@ const MAX_SKEW_SECONDS = 300
 const STEP_TIMEOUT_MS = 5000
 const DEFAULT_AUTH = 'ed25519'
 
+/** @typedef {import('../types/domain.js').NormalizedConfig} NormalizedConfig */
+/** @typedef {import('../types/domain.js').NormalizedTarget} NormalizedTarget */
+/** @typedef {import('../types/domain.js').ReceiverSettings} ReceiverSettings */
+/** @typedef {'ok' | 'failed' | 'skipped'} SegmentStatus */
+/** @typedef {{ name: string, status: SegmentStatus, detail: string, hint?: string }} DoctorSegment */
+/** @typedef {{ segments: DoctorSegment[], ok: boolean }} Diagnosis */
+/** @typedef {{
+ *   json: boolean
+ *   help: boolean
+ *   config: string | undefined
+ *   url: string | undefined
+ *   wanted: string | undefined
+ * }} DoctorOptions */
+/** @typedef {{
+ *   file: string
+ *   error?: string
+ *   publicKeyFile?: string
+ *   privateKey?: import('node:crypto').KeyObject
+ *   publicKeyBase64?: string
+ *   fingerprint?: string
+ *   mode?: number
+ * }} LocalIdentity */
+/** @typedef {{ code: string, error?: unknown, traceId?: unknown }} GuildEnvelope */
+/** @typedef {{
+ *   ok?: boolean
+ *   code?: string
+ *   error?: string
+ *   traceId?: string
+ *   data?: { nodes?: unknown[], [key: string]: unknown }
+ *   node?: { id?: string, [key: string]: unknown }
+ *   auth?: { algorithm?: string, publicKey?: string, fingerprint?: string, [key: string]: unknown }
+ *   [key: string]: unknown
+ * }} DoctorBody */
+/** @typedef {{
+ *   status: number
+ *   body: DoctorBody | undefined
+ *   text: string
+ *   date: string | null
+ *   ms: number
+ * }} DoctorResponse */
+/** @typedef {{
+ *   attempted: boolean
+ *   response?: DoctorResponse
+ *   error?: unknown
+ *   path?: string
+ * }} ServerProbe */
+/** @typedef {{
+ *   peer?: NormalizedTarget
+ *   receiver?: Partial<ReceiverSettings>
+ * }} DoctorRenderContext */
+
 /** jsonbom tree: only these response fields are populated by the Guild Server. */
 const GUILD_SERVER_AVAILABLE_NODES_BOM = Object.freeze({
   nodes: Object.freeze({
@@ -68,7 +119,10 @@ const GUILD_SERVER_AVAILABLE_NODES_BOM = Object.freeze({
   }),
 })
 
-/** `$DSH_PROFILE_DIR` 优先；否则由 `$DSH_HOME` + `$DSH_PROFILE` 拼出。 */
+/**
+ * `$DSH_PROFILE_DIR` 优先；否则由 `$DSH_HOME` + `$DSH_PROFILE` 拼出。
+ * @returns {string}
+ */
 function profileDir() {
   if (typeof process.env.DSH_PROFILE_DIR === 'string' && process.env.DSH_PROFILE_DIR.trim() !== '') {
     return process.env.DSH_PROFILE_DIR.trim()
@@ -85,6 +139,8 @@ function profileDir() {
 /**
  * The profile's own node_modules carry js-yaml (DSH depends on it), so the
  * doctor needs no package dependency of its own.
+ * @param {string} dir - profile directory whose package.json anchors resolution.
+ * @returns {{ load(text: string): unknown }}
  */
 function loadYaml(dir) {
   const attempts = []
@@ -102,8 +158,15 @@ function loadYaml(dir) {
   )
 }
 
+/**
+ * @param {unknown} module - the loaded js-yaml module namespace.
+ * @returns {{ load(text: string): unknown }}
+ */
 function unwrap(module) {
-  return typeof module?.load === 'function' ? module : module?.default
+  const candidate = /** @type {{ load?: (text: string) => unknown, default?: { load(text: string): unknown } }} */ (module)
+  return typeof candidate?.load === 'function'
+    ? /** @type {{ load(text: string): unknown }} */ (candidate)
+    : /** @type {{ load(text: string): unknown }} */ (candidate?.default)
 }
 
 /**
@@ -111,6 +174,8 @@ function unwrap(module) {
  * the profile's js-yaml; a JSON patch layer (which is valid YAML too) is also
  * accepted natively when js-yaml is unavailable, so CI/unit tests need no
  * dependency. Malformed YAML still surfaces the missing-js-yaml error.
+ * @param {string} file - profile patch-layer file.
+ * @returns {NormalizedConfig}
  */
 function loadGuildRow(file) {
   const text = readFileSync(file, 'utf8')
@@ -131,7 +196,11 @@ function loadGuildRow(file) {
   return runtimeConfig.normalizeConfig(row.config)
 }
 
-/** One node's configured identity fingerprint without trusting it. */
+/**
+ * One node's configured identity fingerprint without trusting it.
+ * @param {NormalizedTarget} peer
+ * @returns {ReturnType<typeof keys.parsePublicKey> | undefined}
+ */
 function configuredPeerKey(peer) {
   if (typeof peer.publicKey === 'string' && peer.publicKey.trim() !== '') {
     return keys.parsePublicKey(peer.publicKey)
@@ -142,7 +211,11 @@ function configuredPeerKey(peer) {
   return undefined
 }
 
-/** The local identity, read without generating anything. */
+/**
+ * The local identity, read without generating anything.
+ * @param {Partial<ReceiverSettings>} [receiver]
+ * @returns {LocalIdentity}
+ */
 function localIdentity(receiver) {
   const file = receiver?.privateKeyFile ?? keys.defaultKeyFile()
   let privateKey
@@ -168,14 +241,28 @@ function localIdentity(receiver) {
   }
 }
 
+/**
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @param {string} label
+ * @returns {Promise<T>}
+ */
 function withTimeout(promise, ms, label) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
+  /** @type {Promise<never>} */
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${label} 超时 ${ms}ms`)), ms)
   })
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
+/**
+ * @param {string} host
+ * @param {number} port
+ * @returns {Promise<number>}
+ */
 async function tcpProbe(host, port) {
   const started = performance.now()
   await withTimeout(new Promise((resolve, reject) => {
@@ -192,6 +279,10 @@ async function tcpProbe(host, port) {
   return Math.round(performance.now() - started)
 }
 
+/**
+ * @param {string} hostname
+ * @returns {Promise<{ kind: 'literal' | 'dns', addresses: string[], ms?: number }>}
+ */
 async function dnsProbe(hostname) {
   if (isIP(hostname) !== 0) return { kind: 'literal', addresses: [hostname] }
   const { lookup } = await import('node:dns/promises')
@@ -204,11 +295,18 @@ async function dnsProbe(hostname) {
   }
 }
 
-/** Send one JSON request with a bounded timeout. */
+/**
+ * Send one JSON request with a bounded timeout.
+ * @param {string | URL} url
+ * @param {RequestInit} [options]
+ * @param {number} [timeoutMs]
+ * @returns {Promise<DoctorResponse>}
+ */
 async function request(url, options = {}, timeoutMs = STEP_TIMEOUT_MS) {
   const started = performance.now()
   const response = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) })
   const text = await response.text()
+  /** @type {DoctorBody | undefined} */
   let body
   try {
     body = JSON.parse(text)
@@ -227,27 +325,44 @@ async function request(url, options = {}, timeoutMs = STEP_TIMEOUT_MS) {
 /**
  * Direct p2p request URL matching the plugin's own composition: the target URL
  * (including any configured pathname) plus the endpoint path template.
+ * @param {NormalizedTarget} peer
+ * @param {Parameters<typeof endpoints.clientRoute>[1]} endpoint
+ * @param {Parameters<typeof endpoints.clientRoute>[2]} [params]
+ * @returns {string}
  */
 function directEndpointUrl(peer, endpoint, params) {
   const base = String(peer?.url ?? '').replace(/\/+$/u, '')
   return `${base}${endpoints.clientRoute(peer, endpoint, params)}`
 }
 
-/** Guild Server absolute URL matching `lib/guild-server/client.js` (`url` + `path` + route). */
+/**
+ * Guild Server absolute URL matching `lib/guild-server/client.js` (`url` + `path` + route).
+ * @param {NormalizedTarget} peer
+ * @param {string} route
+ * @returns {URL}
+ */
 function guildServerUrl(peer, route) {
   const base = `${String(peer?.url ?? '').replace(/\/+$/u, '')}${peer?.path ?? ''}`
   return new URL(`${base}${route.startsWith('/') ? route : `/${route}`}`)
 }
 
-/** A Guild Server response body is the unified `{code, error, traceId, data}` envelope. */
+/**
+ * A Guild Server response body is the unified `{code, error, traceId, data}` envelope.
+ * @param {unknown} payload
+ * @returns {payload is GuildEnvelope}
+ */
 function isGuildEnvelope(payload) {
   return payload !== null
     && typeof payload === 'object'
     && !Array.isArray(payload)
-    && typeof payload.code === 'string'
+    && typeof /** @type {Record<string, unknown>} */ (payload).code === 'string'
 }
 
-/** Compact, bounded envelope facts for diagnostics. */
+/**
+ * Compact, bounded envelope facts for diagnostics.
+ * @param {GuildEnvelope} body
+ * @returns {string}
+ */
 function envelopeSummary(body) {
   const parts = [`code=${JSON.stringify(body.code)}`]
   if (typeof body.error === 'string' && body.error.trim() !== '') {
@@ -259,7 +374,12 @@ function envelopeSummary(body) {
   return parts.join(' ')
 }
 
-/** Turn a rejected signed direct request into the segment that is actually broken. */
+/**
+ * Turn a rejected signed direct request into the segment that is actually broken.
+ * @param {number} status
+ * @param {{ error?: unknown } | null | undefined} body
+ * @returns {string}
+ */
 function explainSignatureFailure(status, body) {
   const text = String(body?.error ?? '')
   if (status === 404) {
@@ -290,11 +410,15 @@ function explainSignatureFailure(status, body) {
  * Turn a failed Guild Server response into a hint about what to fix. Guild
  * Server has no direct-p2p routes or `/health`: only its own unified envelope
  * and API prefix matter.
+ * @param {number} status
+ * @param {unknown} body
+ * @param {string} [path]
+ * @returns {string}
  */
 function explainGuildServerFailure(status, body, path = '/availableNodes') {
-  const envelope = isGuildEnvelope(body)
-  const wireCode = envelope ? body.code : undefined
-  const detail = envelope && typeof body.error === 'string' ? body.error : ''
+  const envelope = isGuildEnvelope(body) ? body : undefined
+  const wireCode = envelope?.code
+  const detail = typeof envelope?.error === 'string' ? envelope.error : ''
   if (status === 404 || wireCode === 'not-found') {
     return `Guild Server 没有该路径（${path}）：核对 guildServer[].path（默认 /guild-remote/v1）与 server API 前缀、反向代理是否透传；server 不提供 /identity 或 /health`
   }
@@ -343,11 +467,22 @@ function evaluateClock(peerDate, now = Date.now()) {
 
 /**
  * Run every segment for one target. Read-only; no file/profile changes.
- * @param {{ peer: object, settings: object, receiver?: object }} context
- * @returns {Promise<{ segments: object[], ok: boolean }>}
+ * @param {{
+ *   peer?: NormalizedTarget
+ *   settings?: Partial<NormalizedConfig>
+ *   receiver?: Partial<ReceiverSettings>
+ * }} [context]
+ * @returns {Promise<Diagnosis>}
  */
 async function diagnose({ peer, settings = {}, receiver } = {}) {
+  /** @type {DoctorSegment[]} */
   const segments = []
+  /**
+   * @param {string} name
+   * @param {SegmentStatus} status
+   * @param {string} detail
+   * @param {string} [hint]
+   */
   const push = (name, status, detail, hint) => {
     segments.push({
       name,
@@ -361,13 +496,15 @@ async function diagnose({ peer, settings = {}, receiver } = {}) {
     ok: !segments.some(segment => segment.status === 'failed'),
   })
 
-  const target = peer ?? {}
+  /** @type {NormalizedTarget} */
+  const target = /** @type {NormalizedTarget} */ (peer ?? {})
   const kind = target.kind === 'server'
     || (target.kind === undefined
       && Array.isArray(settings.guildServer)
       && settings.guildServer.some(entry => entry?.id === target.id))
     ? 'server'
     : 'direct'
+  /** @type {Partial<ReceiverSettings>} */
   const receiverSettings = receiver ?? settings.receiver ?? {}
   const rawAuth = settings.auth
   const auth = rawAuth === undefined ? DEFAULT_AUTH : rawAuth
@@ -770,7 +907,12 @@ async function diagnose({ peer, settings = {}, receiver } = {}) {
   return done()
 }
 
-/** Human-readable output, one line per segment. */
+/**
+ * Human-readable output, one line per segment.
+ * @param {DoctorRenderContext} context
+ * @param {Diagnosis} diagnosis
+ * @returns {string}
+ */
 function render(context, diagnosis) {
   const pad = name => name.padEnd(6, ' ')
   const mark = { ok: '✔', failed: '✖', skipped: '⊘' }
@@ -810,8 +952,13 @@ const USAGE = `用法: node scripts/guild-doctor.mjs [<node>] [--json] [--config
   guildServer[] 走 Guild Server 协议（签名 POST /availableNodes + 统一信封）。
   只读出站诊断：不探测远端到本机的入站可达性，也不检查 Guild Server 的 /health。`
 
-/** Minimal flag parser: one positional node id plus long options. */
+/**
+ * Minimal flag parser: one positional node id plus long options.
+ * @param {string[]} argv
+ * @returns {DoctorOptions}
+ */
 function parseArgs(argv) {
+  /** @type {DoctorOptions} */
   const options = { json: false, help: false, config: undefined, url: undefined, wanted: undefined }
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index]
@@ -830,6 +977,7 @@ function parseArgs(argv) {
   return options
 }
 
+/** @returns {Promise<void>} */
 async function main() {
   let options
   try {

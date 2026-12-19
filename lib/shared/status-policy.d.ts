@@ -5,6 +5,14 @@
  * step or runtime dependency.
  */
 
+/** File reference carried by a policy record; structural subset of the shared FileRef. */
+export interface StatusPolicyFileRef {
+  name: string
+  bytes?: number
+  sha256?: string
+  location: { protocol: string; extra?: unknown }
+}
+
 /** Minimal node shape visible to a policy. */
 export interface StatusPolicyNode {
   id: string
@@ -16,7 +24,7 @@ export interface StatusPolicyNode {
 export interface StatusPolicyRecord {
   id: string
   round?: number
-  pendingFiles?: unknown[]
+  pendingFiles?: StatusPolicyFileRef[]
   pendingFilesRound?: number
   [key: string]: unknown
 }
@@ -38,13 +46,13 @@ export interface StatusPolicy {
   rememberedFiles(input: {
     record: StatusPolicyRecord
     round: number
-  }): unknown[]
+  }): StatusPolicyFileRef[]
 
   /** Persist file descriptors from a report status. */
   rememberFiles(input: {
     cache: StatusPolicyCache
     record: StatusPolicyRecord
-    files: unknown[]
+    files: StatusPolicyFileRef[]
     round: number
   }): void
 

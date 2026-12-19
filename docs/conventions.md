@@ -125,10 +125,13 @@ ctx.sessionGuild.listFileProtocols()
 
 ```bash
 cd <repo>/0.0.x
+npm ci
 npm run check
+npm run typecheck
 npm test
 ```
 
+- 类型约束由 TypeScript 在 `allowJs`/`checkJs` 模式下检查（`tsconfig.json`、`types/**/*.d.ts`、JSDoc 注解）。`npm run typecheck` 必须通过；它不产出构建产物，也不新增运行时依赖。测试仍是纯 `.mjs`，暂不纳入首轮类型检查图；共享的宿主与领域声明放在 `types/`。
 - 改插件代码后在独立测试 checkout（`$DSH_TEST_CHECKOUT`，默认 `~/deepseek-harness-test`；见全局 skill `dsh-plugin-work-in-test-checkout`）的隔离 `DSH_HOME`、非生产 Web 端口启动实例验证；不要直接改生产 checkout 或生产 profile。
 - 改动涉及插件热加载 / 热重载（HMR，例如 `lib/` 被 watch 后重载条目）时，必须先在 `$DSH_TEST_CHECKOUT` 的独立实例上验证热加载后插件仍能激活、工具仍注册；不要在运行中的生产服务（默认 3080）上直接触发热加载验证。热加载失败时先在测试 checkout 复现和修复，确认后再合回。
 - 用真实宿主验证至少覆盖：插件激活、公开的 `GET /guild/v1/identity` 与 `/guild/v1/health`、签名 `GET /guild/v1/workspaces`。

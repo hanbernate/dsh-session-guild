@@ -46,6 +46,7 @@
   "scripts": {
     "test": "node --test",
     "check": "node --check index.js && for f in $(find lib -type f -name '*.js') $(find scripts test -type f -name '*.mjs'); do node --check \"$f\" || exit 1; done",
+    "typecheck": "tsc -p tsconfig.json",
     "doctor": "node scripts/guild-doctor.mjs"
   },
   "repository": {
@@ -55,5 +56,9 @@
   "homepage": "https://github.com/hanbernate/dsh-session-guild",
   "bugs": {
     "url": "https://github.com/hanbernate/dsh-session-guild/issues"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^6.0.3"
   }
 }

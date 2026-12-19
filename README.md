@@ -15,8 +15,8 @@ the result. No user message is inserted into the client session.
 > (the npm `beta` tag still points at 0.0.2 until then). The tool contract may
 > still change between beta releases. 0.0.3 adds **remote nodes**: publish a commission to a DSH
 > instance on another machine, keep it as a normal Session in that machine's
-> sidebar, and receive the report and artifact paths over a persistent event
-> stream. It also carries files: files attached to the commission are staged into the
+> sidebar, and receive the report and artifact paths over SSE (Guild Server) or
+> p2p status polling. It also carries files: files attached to the commission are staged into the
 > agent, and report files can come back, locally or across machines. See
 > [docs/remote.md](docs/remote.md).
 
@@ -112,7 +112,7 @@ inbound route). The publisher fills `remote[]`; the receiver enables its
   config:
     auth: ed25519
     receiver:
-      enabled: true                                 # needs at least one remote[] entry with a publicKey
+      enabled: true                                 # needs a publicKey in remote[] or a guildServer[] entry
       nodeId: winbox
       nodeName: renderbox
       privateKeyFile: C:/Users/<you>/.dsh/session-guild/node-key.pem
@@ -144,7 +144,10 @@ type, so the two sides may pick different `auth` values and the wire carries no
 algorithm field. Any other `auth` value is a configuration error that disables
 the remote features outright (no silent downgrade). Every signed request
 carries `X-Guild-Node`, `X-Guild-Auth` (`<METHOD>.<path+query>.<bodyhash>.<timestamp>`),
-and `X-Guild-Signature` (signature over `<X-Guild-Node>.<X-Guild-Auth>`). File limits
+`X-Guild-Nonce` (a fresh high-entropy base64url string per request), and
+`X-Guild-Signature` (signature over `<X-Guild-Node>.<X-Guild-Auth>.<X-Guild-Nonce>`).
+The receiver records used nonces per node and rejects a replay within the
+timestamp window; a missing or malformed nonce is rejected. File limits
 (`receiver.maxFileBytes`, `receiver.maxFilesPerSet`, `receiver.maxFileSetBytes`)
 are local policy: the sender pre-checks its own values and the receiver
 re-checks the same request against its own; no capability exchange is
@@ -343,7 +346,8 @@ Since 0.0.2 a commission can name the model the agent must use:
   first with `guild_resume` naming the commission's `commissionIds` (a `completed` commission
   is restored that way too — restore and wake only, no status change), then
   append again.
-- One report per round; `cancelled`/`failed` commissions cannot be appended.
+- One report per round; `cancelled`, `failed`, and `declined` commissions cannot be
+  appended — no open round or resume path remains, so publish a new commission.
 
 The motivating use: a main session delegates a code review to a read-only
 sub-session running the main session's model, then appends follow-ups to the
@@ -385,7 +389,7 @@ Config lives in the profile patch for the plugin row:
 | `auth` | `ed25519` | This node's signature algorithm; only `ed25519` and `rsa` (RSA-PSS/SHA-256, 2048 bits) are accepted. Any other value is a configuration error that disables the remote features outright — no silent downgrade. |
 | `remote` | `[]` | Direct plugin↔plugin implementations and inbound trust. Entry fields: `id` (required, letters, digits, `.`, `_`, `-`), `name`, `url` (optional — without it the entry can only be trusted inbound), `publicKey` / `publicKeyFile` (optional — without it the entry can only be called outbound), plus `path` (base prefix, default `/guild/v1`), `paths` (per-endpoint full path overrides), `pollIntervalMs` (p2p status polling override; default top-level `pollIntervalMs` = 60000), `timeoutMs`, `connectTimeoutMs`, `idleTimeoutMs`, `reconnectMinMs`, `reconnectMaxMs`, `autoConnect`, `insecure`, `caFile`. At least one of `url` and `publicKey` is required. `workspace` selects a target as `nodeId/workspaceId`; see [docs/remote.md](docs/remote.md). |
 | `guildServer` | `[]` | Guild Server implementations. Same network fields as `remote`, but `url` is required and `publicKey` / `publicKeyFile` are rejected (a Guild Server never calls this node back). The `server: true` marker was replaced by which table the entry lives in. See [docs/remote.md](docs/remote.md). |
-| `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path` (base prefix, default `/guild/v1`), `paths` (per-endpoint full path overrides), `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces` (entries are workspace ids or `{ id, description }`; exposed p2p/server workspaces and remote `guild_list_workspaces` rows carry `description`), `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `maxBlobBytesPerCommission` (2GiB, direct p2p store only, durable with no TTL or plugin prune), `blobDir`, `tempDir` (temporary download/staging root; defaults to the system temp dir and is cleaned by the system or external tooling), `ledgerTtlMs`, `ledgerFile`, `maxConcurrent`. `enabled: true` requires at least one `remote[]` entry that carries a public key; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
+| `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path` (base prefix, default `/guild/v1`), `paths` (per-endpoint full path overrides), `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces` (entries are workspace ids or `{ id, description }`; exposed p2p/server workspaces and remote `guild_list_workspaces` rows carry `description`), `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `maxBlobBytesPerCommission` (2GiB, direct p2p store only, durable with no TTL or plugin prune), `maxBlobBytesTotal` (direct p2p blob store's global total capacity quota across commissions; positive integer, default 8GiB = `8 * 1024 * 1024 * 1024`), `blobDir`, `tempDir` (temporary download/staging root; defaults to the system temp dir and is cleaned by the system or external tooling), `ledgerTtlMs`, `ledgerFile`. `enabled: true` requires at least one `remote[]` entry that carries a public key or a `guildServer[]` implementation; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
 
 Configuration problems are logged one by one under four lists: `configErrors`
 (top level, including duplicate ids across the two tables), `remoteErrors`,
@@ -428,8 +432,9 @@ Read these before relying on the plugin in production.
 - **One report per round; a follow-up opens the next round.** While a commission is
   in progress an append only steers. After a report, an append reopens the
   commission for round N+1 with a fresh report job, so the agent can report
-  once more; a repeated report for the same round is refused. A cancelled or
-  failed commission cannot be appended — publish a new commission instead.
+  once more; a repeated report for the same round is refused. A `cancelled`,
+  `failed`, or `declined` commission cannot be appended — no open round or
+  resume path remains, so publish a new commission instead.
 - **Contractors start read-only.** You must grant write access in the
   commission session, or set `defaultPermissionPreset` to a writable preset.
   The plugin never bypasses the sandbox or approval policy.
@@ -495,7 +500,6 @@ installations keep working without the new arguments; a client that passes
 
 ```bash
 node --test
-node .script/smoke.mjs
 npm run check
 ```
 

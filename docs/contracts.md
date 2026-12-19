@@ -105,7 +105,7 @@ ctx.sessionGuild = {
 | `commissions` | 委托记录操作：`get` / `all` / `byClient` / `byAgent` / `ensureClient` / `ensureAgent` / `add` / `patch` / `replace` |
 | `commissionJobs` | 后台回报任务桥 |
 | `signals` | `commit`（永不中止）与 `turn`（跟随调用方 turn） |
-| `files` | 文件源解析与 staging 辅助：`resolveSources({ attachments, fs, session, files, limits, label? })`、`stageSources({ fileUploads, attachments, fs, sessionId, sources, signal? })`、`openSource({ attachments, fs, source, signal? })`、`fileLimitsOf`、`filesSummary`、`fallbackFileLines({ attachments, sources, reason })`；`exportFile(protocol, source, options?)` 通过注册的文件协议把本地源导出一个文件位置引用 |
+| `files` | 文件源解析与 staging 辅助：`resolveSources({ attachments, fs, session, files, limits, label? })`、`stageSources({ fileUploads, attachments, fs, sessionId, sources, signal? })`、`fileLimitsOf`、`filesSummary`、`fallbackFileLines({ attachments, sources, reason })`；`exportFile(protocol, source, options?)` 通过注册的文件协议把本地源导出一个文件位置引用。不提供 `openSource`：打开源字节只属于文件协议上下文（见“文件协议”） |
 | `records` | 结构化记录构造与读取：`RECORD_KIND`（`guild.commission` / `guild.report`）、`commissionLabel`、`recordOf`（按 `kind` 分派构造，原样保留 `extra`）、`recordBlock`、`machineRecord` |
 | `observeCommissionSession` | 本机 commissionSession 的归档/运行观测 |
 | `logger` | 插件日志 |
@@ -135,7 +135,7 @@ ctx.sessionGuild.registerFileProtocol({
   pull: async ({ file, location, signal }, { createContext }) => {
     const ctx = createContext()
     // 从 location.extra 取自己的地址、凭据和备份，下载到一个本地临时文件
-    return { path: '/tmp/acme-download' }
+    return { path: '<本机临时文件绝对路径>' }
   },
 })
 ```
@@ -146,14 +146,14 @@ ctx.sessionGuild.registerFileProtocol({
 
 - `export` 接收 `{ file, source, signal?, target? }`。返回对象只读取 `extra`、`bytes`、`sha256`：
   `extra` 进入 `location.extra`，其它协议特有返回字段应放进 `extra`，工具不校验。
-  发送方仍可用 `context.files.openSource({ attachments: context.attachments, fs: context.fs, source })` 读取字节。
+  文件协议上下文仍可用 `context.files.openSource({ attachments: context.attachments, fs: context.fs, source })` 读取字节。
 - `pull` 接收 `{ file, location, signal?, limits?, sameNode?, principalId?, peerId?, commissionId?, namespace? }`。
   返回 `{ source }` 或 `{ path, extra? }`。`path` 必须是接收方本机可读的临时/现有文件；
   临时文件应放在系统临时目录或 `receiver.tempDir` 配置的专用目录，由系统或外部脚本统一清理，
   插件核心不调用清理回调；能直接返回 `source` 流时优先流式 stage。
   `sameNode` 为真时才能使用 `scope: 'local'` 的协议。协议实现自行决定是否校验摘要、使用哪个备份、
   怎样下载或如何配置凭据；`extra` 中的特殊返回只回给调用方，不变成工具字段。
-- `createContext()` 只提供受支持的具体宿主服务（`workspaceRegistry`、`sessionController`、`approval`、`workingDirectory`、`jobs`、`attachments`、`fileUploads`、`fs`）与文件辅助能力（`files`、`signals`、`logger` 等），
+- `createContext()` 只提供受支持的具体宿主服务（`workspaceRegistry`、`sessionController`、`approval`、`workingDirectory`、`jobs`、`attachments`、`fileUploads`、`fs`）与文件辅助能力（`files` 含仅协议上下文提供的 `openSource`、`signals`、`logger` 等），
   不提供其它实现的内部状态、私钥或节点配置。协议实现自己的配置文件、凭据与服务由它自己的插件负责。
 
 内置实现中：`local` 的位置 `extra` 是 `{ path }` 或 `{ attachment }`（仅同节点）；

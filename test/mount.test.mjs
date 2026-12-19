@@ -63,6 +63,15 @@ function makeCtx(services) {
   return { ctx, tools, registrations, listeners, provided }
 }
 
+/** Poll until check holds; avoids a fixed sleep racing the async archive cascade. */
+async function waitFor(check, ms = 3000) {
+  const start = Date.now()
+  while (!(await check()) && Date.now() - start < ms) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  return await check()
+}
+
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
   'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
@@ -78,6 +87,7 @@ function fixture({ withController = true } = {}) {
   const prompts = []
   const archiveCalls = []
   const cleanups = []
+  const counters = { archivedIdsReads: 0 }
 
   const controller = {
     async create(request) {
@@ -113,6 +123,7 @@ function fixture({ withController = true } = {}) {
       { id: 'w-b', title: 'beta', path: '/ws/b' },
     ],
     get archivedSessionIds() {
+      counters.archivedIdsReads += 1
       return archived
     },
     archiveSession(id, options) {
@@ -141,7 +152,7 @@ function fixture({ withController = true } = {}) {
   const clientAgent = { session: client }
   const exec = () => ({ agent: clientAgent, signal: new AbortController().signal, callId: 'call-1' })
   apply(built.ctx, {})
-  return { ...built, services, client, agent, archived, created, prompts, archiveCalls, exec, clientAgent }
+  return { ...built, services, client, agent, archived, created, prompts, archiveCalls, counters, exec, clientAgent }
 }
 
 test('apply registers all seven Guild tools', () => {
@@ -182,16 +193,125 @@ test('resume restores and wakes an archived agent', async () => {
 })
 
 test('both host archive events cascade the agent archive with stopActivity', async () => {
-  const f = fixture()
-  await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
   for (const event of ['workspace/session-stop', 'workspace/session-archived']) {
+    // Each event gets its own fixture so a leftover call from one iteration can
+    // never satisfy the assertion for the other event.
+    const f = fixture()
+    await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
     assert.equal(f.listeners.has(event), true, `${event} must be subscribed`)
     const [listener] = f.listeners.get(event)
+    const callsBefore = f.archiveCalls.length
+
     await listener({ sessionId: 'S1' })
-    await new Promise(done => setTimeout(done, 10))
+    assert.equal(
+      await waitFor(() => f.archiveCalls.length === callsBefore + 1),
+      true,
+      `${event} must archive the commissionSession exactly once`,
+    )
+    assert.equal(f.archiveCalls.length, callsBefore + 1)
     assert.equal(f.archiveCalls.at(-1)[0], 'S2')
     assert.deepEqual(f.archiveCalls.at(-1)[1], { stopActivity: true })
+
+    // A repeated event is a no-op once the agent is archived: wait until the
+    // cascade has re-read the archived set, then confirm no new archive call.
+    const readsBefore = f.counters.archivedIdsReads
+    await listener({ sessionId: 'S1' })
+    assert.equal(
+      await waitFor(() => f.counters.archivedIdsReads > readsBefore),
+      true,
+      `${event} must re-check the archived set for a repeated event`,
+    )
+    assert.equal(f.archiveCalls.length, callsBefore + 1, `${event} must not archive the agent twice`)
   }
+})
+
+test('append keeps the delivered follow-up when observation fails', async () => {
+  const f = fixture()
+  const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
+  f.services.sessions.get = () => {
+    throw new Error('host read failed')
+  }
+  const deliveredBefore = f.prompts.length
+
+  const appended = await f.tools.get('guild_append').execute({
+    commissionId: published.commission.commissionId,
+    message: 'next step',
+  }, f.exec())
+
+  assert.equal(appended.delivered, true)
+  assert.equal(appended.commission.commissionId, published.commission.commissionId)
+  assert.equal(appended.commission.status, 'in_progress')
+  assert.equal(appended.commission.round, 1)
+  assert.equal(appended.commission.running, false, 'a failed observation reports the safe default')
+  assert.ok(
+    appended.commission.notes?.some(note => /无法观察 commissionSession 状态：host read failed/.test(note)),
+    'the result records why running is unknown',
+  )
+  assert.equal(f.prompts.length, deliveredBefore + 1, 'the follow-up was still delivered')
+})
+
+test('append reports the live running state when observation succeeds', async () => {
+  const f = fixture()
+  const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
+  f.services.sessionController.state = async () => ({ running: true, active: true })
+
+  const appended = await f.tools.get('guild_append').execute({
+    commissionId: published.commission.commissionId,
+    message: 'next step',
+  }, f.exec())
+
+  assert.equal(appended.delivered, true)
+  assert.equal(appended.commission.running, true)
+  assert.equal(appended.commission.notes, undefined, 'no observation failure note is added')
+})
+
+test('resume still wakes the agent and reports a note when observation fails', async () => {
+  const f = fixture()
+  await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
+  f.archived.push('S2')
+  f.services.sessions.get = () => {
+    throw new Error('host read failed')
+  }
+  const deliveredBefore = f.prompts.length
+
+  const resumed = await f.tools.get('guild_resume').execute({}, f.exec())
+
+  assert.equal(resumed.resumed.length, 1)
+  assert.equal(resumed.resumed[0].restored, true)
+  assert.equal(resumed.resumed[0].delivered, true)
+  assert.equal(resumed.resumed[0].commission.status, 'in_progress')
+  assert.ok(
+    resumed.resumed[0].commission.notes?.some(note => /无法观察 commissionSession 状态：host read failed/.test(note)),
+    'the resume result records the failed observation',
+  )
+  assert.equal(f.prompts.length, deliveredBefore + 1, 'the agent was still woken')
+  assert.equal(f.archived.includes('S2'), false)
+})
+
+test('list_commissions degrades to a note when local observation fails, keeping the record', async () => {
+  const f = fixture()
+  const published = await f.tools.get('guild_publish_commission').execute({ workspace: 'beta', commission: 'x' }, f.exec())
+  const originalGet = f.services.sessions.get
+  f.services.sessions.get = () => {
+    throw new Error('host read failed')
+  }
+
+  const failed = await f.tools.get('guild_list_commissions').execute({}, f.exec())
+  assert.equal(failed.commissions.length, 1)
+  assert.equal(failed.commissions[0].commissionId, published.commission.commissionId)
+  assert.equal(failed.commissions[0].status, 'in_progress')
+  assert.equal(failed.commissions[0].round, 1)
+  assert.equal(failed.commissions[0].archived, undefined, 'unknown archive state is not reported as false')
+  assert.equal(failed.commissions[0].running, undefined, 'unknown running state is not reported as false')
+  assert.ok(
+    failed.commissions[0].notes?.some(note => /无法观察 commissionSession 状态：host read failed/.test(note)),
+    'the row explains the unavailable observation',
+  )
+
+  f.services.sessions.get = originalGet
+  const observed = await f.tools.get('guild_list_commissions').execute({}, f.exec())
+  assert.equal(observed.commissions[0].archived, false)
+  assert.equal(observed.commissions[0].running, false)
 })
 
 test('a profile without sessionController still registers every tool', async () => {

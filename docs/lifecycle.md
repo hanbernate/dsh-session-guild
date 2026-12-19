@@ -98,7 +98,7 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
     开放轮次）。
   - 投递失败时回滚到上一轮的 `completed` 状态（与新任务被结算为 `failed`）；这一轮
     从未在日志里落过 `guild.commission` 块，所以冷重建也不会出现它。
-- `cancelled` / `failed`：拒绝，提示新开一条委托。
+- `cancelled` / `failed` / `declined`：拒绝（没有可继续的开放轮次，`guild_resume` 也不会选中它们），提示新开一条委托。
 
 同一轮不能回报两次；`guild_append` 开出的下一轮可以再报一次（见上）。
 

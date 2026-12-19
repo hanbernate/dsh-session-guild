@@ -368,15 +368,22 @@ test('omitting the model keeps the previous behaviour exactly', async () => {
   const f = fixture()
   const published = await f.tools.get('guild_publish_commission').execute(base, f.clientExec())
 
+  // Local publish stores a model selection under `commission.extra.selection`;
+  // omitting the model must not create that object at all, not merely omit a
+  // top-level field the schema never had.
+  assert.equal(published.commission.extra, undefined, 'no selection means no extra payload')
+  assert.equal('extra' in published.commission, false)
   assert.equal('selection' in published.commission, false)
   assert.equal(f.agentAgent.model.selected, undefined)
   assert.equal(f.selectModelCalls.length, 0)
   assert.equal(f.prompts.length, 1)
   const block = recordsOf(f.prompts[0]).find(record => record.kind === 'guild.commission')
+  assert.equal(block.extra, undefined, 'an unselected commission block never gains a selection payload')
   assert.equal('selection' in block, false, 'an unselected commission never gains a selection field')
   assert.equal(block.round, 1)
   assert.equal(published.commission.notes.some(note => note.includes('模型')), false)
   const listed = await f.tools.get('guild_list_commissions').execute({}, f.clientExec())
+  assert.equal(listed.commissions[0].extra, undefined, 'an unselected listed commission has no selection payload')
   assert.equal('selection' in listed.commissions[0], false)
   assert.equal('model' in listed.commissions[0], false)
 })

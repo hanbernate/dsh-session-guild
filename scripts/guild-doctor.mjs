@@ -1,36 +1,52 @@
 #!/usr/bin/env node
 /**
- * `guild-doctor`: 一条命令自检「本机 → 某个 guild 节点」的链路，按段输出失败位置。
+ * `guild-doctor`: 一条命令自检「本机 → 某个 guild 目标」的**出站**链路，按段输出
+ * 通过 / 失败 / 跳过。
  *
- * 分段（顺序执行，某段失败时后续依赖段会明确标注“跳过”）：
+ * 目标是哪张表决定走哪套协议：
  *
- *   config  本机 profile 里的目标配置：url、auth、本机私钥、节点公钥
- *   dns     节点主机名解析（IP 字面量时跳过）
+ * - `remote[]`（直连 p2p）：公开 `GET /identity` + 签名 `GET /workspaces`，
+ *   公钥配对与入站 trust 表都在本机检查。
+ * - `guildServer[]`：Guild Server 没有 `/identity` 或 `/health`，也不回调本节点；
+ *   只做签名 `POST /availableNodes`，检查 HTTP 状态、统一信封
+ *   `{code, error, traceId, data}` 与 `data.nodes`，并据此检查时钟偏差。
+ *
+ * 分段（顺序执行，依赖段不可用时标为 skipped，不算失败）：
+ *
+ *   config  本机 profile 里的目标配置：url、auth、本机私钥；直连目标另含节点公钥
+ *   dns     目标主机名解析（IP 字面量时跳过）
  *   tcp     到 host:port 的 TCP 握手
- *   http    GET {base}/identity（公开端点）：节点 nodeId、auth、公钥
- *   clock   本机与节点 Date 头的时钟偏差（签名允许 ±300s）
- *   keys    本机私钥权限；配置里的节点公钥 vs 节点 /identity 的公钥
- *   sign    用本机私钥签一个 GET /health：节点真的验签通过才算配对成立
- *   pair    回程配置（本机 trust 表里的节点公钥）+ 说明报告走哪条连接回来
+ *   http    remote[]：GET {base}/identity；guildServer[]：协议没有该端点，跳过
+ *   clock   本机与目标 Date 头的时钟偏差（签名允许 ±300s；Date 缺失/非法时跳过）
+ *   keys    remote[]：本机私钥权限、配置的节点公钥 vs /identity 自报公钥；
+ *           guildServer[]：不需要 server 公钥，跳过
+ *   sign    remote[]：签一个 GET /workspaces；guildServer[]：签一个
+ *           POST /availableNodes 并校验统一信封
+ *   pair    remote[]：本机 trust 表是否登记了对端公钥（入站方向，本脚本不探测）；
+ *           guildServer[]：server 从不回调，跳过
  *
- * 退出码：0 = 全通；2 = 有段失败；1 = 用法/配置读取错误。
+ * 边界：脚本只读，不创建/修改密钥、profile 或任何文件，也不探测远端到本机的
+ * 入站可达性，不伪造入站检查。
+ *
+ * 段状态：`ok`（已检查且通过）、`failed`（已检查且失败）、`skipped`（未检查/不适用）。
+ * 退出码：0 = 没有 failed 段（允许 skipped）；2 = 有 failed 段；
+ *         1 = 用法/配置读取/配置校验错误。
  *
  * 用法：
- *   node scripts/guild-doctor.mjs                # 第一个配置的节点
- *   node scripts/guild-doctor.mjs winbox         # 指定节点的 id 或显示名
+ *   node scripts/guild-doctor.mjs                # 第一个配置的目标
+ *   node scripts/guild-doctor.mjs winbox         # 指定目标的 id 或显示名
  *   node scripts/guild-doctor.mjs winbox --json  # 机器可读输出
  *
- * 只读：本脚本不会创建/修改密钥、profile 或任何文件。
  * @module dsh-session-guild/scripts/guild-doctor
  */
 
-import { createHash, createPrivateKey, createPublicKey } from 'node:crypto'
+import { createPrivateKey, createPublicKey } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { connect as netConnect } from 'node:net'
+import { connect as netConnect, isIP } from 'node:net'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { isIP } from 'node:net'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { config as runtimeConfig } from '../lib/runtime/config.js'
 import { keys } from '../lib/shared/keys.js'
@@ -39,6 +55,18 @@ import { endpoints } from '../lib/p2p/endpoints.js'
 
 const MAX_SKEW_SECONDS = 300
 const STEP_TIMEOUT_MS = 5000
+const DEFAULT_AUTH = 'ed25519'
+
+/** jsonbom tree: only these response fields are populated by the Guild Server. */
+const GUILD_SERVER_AVAILABLE_NODES_BOM = Object.freeze({
+  nodes: Object.freeze({
+    id: '',
+    name: '',
+    description: '',
+    groups: Object.freeze([]),
+    workspaces: Object.freeze({ id: '', title: '' }),
+  }),
+})
 
 /** `$DSH_PROFILE_DIR` 优先；否则由 `$DSH_HOME` + `$DSH_PROFILE` 拼出。 */
 function profileDir() {
@@ -78,10 +106,25 @@ function unwrap(module) {
   return typeof module?.load === 'function' ? module : module?.default
 }
 
-/** The `session-guild` row out of the profile patch layer. */
+/**
+ * The `session-guild` row out of the profile patch layer. YAML is parsed with
+ * the profile's js-yaml; a JSON patch layer (which is valid YAML too) is also
+ * accepted natively when js-yaml is unavailable, so CI/unit tests need no
+ * dependency. Malformed YAML still surfaces the missing-js-yaml error.
+ */
 function loadGuildRow(file) {
   const text = readFileSync(file, 'utf8')
-  const rows = loadYaml(join(file, '..')).load(text)
+  let rows
+  try {
+    rows = loadYaml(dirname(file)).load(text)
+  } catch (error) {
+    if (!common.errorText(error).startsWith('找不到 js-yaml')) throw error
+    try {
+      rows = JSON.parse(text)
+    } catch {
+      throw error
+    }
+  }
   if (!Array.isArray(rows)) throw new Error(`${file} 不是 YAML 数组（profile patch 层格式）`)
   const row = rows.find(entry => entry?.id === 'session-guild')
   if (row === undefined) throw new Error(`${file} 里没有 id: session-guild 的行`)
@@ -101,7 +144,7 @@ function configuredPeerKey(peer) {
 
 /** The local identity, read without generating anything. */
 function localIdentity(receiver) {
-  const file = receiver.privateKeyFile ?? keys.defaultKeyFile()
+  const file = receiver?.privateKeyFile ?? keys.defaultKeyFile()
   let privateKey
   try {
     privateKey = createPrivateKey(readFileSync(file, 'utf8'))
@@ -181,11 +224,46 @@ async function request(url, options = {}, timeoutMs = STEP_TIMEOUT_MS) {
   }
 }
 
-/** Turn a rejected signed request into the segment that is actually broken. */
+/**
+ * Direct p2p request URL matching the plugin's own composition: the target URL
+ * (including any configured pathname) plus the endpoint path template.
+ */
+function directEndpointUrl(peer, endpoint, params) {
+  const base = String(peer?.url ?? '').replace(/\/+$/u, '')
+  return `${base}${endpoints.clientRoute(peer, endpoint, params)}`
+}
+
+/** Guild Server absolute URL matching `lib/guild-server/client.js` (`url` + `path` + route). */
+function guildServerUrl(peer, route) {
+  const base = `${String(peer?.url ?? '').replace(/\/+$/u, '')}${peer?.path ?? ''}`
+  return new URL(`${base}${route.startsWith('/') ? route : `/${route}`}`)
+}
+
+/** A Guild Server response body is the unified `{code, error, traceId, data}` envelope. */
+function isGuildEnvelope(payload) {
+  return payload !== null
+    && typeof payload === 'object'
+    && !Array.isArray(payload)
+    && typeof payload.code === 'string'
+}
+
+/** Compact, bounded envelope facts for diagnostics. */
+function envelopeSummary(body) {
+  const parts = [`code=${JSON.stringify(body.code)}`]
+  if (typeof body.error === 'string' && body.error.trim() !== '') {
+    parts.push(`error=${body.error.trim().slice(0, 200)}`)
+  }
+  if (typeof body.traceId === 'string' && body.traceId.trim() !== '') {
+    parts.push(`traceId=${body.traceId.trim().slice(0, 100)}`)
+  }
+  return parts.join(' ')
+}
+
+/** Turn a rejected signed direct request into the segment that is actually broken. */
 function explainSignatureFailure(status, body) {
   const text = String(body?.error ?? '')
   if (status === 404) {
-    return '节点没有该 guild 控制端点。Guild Server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、receiver.enabled 或反向代理前缀'
+    return '节点没有该直连 guild 控制端点：核对 remote[].path/paths 与目标 receiver 注册路径、receiver.enabled 或反向代理前缀；Guild Server 不提供 /identity 或 /workspaces'
   }
   if (/缺少 X-Guild-Auth/u.test(text)) {
     return '本机出站请求没带 X-Guild-Auth：检查插件版本，X-Guild-Auth 应为 method.path.bodyhash.timestamp'
@@ -209,74 +287,231 @@ function explainSignatureFailure(status, body) {
 }
 
 /**
- * Run every segment for one node.
- * @param {{ peer: object, settings: object, receiver: object }} context
+ * Turn a failed Guild Server response into a hint about what to fix. Guild
+ * Server has no direct-p2p routes or `/health`: only its own unified envelope
+ * and API prefix matter.
+ */
+function explainGuildServerFailure(status, body, path = '/availableNodes') {
+  const envelope = isGuildEnvelope(body)
+  const wireCode = envelope ? body.code : undefined
+  const detail = envelope && typeof body.error === 'string' ? body.error : ''
+  if (status === 404 || wireCode === 'not-found') {
+    return `Guild Server 没有该路径（${path}）：核对 guildServer[].path（默认 /guild-remote/v1）与 server API 前缀、反向代理是否透传；server 不提供 /identity 或 /health`
+  }
+  if (status === 401 || status === 403 || wireCode === 'unauthorized' || wireCode === 'forbidden'
+    || /不在受信任公钥|signature 验证失败|timestamp|时钟|签名|缺少 X-Guild|认证令牌/u.test(detail)) {
+    return 'Guild Server 未接受本机签名：确认 server 侧已登记本机当前 node-key.pub 公钥，顶层 auth 与私钥一致、时钟偏差 ≤300s，并检查 X-Guild-Node 等于本机 receiver.nodeId'
+  }
+  if (status >= 500 || wireCode === 'server') {
+    return 'Guild Server 服务端错误：检查 server 日志与 traceId，稍后重试；不要用 /health 判断 server 可用性'
+  }
+  if (wireCode === 'protocol') {
+    return 'Guild Server 响应协议不兼容：检查 server 版本与 guildServer[].path'
+  }
+  return `核对 guildServer[].url/path、server 版本、本机公钥登记与服务器日志${detail === '' ? '' : `（${detail.slice(0, 120)}）`}`
+}
+
+/**
+ * Evaluate the clock skew from a target Date header. Malformed/missing Date
+ * headers are skipped (cannot judge skew) and never produce NaN output.
+ * @param {string | null | undefined} peerDate - raw Date header.
+ * @param {number} [now] - current epoch ms.
+ * @returns {{ status: 'ok'|'failed'|'skipped', detail: string, hint?: string }}
+ */
+function evaluateClock(peerDate, now = Date.now()) {
+  if (typeof peerDate !== 'string' || peerDate.trim() === '') {
+    return { status: 'skipped', detail: '跳过（未拿到目标 Date 头，无法判断时钟偏差）' }
+  }
+  const parsed = Date.parse(peerDate)
+  if (!Number.isFinite(parsed)) {
+    return {
+      status: 'skipped',
+      detail: `跳过（目标 Date 头无法解析：${JSON.stringify(peerDate.slice(0, 64))}，无法判断时钟偏差）`,
+    }
+  }
+  const skew = Math.round((parsed - now) / 1000)
+  const ok = Math.abs(skew) <= MAX_SKEW_SECONDS
+  const detail = `本机 vs 目标偏差 ${skew >= 0 ? '+' : ''}${skew}s（签名允许 ±${MAX_SKEW_SECONDS}s）`
+  return ok
+    ? { status: 'ok', detail }
+    : {
+        status: 'failed',
+        detail,
+        hint: '偏差超限：对时（NTP）后重试，否则签名一定会被拒',
+      }
+}
+
+/**
+ * Run every segment for one target. Read-only; no file/profile changes.
+ * @param {{ peer: object, settings: object, receiver?: object }} context
  * @returns {Promise<{ segments: object[], ok: boolean }>}
  */
-async function diagnose({ peer, settings, receiver }) {
+async function diagnose({ peer, settings = {}, receiver } = {}) {
   const segments = []
-  const push = (name, ok, detail, hint) => {
-    segments.push({ name, ok, detail, ...(hint === undefined ? {} : { hint }) })
+  const push = (name, status, detail, hint) => {
+    segments.push({
+      name,
+      status,
+      detail,
+      ...(hint === undefined ? {} : { hint }),
+    })
+  }
+  const done = () => ({
+    segments,
+    ok: !segments.some(segment => segment.status === 'failed'),
+  })
+
+  const target = peer ?? {}
+  const kind = target.kind === 'server'
+    || (target.kind === undefined
+      && Array.isArray(settings.guildServer)
+      && settings.guildServer.some(entry => entry?.id === target.id))
+    ? 'server'
+    : 'direct'
+  const receiverSettings = receiver ?? settings.receiver ?? {}
+  const rawAuth = settings.auth
+  const auth = rawAuth === undefined ? DEFAULT_AUTH : rawAuth
+  const authValid = auth === 'ed25519' || auth === 'rsa'
+  const identity = localIdentity(receiverSettings)
+
+  const configProblems = []
+  if (!authValid) {
+    configProblems.push(
+      auth === null
+        ? 'auth 无效（normalizeConfig 返回 null）：顶层 auth 只能是 ed25519 或 rsa；当前配置值未通过校验'
+        : `auth "${String(auth)}" 无效：只能是 ed25519 或 rsa`,
+    )
+  }
+  if (identity?.error !== undefined) configProblems.push(identity.error)
+
+  const rawUrl = typeof target.url === 'string' ? target.url.trim() : ''
+  let url
+  let urlProblem
+  if (rawUrl === '') {
+    if (kind === 'server') {
+      urlProblem = `guildServer[] (${String(target.id ?? '?')}) 缺少出站 url`
+      configProblems.push(urlProblem)
+    }
+  } else {
+    try {
+      url = new URL(rawUrl)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        urlProblem = `${kind === 'server' ? 'guildServer' : 'remote'}[] (${String(target.id ?? '?')}) 的出站 url 必须使用 http:// 或 https://`
+        configProblems.push(urlProblem)
+        url = undefined
+      }
+    } catch (error) {
+      urlProblem = `${kind === 'server' ? 'guildServer' : 'remote'}[] (${String(target.id ?? '?')}) 的出站 url 无效：${common.errorText(error)}`
+      configProblems.push(urlProblem)
+    }
   }
 
-  // ── config ────────────────────────────────────────────────────────────────
-  const url = new URL(peer.url)
-  const port = Number(url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : url.port)
-  const auth = settings.auth ?? 'ed25519'
   let peerKey
-  try {
-    peerKey = configuredPeerKey(peer)
-  } catch (error) {
-    push('config', false, `节点公钥无法解析：${common.errorText(error)}`)
+  let peerKeyError
+  if (kind === 'direct') {
+    if (target.publicKey !== undefined || target.publicKeyFile !== undefined) {
+      try {
+        peerKey = configuredPeerKey(target)
+      } catch (error) {
+        peerKeyError = `节点公钥无法解析：${common.errorText(error)}`
+        configProblems.push(peerKeyError)
+      }
+    }
+  } else if (target.publicKey !== undefined || target.publicKeyFile !== undefined) {
+    configProblems.push(
+      `guildServer[] (${String(target.id ?? '?')}) 不应设置 publicKey/publicKeyFile：`
+      + 'Guild Server 从不回调本节点；需要受信任入站节点时请放到 remote[]',
+    )
   }
-  const identity = localIdentity(receiver)
-  const configProblems = []
-  if (identity?.error !== undefined) configProblems.push(identity.error)
-  if (peerKey === undefined) {
-    configProblems.push(`remote[] (${peer.id}) 没有 publicKey/publicKeyFile：无法校验节点身份`)
+
+  const inboundOnly = kind === 'direct' && rawUrl === ''
+  if (inboundOnly && peerKey === undefined && peerKeyError === undefined) {
+    configProblems.push(
+      `remote[] (${String(target.id ?? '?')}) 既没有出站 url 也没有 publicKey/publicKeyFile：该条目无法用于出站或入站`,
+    )
   }
+
+  const authLabel = authValid
+    ? auth
+    : auth === null
+      ? '无效（normalizeConfig 返回 null）'
+      : `无效（${String(auth)}）`
+  const identityLabel = identity?.error !== undefined
+    ? `本机私钥 ${identity.file} 不可用：${identity.error}`
+    : `本机私钥 ${identity.file}${identity.mode === undefined ? '' : ` mode=${identity.mode.toString(8)}`}`
+  const keyLabel = kind === 'server'
+    ? 'Guild Server 不需要节点公钥（server 不回调本节点）'
+    : peerKey !== undefined
+      ? `节点公钥 ${peerKey.fingerprint.slice(0, 12)}…`
+      : peerKeyError !== undefined
+        ? '节点公钥无法解析'
+        : '节点公钥未配置（仅出站调用；keys 段跳过节点自报公钥比对）'
+  const configDetail = `auth=${authLabel} node=${String(receiverSettings.nodeId ?? '')}；${identityLabel}；${keyLabel}`
+
   if (configProblems.length > 0) {
-    push('config', false, configProblems.join('；'))
-  } else {
+    push('config', 'failed', configProblems.join('；'))
+  } else if (inboundOnly) {
     push(
       'config',
-      true,
-      `auth=${auth} node=${receiver.nodeId}；本机私钥 ${identity.file} ${identity.mode === undefined ? '' : `mode=${identity.mode.toString(8)}`}；`
-      + `节点公钥 ${peerKey?.fingerprint?.slice(0, 12) ?? '?'}…`,
+      'skipped',
+      `remote[] (${String(target.id ?? '?')}) 没有出站 url（仅入站信任条目）；${configDetail}；`
+      + 'guild-doctor 只诊断本机出站链路，跳过网络检查',
     )
+  } else {
+    push('config', 'ok', configDetail)
+  }
+
+  const LATER_SEGMENTS = ['dns', 'tcp', 'http', 'clock', 'keys', 'sign', 'pair']
+
+  if (inboundOnly) {
+    for (const name of LATER_SEGMENTS) {
+      push(
+        name,
+        'skipped',
+        `跳过（remote[] (${String(target.id ?? '?')}) 没有出站 url：该条目只用于入站信任，guild-doctor 只诊断本机出站链路）`,
+      )
+    }
+    return done()
+  }
+
+  if (url === undefined) {
+    const reason = urlProblem ?? '目标没有有效的出站 url'
+    for (const name of LATER_SEGMENTS) push(name, 'skipped', `跳过（${reason}）`)
+    return done()
   }
 
   // ── dns ───────────────────────────────────────────────────────────────────
   const host = url.hostname.replace(/^\[|\]$/gu, '')
+  const port = Number(url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : url.port)
   let dnsOk = true
   try {
     const resolved = await dnsProbe(host)
     push(
       'dns',
-      true,
+      'ok',
       resolved.kind === 'literal'
         ? `${host} 是 IP 字面量，不依赖 DNS`
         : `${host} → ${resolved.addresses.join(', ')} (${resolved.ms}ms)`,
     )
   } catch (error) {
     dnsOk = false
-    push('dns', false, common.errorText(error), '检查主机名拼写、/etc/hosts 或内网 DNS；也可以用 IP 直连')
+    push('dns', 'failed', common.errorText(error), '检查主机名拼写、/etc/hosts 或内网 DNS；也可以用 IP 直连')
   }
 
   // ── tcp ───────────────────────────────────────────────────────────────────
   let tcpOk = false
   if (!dnsOk) {
-    push('tcp', false, '跳过（DNS 失败）')
+    push('tcp', 'skipped', '跳过（DNS 失败）')
   } else {
     try {
       const ms = await tcpProbe(host, port)
       tcpOk = true
-      push('tcp', true, `TCP ${host}:${port} 连通 (${ms}ms)`)
+      push('tcp', 'ok', `TCP ${host}:${port} 连通 (${ms}ms)`)
     } catch (error) {
       const code = error?.code ?? common.errorText(error)
       push(
         'tcp',
-        false,
+        'failed',
         `TCP ${host}:${port} 失败：${code}`,
         code === 'ECONNREFUSED'
           ? '端口没人监听：节点 DSH 没起、receiver.listen 端口不对，或被防火墙拒绝'
@@ -285,133 +520,281 @@ async function diagnose({ peer, settings, receiver }) {
     }
   }
 
-  // ── http ──────────────────────────────────────────────────────────────────
-  const identityPath = endpoints.clientRoute(peer, 'identity')
-  const identityUrl = `${url.protocol}//${url.host}${identityPath}`
-  let peerFacts
   let peerDate
-  if (!tcpOk) {
-    push('http', false, '跳过（TCP 不通）')
-  } else {
-    try {
-      const result = await request(identityUrl)
-      peerDate = result.date
-      if (result.status === 200 && result.body?.ok === true) {
-        peerFacts = result.body
-        push(
-          'http',
-          true,
-          `GET ${identityUrl} → 200 (${result.ms}ms) node=${peerFacts.node?.id} auth=${peerFacts.auth?.algorithm}`
-          + (peerFacts.auth?.publicKey === undefined ? '' : `，公钥 ${peerFacts.auth?.fingerprint?.slice(0, 12)}…`),
-        )
-      } else {
-        push('http', false, `GET ${identityUrl} → HTTP ${result.status} ${result.text.slice(0, 160)}`)
+  let peerFacts
+
+  if (kind === 'direct') {
+    // ── http (direct p2p: public GET /identity) ──────────────────────────────
+    if (!tcpOk) {
+      push('http', 'skipped', '跳过（TCP 不通）')
+    } else {
+      let identityUrl
+      try {
+        identityUrl = directEndpointUrl(target, 'identity')
+        const result = await request(identityUrl)
+        peerDate = result.date
+        if (result.status === 200 && result.body?.ok === true) {
+          peerFacts = result.body
+          push(
+            'http',
+            'ok',
+            `GET ${identityUrl} → 200 (${result.ms}ms) node=${peerFacts.node?.id} auth=${peerFacts.auth?.algorithm}`
+            + (peerFacts.auth?.publicKey === undefined ? '' : `，公钥 ${peerFacts.auth?.fingerprint?.slice(0, 12)}…`),
+          )
+        } else {
+          const hint = result.status === 404
+            ? '端口通但没有挂直连 guild 路由：核对 remote[].path/paths 与目标 receiver 注册路径、receiver.enabled 与反向代理前缀'
+            : result.status === 200
+              ? '节点 /identity 响应不是 {ok:true,...}：检查两端插件版本与路径前缀'
+              : undefined
+          push('http', 'failed', `GET ${identityUrl} → HTTP ${result.status} ${result.text.slice(0, 160)}`, hint)
+        }
+      } catch (error) {
+        push('http', 'failed', `GET ${identityUrl ?? 'identity'} 失败：${common.errorText(error)}`, '节点可能只开了 GUI 端口但没挂 guild 路由')
       }
-    } catch (error) {
-      push('http', false, `GET ${identityUrl} 失败：${common.errorText(error)}`, '节点可能只开了 GUI 端口但没挂 guild 路由')
+    }
+  } else {
+    // ── http (Guild Server has no public /identity or /health) ───────────────
+    if (!tcpOk) {
+      push('http', 'skipped', '跳过（TCP 不通）')
+    } else {
+      push(
+        'http',
+        'skipped',
+        '跳过（Guild Server 协议没有公开 GET /identity 或 GET /workspaces；协议探活由签名 POST /availableNodes 在 sign 段完成）',
+      )
+    }
+  }
+
+  // For Guild Server the signed probe provides the response Date header and
+  // the sign segment result, so run it before clock/keys/sign are rendered.
+  let serverProbe
+  if (kind === 'server') {
+    serverProbe = { attempted: false, response: undefined, error: undefined, path: undefined }
+    if (tcpOk && authValid && identity?.error === undefined) {
+      serverProbe.attempted = true
+      try {
+        const targetUrl = guildServerUrl(target, '/availableNodes')
+        const path = `${targetUrl.pathname}${targetUrl.search}`
+        serverProbe.path = path
+        const bodyText = JSON.stringify({ bom: GUILD_SERVER_AVAILABLE_NODES_BOM })
+        const headers = keys.signRequest({
+          nodeId: receiverSettings.nodeId,
+          privateKey: identity.privateKey,
+          method: 'POST',
+          path,
+          body: bodyText,
+        })
+        const result = await request(targetUrl.href, {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            'content-type': 'application/json',
+            ...headers,
+          },
+          body: bodyText,
+        })
+        serverProbe.response = result
+        peerDate = result.date
+      } catch (error) {
+        serverProbe.error = error
+      }
     }
   }
 
   // ── clock ─────────────────────────────────────────────────────────────────
-  if (peerDate === undefined) {
-    push('clock', false, '跳过（拿不到节点 Date 头）')
-  } else {
-    const skew = Math.round(Date.parse(peerDate) / 1000 - Date.now() / 1000)
-    const ok = Math.abs(skew) <= MAX_SKEW_SECONDS
-    push(
-      'clock',
-      ok,
-      `本机 vs 节点偏差 ${skew >= 0 ? '+' : ''}${skew}s（签名允许 ±${MAX_SKEW_SECONDS}s）`,
-      ok ? undefined : '偏差超限：对时（NTP）后重试，否则签名一定会被拒',
-    )
-  }
+  const clock = evaluateClock(peerDate)
+  push('clock', clock.status, clock.detail, clock.hint)
 
   // ── keys ──────────────────────────────────────────────────────────────────
-  if (identity?.error !== undefined) {
-    push('keys', false, identity.error)
+  if (kind === 'server') {
+    push(
+      'keys',
+      'skipped',
+      '跳过（Guild Server 不提供 /identity，也不需要 server 公钥；本机出站签名由 server 侧登记的本节点公钥验证）',
+    )
+  } else if (identity?.error !== undefined) {
+    push('keys', 'skipped', '跳过（本机私钥不可用，无法比对节点自报公钥）')
+  } else if (peerKeyError !== undefined) {
+    push('keys', 'skipped', '跳过（配置的节点公钥无法解析）')
   } else if (peerKey === undefined) {
-    push('keys', false, `没有节点公钥：remote[] (${peer.id}) 增 publicKey/publicKeyFile`)
-  } else if (peerFacts?.auth?.publicKey !== undefined) {
+    push(
+      'keys',
+      'skipped',
+      `跳过（remote[] (${String(target.id ?? '?')}) 未配置 publicKey/publicKeyFile：只有出站调用，无法比对节点自报公钥）`,
+    )
+  } else if (peerFacts === undefined) {
+    push('keys', 'skipped', '跳过（未取得节点 /identity 响应，无法比对配置的节点公钥与节点自报公钥）')
+  } else if (peerFacts?.auth?.publicKey === undefined) {
+    push('keys', 'skipped', '跳过（节点 /identity 未公开 auth.publicKey，无法比对配置的节点公钥）')
+  } else {
     let reported
     try {
       reported = keys.parsePublicKey(peerFacts.auth.publicKey)
     } catch (error) {
       reported = undefined
-      push('keys', false, `节点 /identity 的公钥无法解析：${common.errorText(error)}`)
+      push('keys', 'failed', `节点 /identity 的公钥无法解析：${common.errorText(error)}`)
     }
     if (reported !== undefined) {
       const match = reported.fingerprint === peerKey.fingerprint
       push(
         'keys',
-        match,
+        match ? 'ok' : 'failed',
         `本机 ${identity.fingerprint.slice(0, 12)}…；配置的节点公钥 ${peerKey.fingerprint.slice(0, 12)}…；`
         + `节点自报 ${reported.fingerprint.slice(0, 12)}… ${match ? '一致' : '不一致'}`,
         match ? undefined : '配置里保存的节点公钥不是节点当前私钥的公钥：重新取 node-key.pub 更新本机 remote[].publicKey',
       )
     }
-  } else {
-    push('keys', true, `本机 ${identity.fingerprint.slice(0, 12)}…；配置的节点公钥 ${peerKey.fingerprint.slice(0, 12)}…（节点未公开公钥，跳过比对）`)
   }
 
   // ── sign ──────────────────────────────────────────────────────────────────
-  if (identity?.error !== undefined) {
-    push('sign', false, '跳过（本机没有可用的 Ed25519 私钥）')
-  } else if (!tcpOk) {
-    push('sign', false, '跳过（TCP 不通）')
-  } else {
-    const path = endpoints.clientRoute(peer, 'workspaces')
-    try {
-      const headers = keys.signRequest({
-        nodeId: receiver.nodeId,
-        privateKey: identity.privateKey,
-        method: 'GET',
-        path,
-      })
-      const result = await request(`${url.protocol}//${url.host}${path}`, { headers })
-      if (result.status === 200 && result.body?.ok === true) {
-        push('sign', true, `签名 GET ${path} → 200（节点接受本机签名）`)
-      } else if (result.status === 503 && result.body?.code === 'server') {
-        push('sign', true, `签名 GET ${path} → 503（节点已接受本机签名，但未挂载 workspaceRegistry）`)
-      } else {
-        push('sign', false, `签名 GET ${path} → HTTP ${result.status}：${result.body?.error ?? result.text.slice(0, 160)}`, explainSignatureFailure(result.status, result.body))
+  if (kind === 'direct') {
+    if (identity?.error !== undefined) {
+      push('sign', 'skipped', '跳过（本机没有可用的 Ed25519/RSA 私钥）')
+    } else if (!authValid) {
+      push('sign', 'skipped', '跳过（auth 无效，无法签名）')
+    } else if (!tcpOk) {
+      push('sign', 'skipped', '跳过（TCP 不通）')
+    } else {
+      const path = endpoints.clientRoute(target, 'workspaces')
+      try {
+        const headers = keys.signRequest({
+          nodeId: receiverSettings.nodeId,
+          privateKey: identity.privateKey,
+          method: 'GET',
+          path,
+        })
+        const result = await request(directEndpointUrl(target, 'workspaces'), { headers })
+        if (result.status === 200 && result.body?.ok === true) {
+          push('sign', 'ok', `签名 GET ${path} → 200（节点接受本机签名）`)
+        } else if (result.status === 503 && result.body?.code === 'server') {
+          push('sign', 'ok', `签名 GET ${path} → 503（节点已接受本机签名，但未挂载 workspaceRegistry）`)
+        } else {
+          push(
+            'sign',
+            'failed',
+            `签名 GET ${path} → HTTP ${result.status}：${result.body?.error ?? result.text.slice(0, 160)}`,
+            explainSignatureFailure(result.status, result.body),
+          )
+        }
+      } catch (error) {
+        push('sign', 'failed', `签名请求失败：${common.errorText(error)}`)
       }
-    } catch (error) {
-      push('sign', false, `签名请求失败：${common.errorText(error)}`)
+    }
+  } else if (identity?.error !== undefined) {
+    push('sign', 'skipped', '跳过（本机没有可用的 Ed25519/RSA 私钥）')
+  } else if (!authValid) {
+    push('sign', 'skipped', '跳过（auth 无效，无法签名）')
+  } else if (!tcpOk) {
+    push('sign', 'skipped', '跳过（TCP 不通）')
+  } else if (!serverProbe?.attempted) {
+    push('sign', 'skipped', '跳过（没有可执行的 Guild Server 签名探针）')
+  } else if (serverProbe.error !== undefined || serverProbe.response === undefined) {
+    push(
+      'sign',
+      'failed',
+      `签名 POST ${serverProbe.path ?? '/availableNodes'} 失败：${common.errorText(serverProbe.error ?? '没有响应')}`,
+      '检查 guildServer[].url/path、网络与 TLS 配置，以及 server 是否在运行',
+    )
+  } else {
+    const result = serverProbe.response
+    const path = serverProbe.path ?? '/availableNodes'
+    const envelope = isGuildEnvelope(result.body)
+    if (result.status >= 200 && result.status < 300) {
+      if (!envelope) {
+        push(
+          'sign',
+          'failed',
+          `签名 POST ${path} → HTTP ${result.status}：响应不是 Guild Server 统一信封 {code, error, traceId, data}`
+          + (result.text.trim() === '' ? '' : `（${result.text.trim().slice(0, 160)}）`),
+          '核对 guildServer[].path 与 server API 前缀、反向代理是否改写响应，以及 server 版本',
+        )
+      } else if (result.body.code !== '') {
+        push(
+          'sign',
+          'failed',
+          `签名 POST ${path} → HTTP ${result.status}，统一信封 ${envelopeSummary(result.body)}`,
+          explainGuildServerFailure(result.status, result.body, path),
+        )
+      } else if (!Array.isArray(result.body.data?.nodes)) {
+        push(
+          'sign',
+          'failed',
+          `签名 POST ${path} → HTTP ${result.status}，统一信封 code="" 但 data.nodes 不是数组`,
+          'Guild Server 的 /availableNodes 应返回 data.nodes 数组；检查 server 版本与路径前缀',
+        )
+      } else {
+        push(
+          'sign',
+          'ok',
+          `签名 POST ${path} → HTTP ${result.status}，统一信封 {code:"", data.nodes=${result.body.data.nodes.length}}`
+          + '（server 接受本机签名；Guild Server 不需要 server 公钥/trust 表）',
+        )
+      }
+    } else {
+      const bodyText = envelope
+        ? `，统一信封 ${envelopeSummary(result.body)}`
+        : result.text.trim() === ''
+          ? ''
+          : `：${result.text.trim().slice(0, 160)}`
+      push(
+        'sign',
+        'failed',
+        `签名 POST ${path} → HTTP ${result.status}${bodyText}`,
+        explainGuildServerFailure(result.status, result.body, path),
+      )
     }
   }
 
   // ── pair ──────────────────────────────────────────────────────────────────
-  const trusted = (receiver.trustedNodes ?? []).find(entry => entry.id === peer.id)
-  const peerKnown = trusted !== undefined
-    && (trusted.publicKey !== undefined || trusted.publicKeyFile !== undefined)
-  push(
-    'pair',
-    peerKnown,
-    peerKnown
-      ? `本机 trust 表已登记 ${peer.id} 的公钥（入站可验签）；报告沿本机到节点的常驻事件流回来，不需要反向可达`
-      : `本机 trust 表没有 ${peer.id} 的公钥：节点即使验签通过，本机也无法校验节点推送的报告`,
-    peerKnown ? undefined : `remote[] 里给 ${peer.id} 加 publicKey/publicKeyFile`,
-  )
+  if (kind === 'server') {
+    push(
+      'pair',
+      'skipped',
+      '跳过（Guild Server 从不回调本节点；报告经本机到该 server 的出站 SSE /events 事件流与对账取回，不需要本机 receiver.trustedNodes 登记 server）',
+    )
+  } else {
+    const trusted = (receiverSettings.trustedNodes ?? []).find(entry => entry.id === target.id)
+    const peerKnown = trusted !== undefined
+      && (trusted.publicKey !== undefined || trusted.publicKeyFile !== undefined)
+    push(
+      'pair',
+      peerKnown ? 'ok' : 'failed',
+      peerKnown
+        ? `本机 trust 表已登记 ${String(target.id ?? '?')} 的公钥（入站可验签）；doctor 只检查本机配置与出站链路，不探测节点能否回调本机`
+        : `本机 trust 表没有 ${String(target.id ?? '?')} 的公钥：节点即使验签通过，本机也无法校验节点入站请求的签名`,
+      peerKnown ? undefined : `remote[] 里给 ${String(target.id ?? '?')} 加 publicKey/publicKeyFile`,
+    )
+  }
 
-  const ok = segments.every(segment => segment.ok)
-  return { segments, ok }
+  return done()
 }
 
 /** Human-readable output, one line per segment. */
 function render(context, diagnosis) {
   const pad = name => name.padEnd(6, ' ')
+  const mark = { ok: '✔', failed: '✖', skipped: '⊘' }
+  const peerUrl = context.peer?.url ?? '无出站 url'
+  const kindLabel = context.peer?.kind === 'server' ? ' [guild-server]' : ''
   const lines = [
-    `guild-doctor  ${new Date().toISOString()}  ${context.receiver.nodeId} → ${context.peer.id} (${context.peer.url})`,
+    `guild-doctor  ${new Date().toISOString()}  ${context.receiver?.nodeId ?? '?'} → ${context.peer?.id ?? '?'}${kindLabel} (${peerUrl})`,
   ]
   for (const segment of diagnosis.segments) {
-    lines.push(`${segment.ok ? '✔' : '✖'} ${pad(segment.name)} ${segment.detail}`)
-    if (segment.hint !== undefined) lines.push(`           ↳ 断在：${segment.hint}`)
+    lines.push(`${mark[segment.status] ?? '?'} ${pad(segment.name)} ${segment.detail}`)
+    if (segment.hint !== undefined) lines.push(`           ↳ 提示：${segment.hint}`)
   }
-  lines.push(
-    diagnosis.ok
-      ? '结果: 通（可以 guild_list_workspaces / guild_publish_commission）'
-      : `结果: 不通 — 第一个失败段是 ${diagnosis.segments.find(segment => !segment.ok)?.name ?? '?'}`,
-  )
+  const failed = diagnosis.segments.filter(segment => segment.status === 'failed')
+  const skipped = diagnosis.segments.filter(segment => segment.status === 'skipped')
+  if (failed.length > 0) {
+    lines.push(`结果: 不通 — 第一个失败段是 ${failed[0].name}`)
+  } else if (skipped.length > 0) {
+    lines.push(
+      `结果: 通过（${skipped.length} 段 skipped：${skipped.map(segment => segment.name).join(', ')}；`
+      + '跳过不表示该项通过，也不影响退出码）',
+    )
+  } else {
+    lines.push('结果: 通（可以 guild_list_workspaces / guild_publish_commission）')
+  }
   return lines.join('\n')
 }
 
@@ -421,7 +804,11 @@ const USAGE = `用法: node scripts/guild-doctor.mjs [<node>] [--json] [--config
   --json           输出机器可读 JSON（适合塞进监控/CI）
   --config <file>  profile patch 文件；默认 $DSH_PROFILE_DIR/cordis.patch.yml
   --url <url>      临时覆盖目标节点的 url，用来试另一个地址/端口而不用改 profile
-  --help           打印本说明`
+  --help           打印本说明
+
+  目标类型由所在表决定：remote[] 走直连协议（GET /identity + 签名 GET /workspaces），
+  guildServer[] 走 Guild Server 协议（签名 POST /availableNodes + 统一信封）。
+  只读出站诊断：不探测远端到本机的入站可达性，也不检查 Guild Server 的 /health。`
 
 /** Minimal flag parser: one positional node id plus long options. */
 function parseArgs(argv) {
@@ -505,7 +892,7 @@ async function main() {
         at: new Date().toISOString(),
         config: configFile,
         local: { id: settings.receiver.nodeId, auth: settings.auth },
-        node: { id: target.id, name: target.name, url: target.url },
+        node: { id: target.id, name: target.name, url: target.url, kind: target.kind },
         ok: diagnosis.ok,
         segments: diagnosis.segments,
       }, null, 2)
@@ -513,7 +900,20 @@ async function main() {
   process.exit(diagnosis.ok ? 0 : 2)
 }
 
-main().catch(error => {
-  console.error(`guild-doctor: ${String(error?.stack ?? error)}`)
-  process.exit(1)
-})
+export {
+  diagnose,
+  render,
+  parseArgs,
+  loadGuildRow,
+  evaluateClock,
+  explainSignatureFailure,
+  explainGuildServerFailure,
+}
+
+const invokedPath = process.argv[1] === undefined ? undefined : pathToFileURL(process.argv[1]).href
+if (invokedPath === import.meta.url) {
+  main().catch(error => {
+    console.error(`guild-doctor: ${String(error?.stack ?? error)}`)
+    process.exit(1)
+  })
+}

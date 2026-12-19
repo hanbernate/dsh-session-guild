@@ -66,30 +66,33 @@ GuildEndpoint {
   派生为 `receiver.trustedNodes`。
 - **验证按节点公钥自己的类型分派**：两端可以选不同的 `auth`，wire 上没有算法字段；
   不支持的密钥类型（如 `ec`）在解析时直接拒绝。
-- 出站请求带三个头：
+- 出站请求带四个头：
 
   ```http
   X-Guild-Node: guild-server
   X-Guild-Auth: <METHOD>.<path+query>.<base64url(sha256(raw body bytes))>.<Unix 秒>
-  X-Guild-Signature: <对 "<X-Guild-Node>.<X-Guild-Auth>" 的 base64url 签名>
+  X-Guild-Nonce: <每次请求新生成的高熵 base64url 随机串>
+  X-Guild-Signature: <对 "<X-Guild-Node>.<X-Guild-Auth>.<X-Guild-Nonce>" 的 base64url 签名>
   ```
 
   `X-Guild-Auth` 由 `method.path.bodyhash.timestamp` 四段组成：`method` 是 HTTP 方法，
   `path+query` 是实际请求路径（含查询串），`bodyhash` 是请求原始字节的 base64url
   SHA-256，`timestamp` 是 Unix 秒（path 自身可含点，解析时取最后一个点上下的
-  bodyhash/timestamp）；`X-Guild-Signature` 只放签名（Ed25519 或 RSA-PSS/SHA-256），
-  签名输入就是 `X-Guild-Node` 的值、一个点、以及 `X-Guild-Auth` 的完整值。没有共享
-  token、没有 nonce、没有 fingerprint。
+  bodyhash/timestamp）；`X-Guild-Nonce` 是每次请求新生成的高熵 base64url 随机串（16-64
+  字符）；`X-Guild-Signature` 只放签名（Ed25519 或 RSA-PSS/SHA-256），签名输入是
+  `X-Guild-Node` 的值、一个点、`X-Guild-Auth` 的完整值、一个点、以及 `X-Guild-Nonce`
+  的值。没有共享 token、没有 fingerprint。
 - 入站按 `X-Guild-Node` 找到 profile 里的公钥，校验 method/path 与请求一致、`bodyhash`
-  与请求体一致、±5 分钟时间戳窗口，再用该公钥验证 `X-Guild-Signature`；通过后 principal
-  就是该节点。
+  与请求体一致、±5 分钟时间戳窗口，再用该公钥验证 `X-Guild-Signature`；通过后按节点记录
+  已用 nonce，时间窗内重复使用同一 nonce 的重放会被拒绝（缺失或格式非法的 nonce 直接
+  401）；principal 就是该节点。
 - 公钥只用于验签，不是秘密；私钥不出本机。**没有 token 需要传给对方**。
 - 签名/验签用 `node:crypto`（Ed25519 或 RSA-PSS/SHA-256，`generateKeyPairSync` /
   `sign` / `verify`），和 DSH 自己使用的 `node:crypto` 同源（Node 内置能力），不手写算法。
 - blob 路由（直连的 `/commissions/{commissionId}/blobs[/{digest}]` 与 Guild Server 的
-  `/blobs`、`/commissions/{commissionId}/blobs/{digest}`）的上传与下载仍按**空 body** 签名：
-  字节流不进鉴权头（`X-Guild-Auth` 的 bodyhash 是空 body 的哈希），上传内容由上传后的
-  `X-Guild-Digest` 单独校验。
+  `/blobs`、`/commissions/{commissionId}/blobs/{digest}`）的上传与下载仍按**空 body** 签名
+  （签名仍覆盖 `X-Guild-Nonce`）：字节流不进鉴权头（`X-Guild-Auth` 的 bodyhash 是空 body
+  的哈希），上传内容由上传后的 `X-Guild-Digest` 单独校验。
 
 Guild Server 配置：
 
@@ -161,13 +164,13 @@ Guild Server 配置：
 
 - 直连插件↔插件保持**对称**：两边都配置对方的 `publicKey`，插件自己的
   `GET /identity` 保留，用于公开公钥；双方都可用 `X-Guild-Node` + `X-Guild-Auth` +
-  `X-Guild-Signature` 签名调用对方，入站按 `X-Guild-Node` 查公钥验签。这里的 identity/双向验签属于插件，
+  `X-Guild-Nonce` + `X-Guild-Signature` 签名调用对方，入站按 `X-Guild-Node` 查公钥验签。这里的 identity/双向验签属于插件，
   不要搬进 guild-api，也不要删除。
 - Guild Server 模式是**单向**的：插件主动连 server 的 HTTP/SSE，server 不反向调用
   插件；server 实现写在 **`guildServer[]`**，`url` 必填且**不允许**
   `publicKey`/`publicKeyFile`（由所在表决定，不再靠“缺公钥”推断，也不再有
   `server: true`，该旧键已改为 `guildServer[]` 表）。鉴权仍是同一个
-  `X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Signature`；server 的 `/identity` 可以拿来看展示信息，但不是
+  `X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Nonce` + `X-Guild-Signature`；server 的 `/identity` 可以拿来看展示信息，但不是
   插件入站验签的信任来源，也不参与发布。作为接收方时，插件仍只**主动外连**同一
   条 `/events` SSE，由 Guild Server 在这条流上推 `commission.assigned` 等事件，server 不反向调用
   插件；`receiver` 段提供本机的会话创建、台账与工作区。
@@ -197,6 +200,7 @@ wire 上没有 `capabilities` 对象，也不通过它判断节点能力。
 | `receiver.fileTimeoutMs` | `300000`（5 分钟） | 单个 blob 请求超时 |
 | `receiver.acceptFiles` | `true` | 接收端是否接受文件 |
 | `receiver.maxBlobBytesPerCommission` | `2147483648`（2 GiB） | 直连 p2p 每个委托 blob 存储的字节预算；无 TTL、无插件清理 |
+| `receiver.maxBlobBytesTotal` | `8589934592`（8 GiB） | 直连 p2p blob 存储的全局总容量配额（所有委托合计）；正整数 |
 | `receiver.tempDir` | 系统临时目录 | 附件拉取临时文件的根目录；由系统或外部脚本清理，插件不回收 |
 
 语义：
@@ -242,7 +246,7 @@ A→B，A 主动调用 B：
 - A：出站身份来自 `receiver` 段——`receiver.nodeId` 是发出去的 id，本机私钥
   （`receiver.privateKeyFile`，省略用默认路径、首次启动自动生成）用来签名（只配出站时
   `receiver.enabled` 可以不写）；实现写 `remote: [{ id: B, url: B 的监听地址, publicKey: B 的公钥 }]`。
-  A 出站时发送 **A 自己的 id + 用 A 私钥签的 `X-Guild-Auth`**，不是 B 的凭据。
+  A 出站时发送 **A 自己的 id + 用 A 私钥签的 `X-Guild-Auth`（与 `X-Guild-Nonce` 一起签）**，不是 B 的凭据。
 - B：`receiver.enabled: true`；`remote: [{ id: A, publicKey: A 的公钥 }]`——带公钥的条目
   只作入站信任，可以省略 `url`。B 按 A 的 id 查公钥验 A 的签名；B 不需要 A 的地址
   （报告由 A 轮询状态取回）。
@@ -306,12 +310,14 @@ remote: [{ id: guild-server, url: http://<我们>,              remote: [{ id: w
 桌面端 agent 调 guild_publish_commission
 X-Guild-Node: winbox
 X-Guild-Auth: <METHOD>.<path+query>.<bodyhash>.<ts>
-X-Guild-Signature: <win 私钥对 node.auth 的签名>           ─────▶  Guild Server 用 win 公钥验签
+X-Guild-Nonce: <每次请求随机串>
+X-Guild-Signature: <win 私钥对 node.auth.nonce 的签名>     ─────▶  Guild Server 用 win 公钥验签
 workspace: "guild-server/<workspaceId>"                        Guild Server 建普通会话（我们侧栏可见）
                                                       Guild Server 回程：
                                                       X-Guild-Node: guild-server
                                                       X-Guild-Auth: <METHOD>.<path+query>.<bodyhash>.<ts>
-                                                      X-Guild-Signature: <Guild Server 私钥签名>
+                                                      X-Guild-Nonce: <每次请求随机串>
+                                                      X-Guild-Signature: <Guild Server 私钥对 node.auth.nonce 的签名>
 ◀──────────────────────────────────────────────────  workspace: "winbox/<workspaceId>"
                                                       桌面端用 Guild Server 公钥验签
 ```
@@ -412,18 +418,21 @@ receiver 路由只做三段：`authn → policy → operation`。
 }
 ```
 
-`SignedRequestAuth` 校验签名（按节点公钥类型分派 Ed25519 或 RSA-PSS），凭据是三个头：
+`SignedRequestAuth` 校验签名（按节点公钥类型分派 Ed25519 或 RSA-PSS），凭据是四个头：
 
 ```
 X-Guild-Node: <调用方 receiver.nodeId>
 X-Guild-Auth: <METHOD>.<path+query>.<bodyhash>.<Unix 秒>
-X-Guild-Signature: <对 "<X-Guild-Node>.<X-Guild-Auth>" 的签名>
+X-Guild-Nonce: <每次请求新生成的高熵 base64url 随机串>
+X-Guild-Signature: <对 "<X-Guild-Node>.<X-Guild-Auth>.<X-Guild-Nonce>" 的签名>
 ```
 
 - 接收端在 `remote[]`（只取带 `publicKey`/`publicKeyFile` 的条目，派生为
   `receiver.trustedNodes`）里按 `X-Guild-Node` 找同 id 的公钥；
 - 解析 `X-Guild-Auth` 的四段，校验 method/path、bodyhash 与请求体一致、时间戳 ±5 分钟，
-  再用配置里的公钥验证 `X-Guild-Signature`；
+  再校验 `X-Guild-Nonce` 合法、未在该节点的时间窗内使用过，并用配置里的公钥验证
+  `X-Guild-Signature`（签名输入含 nonce）；通过后按节点记录该 nonce，时间窗内重复使用
+  视为重放并拒绝；
 - 通过后 principal 的 id/name 就是该节点；`commissionId` 账本的 `nodeId` 用它做归属；
 - 私钥只在调用方本机；公钥不是秘密，入站/出站都不需要共享 secret。
 
@@ -464,19 +473,20 @@ X-Guild-Signature: <对 "<X-Guild-Node>.<X-Guild-Auth>" 的签名>
 直连端点默认前缀 `/guild/v1`；Guild Server 目标路径默认沿用 `/guild-remote/v1`（由 server
 部署决定）。版本号只由路径前缀携带：请求体与响应体都不再有 `protocol` 字段；不兼容的版本
 用新的路径前缀（如 `/guild/v2`）表达。所有请求（直连插件公开的 `identity`、`health`
-除外）带且只带三个鉴权头：
+除外）带且只带四个鉴权头：
 
 ```
 X-Guild-Node: <本机 receiver.nodeId>
 X-Guild-Auth: <METHOD>.<path+query>.<bodyhash>.<Unix 秒>
-X-Guild-Signature: <对 "<X-Guild-Node>.<X-Guild-Auth>" 的签名>
+X-Guild-Nonce: <每次请求新生成的高熵 base64url 随机串>
+X-Guild-Signature: <对 "<X-Guild-Node>.<X-Guild-Auth>.<X-Guild-Nonce>" 的签名>
 ```
 
 插件直连模式保留公开的 `GET /identity`，只返回节点 id 与
 `auth { algorithm, publicKey, fingerprint }`，用于双方交换/配置公钥；工作区由 `GET /workspaces`
 （`guild_list_workspaces`）单独获取。Guild Server 不再提供协议 identity，插件
 server-mode 也不需要 server 公钥。`description` 是自由文本，不含 `capabilities` 对象，
-也不作为“节点是否可用”的判断依据。鉴权只有上面三个头，没有其他凭据头。
+也不作为“节点是否可用”的判断依据。鉴权只有上面四个头，没有其他凭据头。
 
 直连的每个端点都有独立路径模板：接收端用 `receiver.paths`，调用端用 `remote[].paths`；
 未覆盖的端点由 `receiver.path` / `remote[].path`（默认 `/guild/v1`）派生。键为
@@ -531,8 +541,8 @@ Guild Server 的统一响应信封：
 
 | 方法 | 路径 | 直连插件 | Guild Server |
 |---|---|---|---|
-| GET | `/identity` | 公开公钥/工作区（含各工作区描述） | 无（插件不需要 server 公钥） |
-| GET | `/health` | 公开探活，仅 `guild-doctor` 使用 | 无；进程探活走 Spring Actuator |
+| GET | `/identity` | 公开节点身份与公钥（`node {id,name}`、`auth {algorithm,publicKey,fingerprint}`；不返回工作区，工作区走 `GET /workspaces`） | 无（插件不需要 server 公钥） |
+| GET | `/health` | 公开探活（返回 `{ok, node}`；不判断节点能力，`guild-doctor` 也不调用它） | 无；进程探活走 Spring Actuator |
 | GET | `/workspaces` | 暴露的工作区（id、title、description） | 无，发现走 `POST /availableNodes` |
 | POST | `/workspaces` | — | 上报本机可接单工作区；全量替换，空数组表示不暴露 |
 | POST | `/availableNodes` | — | jsonbom 查询可用节点 + 嵌套工作区 |
@@ -818,7 +828,8 @@ append / resume / cancel 只用 `commissionId`。
 GET /guild-remote/v1/commissions/q-1a2b3c4d/blobs/sha256:<64hex>
 X-Guild-Node: winbox
 X-Guild-Auth: <METHOD>.<path+query>.<empty body sha256>.<ts>
-X-Guild-Signature: <signature over node.auth>
+X-Guild-Nonce: <每次请求随机串>
+X-Guild-Signature: <signature over node.auth.nonce>
 ```
 
 - 响应是 `application/octet-stream`，带 `X-Guild-Digest`、`X-Guild-File-Name`、
@@ -853,6 +864,7 @@ Guild Server 的 SSE 连接（上行 HTTP，下行 SSE）：
 GET /guild-remote/v1/events
 X-Guild-Node: guild-server
 X-Guild-Auth: <METHOD>.<path+query>.<bodyhash>.<ts>
+X-Guild-Nonce: <每次请求随机串>
 X-Guild-Signature: <signature>
 Accept: text/event-stream
 
@@ -954,7 +966,8 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   发送端用本机 `receiver.maxFile*` 预检，接收端用本机 `receiver.maxFile*` 再校验。
 - 限额：`receiver.maxFileBytes`（默认 64 MiB）、`maxFilesPerSet`（默认 20）、
   `maxFileSetBytes`（默认 256 MiB），以及 `fileTimeoutMs`、`maxBlobBytesPerCommission`、
-  `acceptFiles`、`tempDir`。默认值与语义见 [2.1](#21-文件限额只读本机-receiver-配置)。
+  `maxBlobBytesTotal`（默认 8 GiB，正整数）、`acceptFiles`、`tempDir`。默认值与语义见
+  [2.1](#21-文件限额只读本机-receiver-配置)。
 - 安全：上传鉴权在读 body 之前；直连文件按委托归属，只有台账允许的节点可读；
   digest 不匹配即拒绝；blob 目录 0700/0600。直连 blob 存储无 TTL、无 `prune`，
   临时文件由系统或外部脚本统一清理。
@@ -983,15 +996,16 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - 私钥只在本机，不进 profile、不进委托、不进日志；公钥可以随便写/传。
 - 轮换：生成新 keypair，把新公钥更新到所有节点的 profile；旧私钥删除。旧公钥无法验证
   新私钥的签名，请求会被 401 拒绝。
-- 入站按 `X-Guild-Node` 找公钥，再校验 `X-Guild-Signature`；只偷到公钥无法冒充。
+- 入站按 `X-Guild-Node` 找公钥，再校验 `X-Guild-Signature` 与 `X-Guild-Nonce`；只偷到公钥无法冒充。
 
 ### 重放与时钟
 
 - `X-Guild-Auth` 里带 method、path+query、bodyhash 与 timestamp；接收端拒绝 ±5 分钟外的时间戳。
-  当前协议没有 nonce，同一请求在时间窗内可被重放；需要防重放时应在 TLS/网关层限制，
-  或后续给协议增加 nonce。
+- 每个请求带 `X-Guild-Nonce`（每次新生成的高熵 base64url 随机串）；接收端验签后按节点
+  记录已用 nonce，在时间窗内拒绝同一 nonce 的重放。缺失或格式非法的 nonce 会直接 401。
 - 需要 NTP/时钟同步；偏差超过 5 分钟会 401，错误信息会指出 timestamp。
-- 签名输入是 `X-Guild-Node` + `.` + `X-Guild-Auth`（覆盖 method、path+query、bodyhash 和 timestamp）。
+- 签名输入是 `X-Guild-Node` + `.` + `X-Guild-Auth` + `.` + `X-Guild-Nonce`
+  （覆盖 method、path+query、bodyhash、timestamp 与 nonce）。
 
 ### 传输加密
 
@@ -1047,10 +1061,11 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   `Restart=on-failure`。
 - 探活（**仅直连插件**）：`GET {path}/health` 是公开端点，不需要签名；它只返回
   `{ok, node}`，用于基本存活检查，不能用来判断节点能力或可用性。除 `identity`
-  与 `health` 外，所有端点都必须带 `X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Signature`。Guild Server 没有协议
+  与 `health` 外，所有端点都必须带 `X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Nonce` + `X-Guild-Signature`。Guild Server 没有协议
   `/health`，进程探活走 Spring Actuator；插件作为
   worker 连 server 时**不调用** `/health`，节点离线只看 SSE 链路断开，委托保持
-  `in_progress`。
+  `in_progress`。`guild-doctor` 直连目标用公开 `GET /identity` 与签名 `GET /workspaces`，
+  Guild Server 目标用签名 `POST /availableNodes`，同样不调用 `/health`。
 
 ## 12. 限制与未实现
 
@@ -1105,7 +1120,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
    # {"ok":true,"node":{"id":"win","name":"渲染机"},"auth":{"algorithm":"ed25519","publicKey":"…","fingerprint":"…"}}
 
    node scripts/guild-doctor.mjs win --url http://127.0.0.1:3181
-   # 签名 GET /guild/v1/workspaces → 200；/guild/v1/health 是公开探活
+   # 直连目标：GET /identity → 200，签名 GET /guild/v1/workspaces → 200
    ```
 
 2. commissionClient driver 创建会话 `session-779a6ad0-ccc2-412c-b528-24a7c9d324b6`，调用
@@ -1196,54 +1211,78 @@ driver 与隔离工作目录在记录完成后删除；本页保留的是结论�
 
 该双实例记录拍摄于协议收敛之前。当前代码使用**请求签名**（顶层 `auth`
 默认 `ed25519`，可选 `rsa`）：出站带
-`X-Guild-Node`、`X-Guild-Auth`（`method.path.bodyhash.timestamp`）与 `X-Guild-Signature`，
-入站按对方 id 找 profile 里的公钥，校验 bodyhash、时间窗与签名；私钥不出本机，
-没有共享 token。签名/验签、篡改、时钟偏差、公钥配对、p2p 轮询与快速回报竞态
+`X-Guild-Node`、`X-Guild-Auth`（`method.path.bodyhash.timestamp`）、`X-Guild-Nonce` 与
+`X-Guild-Signature`（签 `node.auth.nonce`），入站按对方 id 找 profile 里的公钥，校验
+bodyhash、时间窗、nonce 与签名并拒绝时间窗内的重放；私钥不出本机，没有共享 token。
+签名/验签、篡改、重放、时钟偏差、公钥配对、p2p 轮询与快速回报竞态
 由 `node --test` 覆盖；真实桌面端的配对验证见第 14 节（2026-12-12 实测）。
 
 ## 14. 部署自检：`guild-doctor`
 
-一条命令按段判断「本机 → 节点」断在哪里：
+一条命令按段判断「本机 → 节点」的**出站**链路断在哪里（只读，不创建/修改密钥、
+profile 或任何文件，也不探测远端到本机的入站可达性）：
 
 ```bash
 node scripts/guild-doctor.mjs                  # 第一个配置的目标（remote[]/guildServer[] 合并列表）
 node scripts/guild-doctor.mjs winbox           # 指定目标 id 或显示名
 node scripts/guild-doctor.mjs winbox --json    # 机器可读（监控/CI）
 node scripts/guild-doctor.mjs winbox --url http://192.168.0.16:3080   # 临时试别的地址/端口
+node scripts/guild-doctor.mjs winbox --config /path/to/cordis.patch.yml  # 指定 profile patch 文件
 ```
 
-`guild-doctor` 的 `sign` 段用**插件直连节点**的签名 `GET /workspaces`（`health` 是公开
-探活，不能验证签名）；Guild Server 没有这个协议端点（进程探活走 Spring Actuator），
-不要用 doctor 判断 server 是否可用。插件作为
-worker 连 server 时也不调用 `/health`：server/节点离线只看 SSE 链路断开，委托保持
-`in_progress`，重连后对账。
+目标类型由所在表决定，走不同协议：
 
-脚本只读，不会创建密钥或改 profile；`js-yaml` 从 profile 自带的 `node_modules` 解析，
-不为插件新增依赖。退出码：`0` 全通、`2` 有段失败、`1` 用法或配置读取错误。
+- `remote[]`（直连 p2p）：公开 `GET /identity` + 签名 `GET /workspaces`；`keys` 段比对
+  **配置的节点公钥**与 `/identity` 自报公钥，`pair` 段检查本机 trust 表是否登记该节点公钥。
+  doctor 不请求 `/health`。
+- `guildServer[]`：不要求 `publicKey`/`publicKeyFile`（配置了就报错），不请求
+  `/identity`、`/workspaces` 或 `/health`；只做签名 `POST /availableNodes`（携带
+  jsonbom 请求体）并按统一信封 `{code, error, traceId, data}` 校验：2xx 要求字符串
+  `code === ""` 且 `data.nodes` 是数组。其 `http` / `keys` / `pair` 段明确标为
+  `skipped` 并说明原因（server 无该端点 / 不需要 server 公钥 / 从不回调本机）。
 
-八段依次执行；某段失败时，依赖它的后续段明确标“跳过”，不会笼统报 failed：
+没有出站 `url` 的合法入站信任 `remote[]` 条目（仅配置了 `publicKey`/`publicKeyFile`）：
+各段标为 `skipped` 并说明原因，不崩溃，退出码 `0`。插件作为 worker 连 Guild Server 时
+同样不调用 `/health`：server/节点离线只看 SSE 链路断开，委托保持 `in_progress`，重连后对账。
 
-| 段 | 通过的含义 | 失败时通常是什么 |
+段状态是 `ok` / `failed` / `skipped`（段上不是 `ok: boolean`）；`skipped` 表示未检查或
+不适用，不算失败，也不代表该项通过。`--json` 输出包含各段的
+`{ name, status, detail?, hint? }` 与顶层 `ok`（没有 failed 段）。退出码：
+`0` = 没有 `failed`（允许 `skipped`）、`2` = 有 `failed`、`1` = 用法 / 配置读取 /
+配置校验错误。
+
+脚本只读；`js-yaml` 从 profile 自带的 `node_modules` 解析，不为插件新增依赖；profile
+patch 层也可用 JSON，由 `--config` 指定（默认 `$DSH_PROFILE_DIR/cordis.patch.yml`，或由
+`$DSH_HOME` / `$DSH_PROFILE` 推出）。
+
+八段依次执行；某段失败时，依赖它的后续段标为 `skipped` 并写明原因，不会笼统报 failed：
+
+| 段 | 检查内容 | `failed` / `skipped` 常见情况 |
 |---|---|---|
-| `config` | auth/目标/公钥齐全，本机私钥 0600 | `auth` 不是 ed25519/rsa；`remote[]` 条目既无 `url` 也无 `publicKey`；私钥缺失 |
-| `dns` | 主机名解析（IP 字面量跳过） | 主机名拼错、内网 DNS 不解析 |
+| `config` | 目标配置、`auth`、本机私钥；`remote[]` 另含公钥配置。私钥的 `mode` 会打印出来 | `auth` 为 null 或非 `ed25519`/`rsa`（显示“auth 无效”，不伪装成 `ed25519`）；私钥缺失/不可用；`guildServer[]` 配了公钥；`remote[]` 既无 `url` 也无公钥；仅入站条目时该段及后续段 `skipped` |
+| `dns` | 主机名解析；IP 字面量直接通过（不依赖 DNS） | 主机名拼错、内网 DNS 不解析 |
 | `tcp` | `host:port` 可连 | 节点 DSH 没起、端口不对、防火墙 |
-| `http` | `GET /identity` 返回 200 | 端口通但没挂 guild 路由（反代没放行前缀，或连的是 GUI 端口） |
-| `clock` | 与节点 `Date` 偏差 ≤ 300s | 时钟未同步；超过 5 分钟签名必被拒 |
-| `keys` | 配置的节点公钥 = 节点自报公钥 | 节点换过密钥，本机 profile 没更新 |
-| `sign` | 本机签名（Ed25519/RSA-PSS）被直连节点接受（Guild Server 无此端点） | 节点没登记本机公钥、fingerprint 不匹配、时钟偏差 |
-| `pair` | 本机 trust 表登记了节点公钥 | 收不到节点推送的报告（入站验签缺公钥） |
+| `http` | 仅 `remote[]`：公开 `GET /identity` 应为 200 且响应 `ok: true` | 端口通但没挂 guild 路由（反代没放行前缀或连到 GUI 端口）；`guildServer[]` 无该端点，标 `skipped` |
+| `clock` | 本机与目标 `Date` 头偏差 ≤ 300s（直连取 `/identity` 响应，Guild Server 取签名 `POST /availableNodes` 响应） | 时钟未同步；`Date` 缺失或无法解析时标 `skipped`（不输出 NaN） |
+| `keys` | 仅 `remote[]`：配置的节点公钥 = 节点 `/identity` 自报公钥 | 节点换过密钥，本机 profile 没更新；未配公钥、未拿到 `/identity` 或私钥不可用时 `skipped`；`guildServer[]` 不需要 server 公钥，标 `skipped` |
+| `sign` | `remote[]`：签名 `GET /workspaces` 被接受（200 且 `ok:true`，或 503 且 `code:"server"` 表示已验签但未挂 workspaceRegistry）；`guildServer[]`：签名 `POST /availableNodes` 返回 2xx、字符串 `code === ""` 且 `data.nodes` 为数组 | 节点没登记本机公钥、公钥不配对、时钟偏差、路径前缀不对；Guild Server 返回非统一信封、`code !== ""`、`data.nodes` 非数组或非 2xx |
+| `pair` | 仅 `remote[]`：本机 trust 表登记了节点公钥（入站可验签；不探测入站可达性） | 本机 `receiver.trustedNodes` 缺该节点公钥（无法验证节点入站请求）；`guildServer[]` 从不回调本机，标 `skipped` |
 
-节点 401 的 `error` 文本 → 断点对照（验签失败时完整文本以
-`节点 "<id>" 的签名被拒绝：` 开头）：
+直连 `remote[]` 节点 401 的 `error` 文本 → 断点对照（Guild Server 的失败信息在 `sign` 段的
+统一信封 `code`/`error`/`traceId` 与提示里给出，不套用此表；验签阶段失败时完整文本以
+`节点 "<id>" 的签名被拒绝：` 开头；已通过验签但 nonce 重放时以
+`节点 "<id>" 的请求被拒绝：` 开头）：
 
 | 节点返回 | 断在哪 |
 |---|---|
 | `缺少 X-Guild-Auth 请求头` | 本机请求没带 `X-Guild-Auth`（插件版本过旧，或中间层删了头） |
 | `认证令牌格式错误：…` | `X-Guild-Auth` 不是 `<METHOD>.<path+query>.<bodyhash>.<timestamp>` 四段 |
+| `缺少 X-Guild-Nonce 请求头` | 请求没带 nonce（插件版本过旧、中间层删了头，或调用方未生成） |
+| `X-Guild-Nonce 不是合法的 base64url 随机串（16-64 字符）` | nonce 为空、含非法字符或长度不在 16-64 字符 |
+| `节点 "<id>" 的请求被拒绝：X-Guild-Nonce 已在允许时间窗内使用（重放）` | 同一节点在重放窗口内复用了 nonce（请求被重复发送或中间层重放） |
 | `缺少 X-Guild-Signature 请求头` | 请求没带签名字段（插件版本过旧或中间层删了头） |
 | `节点 "<id>" 不在受信任公钥列表中` | 节点没登记本机节点，或 id 与 `receiver.nodeId` 不一致 |
-| `<keyType> signature 验证失败`（如 `ed25519 signature 验证失败` / `rsa signature 验证失败`） | 节点存的公钥与本机私钥不配对，或 node/auth 被改写 |
+| `<keyType> signature 验证失败`（如 `ed25519 signature 验证失败` / `rsa signature 验证失败`） | 节点存的公钥与本机私钥不配对，或 node/auth/nonce 被改写 |
 | `method 与 X-Guild-Auth 不匹配` / `path 与 X-Guild-Auth 不匹配` | 中间层改了方法或路径，或签名头被改写 |
 | `bodyhash 与请求体不匹配` | `X-Guild-Auth` 的 bodyhash 与请求体不一致 |
 | `timestamp 超出允许的时钟偏差范围` | 时钟偏差 > 5 分钟 |

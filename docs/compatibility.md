@@ -45,7 +45,7 @@
 - **`jobs`** 是回报的通知载体：缺失时 `reportDelivery: "auto"` 退回 prompt 消息投递，
   远端委托在 `"job"` 下降级为 collect-only（不回滚已经被节点接收的委托），本机 `"job"`
   发布失败。
-- **鉴权/权限**：控制路由只接受 Ed25519/RSA 请求签名（`X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Signature`），
+- **鉴权/权限**：控制路由只接受 Ed25519/RSA 请求签名（`X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Nonce` + `X-Guild-Signature`），
   由直接导出的 `SignedRequestAuth` / `RemoteCatalogPolicy` 类（配合 `auth.nodeIdOf`、
   `policy.createPermissionPolicy`）处理，与 DSH 浏览器 owner Cookie 无关。
   官方远程鉴权接入时新增一个满足 `name` / `perNode` / `authenticate` 的认证实现即可，见 [docs/remote.md](remote.md)。

@@ -45,7 +45,6 @@
 |---|---|
 | `index.js` | 导出 `name`、`inject`、`apply`。内部定义 `createRuntime`：通过 `ctx.get(...)` 解析宿主服务、组装辅助模块；调用 `runtimeConfig.normalizeConfig`、`skills.mountGuildSkills`，并把全部 7 个 Guild 工具交给 `register.mountCommissionTools` 在 `apply` 中挂载。 |
 | `test/*.test.mjs` | 宿主契约、挂载与注册、cache 重建、追加轮次、模型、ACL、文件、鉴权/加密、远端链路、guild-server 文件、后台任务、技能与标题。 |
-| `.script/*.mjs` | 开发辅助脚本：端到端假宿主冒烟（`smoke`）、包名/patch/插件名一致性（`name-check`）、工具 token 成本测算（`token-cost`）。 |
 | `docs/*.md` | 中文文档：概览、工具、生命周期、架构、兼容性、限制；模块细节在 `docs/modules/`。 |
 | `locale/en.json`、`locale/zh.json` | 插件管理器标题、描述、详情页路径。 |
 | `cordis.patch.yml` | bundle 插入的插件行（`id: session-guild`）。 |
@@ -137,7 +136,8 @@ Session log。
   凭据，7 天 TTL，写入失败只告警。
 - 直连 p2p 的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它只在
   直连 p2p 入站节点创建，按 `commissionId` 归属、内容寻址、受
-  `receiver.maxBlobBytesPerCommission` 约束；持久保存，不随节点或 TTL 过期，也不由插件清理。
+  `receiver.maxBlobBytesPerCommission` 与全局 `receiver.maxBlobBytesTotal`（正整数，默认 8 GiB）
+  约束；持久保存，不随节点或 TTL 过期，也不由插件清理。
   local 与 Guild Server 不需要它（Guild Server 的文件缓存留在服务端）。
 
 代价是：
@@ -174,8 +174,8 @@ Session log。
 - `test/rebuild.test.mjs` 固定 cache 从 `deriveMessages()` 的结构化重建：消息顺序、
   report 身份、fork 跳过、compaction 兜底、无派生视图的降级。
 - `test/models.test.mjs` 覆盖模型选择；`test/rounds.test.mjs` 覆盖追加轮次与冷重建折叠。
-- `.script/smoke.mjs` 是端到端假宿主冒烟，覆盖注册、解析、审批门禁、模型选择、
-  cache 重建、回报、追加轮次、继续、级联。
+- `test/*.test.mjs` 覆盖宿主契约、挂载、cache 重建、模型、追加轮次、ACL、文件、签名/重放、
+  远端链路、Guild Server 文件、后台任务、技能与标题；端到端链路在真实 `node:http` 双端上覆盖。
 
 测试只 import `../index.js`，所以模块拆分对它们不可见；在文件之间移动代码时，
 行为必须保持不变。

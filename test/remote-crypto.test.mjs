@@ -1,8 +1,8 @@
 /**
  * Signed requests (Ed25519 and RSA): X-Guild-Node + X-Guild-Auth
- * (method.path.bodyhash.timestamp) + X-Guild-Signature, tampering, clock skew,
- * malformed headers, key-file permissions, algorithm selection, and fail-closed
- * handling of key types outside the supported set.
+ * (method.path.bodyhash.timestamp) + X-Guild-Nonce + X-Guild-Signature,
+ * tampering, clock skew, malformed headers, key-file permissions, algorithm
+ * selection, and fail-closed handling of key types outside the supported set.
  */
 import assert from 'node:assert/strict'
 import { sign, verify } from 'node:crypto'
@@ -37,7 +37,7 @@ function verifyOptions(peer, headers, overrides = {}) {
   }
 }
 
-test('a signed request carries node, auth (method.path.bodyhash.timestamp) and signature headers', async t => {
+test('a signed request carries node, auth (method.path.bodyhash.timestamp), nonce and signature headers', async t => {
   const { identity } = await identityFixture(t)
   const headers = keys.signRequest({
     nodeId: 'linux',
@@ -46,7 +46,7 @@ test('a signed request carries node, auth (method.path.bodyhash.timestamp) and s
     path,
     body,
   })
-  assert.deepEqual(Object.keys(headers).sort(), ['x-guild-auth', 'x-guild-node', 'x-guild-signature'])
+  assert.deepEqual(Object.keys(headers).sort(), ['x-guild-auth', 'x-guild-node', 'x-guild-nonce', 'x-guild-signature'])
   const token = headers['x-guild-auth']
   const parts = token.split('.')
   assert.equal(parts.length, 4)
@@ -54,6 +54,7 @@ test('a signed request carries node, auth (method.path.bodyhash.timestamp) and s
   assert.equal(parts[1], path)
   assert.equal(parts[2], keys.bodyHashOf(body))
   assert.match(parts[3], /^\d+$/u)
+  assert.match(headers['x-guild-nonce'], /^[A-Za-z0-9_-]{16,64}$/u)
   assert.match(headers['x-guild-signature'], /^[A-Za-z0-9_-]+$/u)
   assert.deepEqual(keys.parseAuthToken(token), {
     method: 'POST',
@@ -62,9 +63,14 @@ test('a signed request carries node, auth (method.path.bodyhash.timestamp) and s
     timestamp: Number(parts[3]),
   })
   assert.equal(
-    verify(null, Buffer.from(keys.signatureInput('linux', token)), identity.publicKey, Buffer.from(headers['x-guild-signature'], 'base64url')),
+    verify(
+      null,
+      Buffer.from(keys.signatureInput('linux', token, headers['x-guild-nonce'])),
+      identity.publicKey,
+      Buffer.from(headers['x-guild-signature'], 'base64url'),
+    ),
     true,
-    'signature covers node.auth',
+    'signature covers node.auth.nonce',
   )
 })
 
@@ -101,11 +107,13 @@ test('a stale timestamp is refused', async t => {
   const { identity } = await identityFixture(t)
   const peer = peerOf(identity)
   const bodyHash = keys.bodyHashOf(body)
+  const nonce = 'stale-timestamp-nonce'
   const auth = keys.encodeAuthToken({ method: 'POST', path, bodyHash, timestamp: 1 })
-  const signature = sign(null, Buffer.from(keys.signatureInput('linux', auth)), identity.privateKey).toString('base64url')
+  const signature = sign(null, Buffer.from(keys.signatureInput('linux', auth, nonce)), identity.privateKey).toString('base64url')
   const result = keys.verifyRequest(verifyOptions(peer, {
     'x-guild-node': 'linux',
     'x-guild-auth': auth,
+    'x-guild-nonce': nonce,
     'x-guild-signature': signature,
   }))
   assert.equal(result.ok, false)
@@ -127,6 +135,7 @@ test('missing headers and malformed auth values are refused', async t => {
     ['X-Guild-Auth missing', Object.fromEntries(Object.entries(headers).filter(([key]) => key !== 'x-guild-auth'))],
     ['X-Guild-Signature missing', Object.fromEntries(Object.entries(headers).filter(([key]) => key !== 'x-guild-signature'))],
     ['X-Guild-Node missing', Object.fromEntries(Object.entries(headers).filter(([key]) => key !== 'x-guild-node'))],
+    ['X-Guild-Nonce missing', Object.fromEntries(Object.entries(headers).filter(([key]) => key !== 'x-guild-nonce'))],
     ['signature not base64url', { ...headers, 'x-guild-signature': 'not base64url!' }],
   ]) {
     const result = keys.verifyRequest({ ...emptyVerify, headers: mutated })
@@ -149,6 +158,7 @@ test('missing headers and malformed auth values are refused', async t => {
       headers: {
         'x-guild-node': 'linux',
         'x-guild-auth': token,
+        'x-guild-nonce': headers['x-guild-nonce'],
         'x-guild-signature': headers['x-guild-signature'],
       },
     })
@@ -191,7 +201,7 @@ test('RSA identities generate, sign and verify with the same header format', asy
     path,
     body,
   })
-  assert.deepEqual(Object.keys(headers).sort(), ['x-guild-auth', 'x-guild-node', 'x-guild-signature'])
+  assert.deepEqual(Object.keys(headers).sort(), ['x-guild-auth', 'x-guild-node', 'x-guild-nonce', 'x-guild-signature'])
   assert.equal(headers['x-guild-auth'].split('.').length, 4)
   const ok = keys.verifyRequest(verifyOptions(peerOf(identity), headers))
   assert.equal(ok.ok, true, ok.reason)

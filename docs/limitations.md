@@ -13,8 +13,8 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   中的报错不会反映到委托状态，需要 commissionSession 自己回报。
 - **一轮只能回报一次。** 同一轮重复回报被拒绝。`guild_append` 在 `in_progress` 时只
   steering（不新开任务、轮次不变）；在 `completed` 时开下一轮并登记新的回报任务，所以
-  下一个需要追踪的结果可以追加在同一会话里。`cancelled` / `failed` 的委托不能追加，
-  需要新开一条委托。
+  下一个需要追踪的结果可以追加在同一会话里。`cancelled` / `failed` / `declined` 的委托
+  不能追加（没有可继续的开放轮次，`guild_resume` 也不会选中它们），需要新开一条委托。
 - 委托状态来自 Session log 的派生消息，进程内 cache 可重建。重启后没有东西会自动续跑；
   被 compaction 遮蔽的旧委托，以及改名前的 `dsh-workspace-guild@0.0.2` 之前写下的旧记录，无法重建。
 
@@ -102,7 +102,8 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   一个位置的多备份由协议实现自己处理。限额只来自各自本机的 `receiver.maxFileBytes` /
   `maxFilesPerSet` / `maxFileSetBytes` 与 `fileTimeoutMs`：发送端预检、接收端再校验，
   拉取失败会作为 `notes`/错误出现，不会静默丢文件；本地客户端没有 `fileUploads` 时保留文件位置
-  并降级为只读路径清单。
+  并降级为只读路径清单。直连 p2p 的委托级 blob 存储另有 `receiver.maxBlobBytesPerCommission`
+  与全局 `receiver.maxBlobBytesTotal`（正整数，默认 8 GiB）配额。
 - **一次发布一个实现。** `remote[]`/`guildServer[]` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
   或竞价语义；这属于未来的公会服务。
 - **直连需要网络可达。** commissionClient 只做出站 HTTP，因此 commissionClient 在 NAT 后没问题；远端在
@@ -147,7 +148,8 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
   里（prompt 投递下留在 commissionClient 会话的日志里）；委托元数据、`round`、`jobId` 与本地
   委托的 `selection`（放在 `extra` 中）来自 `guild_publish_commission` / `guild_append` 结果里的结构化
   `guild.commission` 块（经派生消息读取）。磁盘上只有两个受控本地存储：接收端的幂等账本与
-  直连 p2p 的委托级 blob 存储（内容寻址、按 `commissionId` 归属、无 TTL、无插件清理），
+  直连 p2p 的委托级 blob 存储（内容寻址、按 `commissionId` 归属、无 TTL、无插件清理，
+  受 `receiver.maxBlobBytesPerCommission` 与 `receiver.maxBlobBytesTotal` 约束），
   都不承载委托状态。
 - 插件不追加自定义 Session 事件。未标记的事件类型会让会话在重启后拒绝加载。
 - 插件没有网络请求，只用 Node 内置模块。

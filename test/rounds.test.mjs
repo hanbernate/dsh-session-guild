@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { cache as cacheModule } from '../lib/runtime/cache.js'
+import { resume as resumeModule } from '../lib/local/tools/resume.js'
 
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
@@ -98,7 +99,7 @@ function recordsOf(request) {
     .filter(record => record !== undefined && typeof record.kind === 'string')
 }
 
-function fixture({ promptDeliveryFailure = false, config = {} } = {}) {
+function fixture({ promptDeliveryFailure = false, config = {}, extraServices = {} } = {}) {
   const client = makeSession('S1', '/ws/a')
   const agent = makeSession('S2', '/ws/b')
   const sessions = new Map([['S1', client], ['S2', agent]])
@@ -160,12 +161,19 @@ function fixture({ promptDeliveryFailure = false, config = {} } = {}) {
     sandboxPolicy: { resolve: () => ({ mode: 'read-only' }) },
     jobs: makeJobs(),
     cleanups,
+    ...extraServices,
   }
   const built = makeCtx(services)
   apply(built.ctx, config)
   const clientExec = () => ({ agent: { id: 'S1', session: client }, signal: new AbortController().signal, callId: 'call-1', rootCallId: 'call-1' })
   const agentExec = () => ({ agent: { id: 'S2', session: agent }, signal: new AbortController().signal, callId: 'call-2' })
   return { ...built, services, client, agent, prompts, archived, clientExec, agentExec }
+}
+
+function deferred() {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
 }
 
 const publishArgs = { workspace: 'beta', commission: '评审 diff' }
@@ -460,6 +468,367 @@ test('G6: an explicit resume of an open commission keeps its original wake messa
     (await f.tools.get('guild_list_commissions').execute({}, f.clientExec())).commissions[0].status,
     'in_progress',
   )
+})
+
+test('append re-reads a completed round after its approval window and opens round 2 before delivering', async () => {
+  const f = fixture({ config: { approveAppend: true } })
+  const publish = f.tools.get('guild_publish_commission')
+  const report = f.tools.get('guild_report')
+  const append = f.tools.get('guild_append')
+  const collect = f.tools.get('guild_collect')
+
+  const published = await publish.execute(publishArgs, f.clientExec())
+
+  const entered = deferred()
+  const gate = deferred()
+  f.services.approval.request = async () => {
+    entered.resolve()
+    await gate.promise
+    return 'allowed-once'
+  }
+
+  const appending = append.execute({
+    commissionId: published.commission.commissionId,
+    message: '补一下第二轮',
+  }, f.clientExec())
+  await entered.promise
+
+  // The agent finishes round 1 while append is still waiting for approval.
+  const first = await report.execute({ summary: '第一轮结论' }, f.agentExec())
+  assert.equal(first.round, 1)
+  assert.equal(first.settled, true)
+
+  gate.resolve()
+  const appended = await appending
+  assert.equal(appended.delivered, true)
+  assert.equal(appended.commission.status, 'in_progress')
+  assert.equal(appended.commission.round, 2)
+  assert.notEqual(appended.commission.jobId, published.commission.jobId, 'round 2 gets its own report job')
+  assert.match(appended.commission.jobId, /^guild-commission-/)
+
+  const delivered = recordsOf(f.prompts.at(-1)).find(record => record.kind === 'guild.commission')
+  assert.equal(delivered.round, 2)
+  assert.equal(delivered.jobId, appended.commission.jobId)
+  const job = f.services.jobs.get(appended.commission.jobId)
+  assert.equal(job.spec.owner, 'S1')
+  assert.equal(job.spec.label, `${published.commission.commissionId}（第 2 轮） → beta`)
+
+  // The agent's follow-up report now reaches the new round instead of being refused.
+  const second = await report.execute({ summary: '第二轮结论' }, f.agentExec())
+  assert.equal(second.settled, true)
+  assert.equal(second.round, 2)
+  assert.equal(second.jobId, appended.commission.jobId)
+  assert.deepEqual(await f.services.jobs.settled(appended.commission.jobId), {
+    status: 'completed',
+    result: '第二轮结论',
+    detail: '由 S2 回报',
+  })
+  const collected = await collect.execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
+  assert.equal(collected.commission.round, 2)
+  assert.equal(collected.report.summary, '第二轮结论')
+})
+
+test('append returns the post-delivery completed state when a report finishes during observation', async () => {
+  const f = fixture()
+  const publish = f.tools.get('guild_publish_commission')
+  const report = f.tools.get('guild_report')
+  const append = f.tools.get('guild_append')
+  const collect = f.tools.get('guild_collect')
+
+  const published = await publish.execute(publishArgs, f.clientExec())
+
+  const entered = deferred()
+  const gate = deferred()
+  let paused = false
+  f.services.sessionController.state = async () => {
+    if (!paused) {
+      paused = true
+      entered.resolve()
+      await gate.promise
+    }
+    return { running: false, active: true }
+  }
+
+  const appending = append.execute({
+    commissionId: published.commission.commissionId,
+    message: '继续做',
+  }, f.clientExec())
+  await entered.promise
+
+  // The steering message is already delivered and the lease is released, but
+  // append has not returned yet: the agent reports the round now.
+  const reported = await report.execute({ summary: '这个轮次完成了' }, f.agentExec())
+  assert.equal(reported.settled, true)
+  assert.equal(reported.round, 1)
+
+  gate.resolve()
+  const appended = await appending
+  assert.equal(appended.delivered, true)
+  assert.equal(appended.commission.round, 1)
+  assert.equal(appended.commission.status, 'completed', 'the result reflects the cache after delivery')
+  assert.ok(
+    appended.commission.notes?.some(note => /投递后委托已被回报为 completed/.test(note)),
+    'the result explains why the delivered steering round is already closed',
+  )
+  const collected = await collect.execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(collected.commission.status, 'completed')
+  assert.equal(collected.commission.round, 1)
+  assert.equal(collected.report.summary, '这个轮次完成了')
+})
+
+test('a stale in-flight report cannot settle the round append just opened', async () => {
+  const entered = deferred()
+  const gate = deferred()
+  const f = fixture({
+    extraServices: {
+      fs: {
+        resolve: async path => path,
+        stat: async () => {
+          entered.resolve()
+          await gate.promise
+          return { type: 'file', size: 1 }
+        },
+      },
+    },
+  })
+  const publish = f.tools.get('guild_publish_commission')
+  const report = f.tools.get('guild_report')
+  const append = f.tools.get('guild_append')
+  const list = f.tools.get('guild_list_commissions')
+  const collect = f.tools.get('guild_collect')
+
+  const published = await publish.execute(publishArgs, f.clientExec())
+
+  // This report takes its round-1 snapshot and then waits while resolving its
+  // file, before it can claim the record.
+  const oldReport = report.execute({
+    summary: '旧轮的迟到回报',
+    files: ['/tmp/old-round.txt'],
+  }, f.agentExec())
+  await entered.promise
+
+  // Round 1 completes, and append opens round 2 while the old report is paused.
+  const first = await report.execute({ summary: '第一轮结论' }, f.agentExec())
+  assert.equal(first.round, 1)
+  const appended = await append.execute({
+    commissionId: published.commission.commissionId,
+    message: '开始第二轮',
+  }, f.clientExec())
+  assert.equal(appended.commission.round, 2)
+  assert.equal(appended.commission.status, 'in_progress')
+  const jobId = appended.commission.jobId
+
+  gate.resolve()
+  await assert.rejects(
+    () => oldReport,
+    error => /已进入第 2 轮/.test(error.message) && /针对第 1 轮/.test(error.message),
+  )
+
+  const listed = await list.execute({}, f.clientExec())
+  const row = listed.commissions.find(commission => commission.commissionId === published.commission.commissionId)
+  assert.equal(row.status, 'in_progress', 'the stale report did not complete round 2')
+  assert.equal(row.round, 2)
+  const stillOpen = await collect.execute({ commissionId: published.commission.commissionId }, f.clientExec())
+  assert.equal(stillOpen.commission.status, 'in_progress')
+  assert.equal(stillOpen.report, undefined, 'round 2 has no answer yet')
+
+  const second = await report.execute({ summary: '第二轮结论' }, f.agentExec())
+  assert.equal(second.settled, true)
+  assert.equal(second.round, 2)
+  assert.equal(second.jobId, jobId)
+})
+
+test('a report invoked before a reopened round is delivered is refused, not settled', async () => {
+  const entered = deferred()
+  const gate = deferred()
+  const reportEntered = deferred()
+  const reportGate = deferred()
+  const f = fixture({
+    extraServices: {
+      fs: {
+        resolve: async path => path,
+        stat: async () => {
+          reportEntered.resolve()
+          await reportGate.promise
+          return { type: 'file', size: 1 }
+        },
+      },
+    },
+  })
+  const publish = f.tools.get('guild_publish_commission')
+  const report = f.tools.get('guild_report')
+  const append = f.tools.get('guild_append')
+
+  const published = await publish.execute(publishArgs, f.clientExec())
+  await report.execute({ summary: '第一轮结论' }, f.agentExec())
+
+  const deliver = f.services.sessionController.prompt
+  let paused = false
+  f.services.sessionController.prompt = async (request, signal) => {
+    if (!paused && request.sessionId === 'S2' && String(request.requestId).startsWith('append-')) {
+      paused = true
+      entered.resolve()
+      await gate.promise
+    }
+    return deliver(request, signal)
+  }
+
+  const appending = append.execute({
+    commissionId: published.commission.commissionId,
+    message: '开始第二轮',
+  }, f.clientExec())
+  await entered.promise
+
+  // The cache is reopened for round 2 but the commission block is not yet in
+  // the agent's Session. This report takes a round-2 snapshot carrying the
+  // in-flight lease; it must be refused even after append finishes delivering.
+  const earlyReport = report.execute({
+    summary: '过早的第二轮回报',
+    files: ['/tmp/early.txt'],
+  }, f.agentExec())
+  await reportEntered.promise
+  gate.resolve()
+  const appended = await appending
+  assert.equal(appended.commission.round, 2)
+  assert.equal(appended.commission.status, 'in_progress')
+
+  reportGate.resolve()
+  await assert.rejects(
+    () => earlyReport,
+    error => /新追加消息尚未投递完成/.test(error.message) || /正在投递中/.test(error.message),
+  )
+
+  const second = await report.execute({ summary: '第二轮结论' }, f.agentExec())
+  assert.equal(second.settled, true)
+  assert.equal(second.round, 2)
+  assert.equal(second.jobId, appended.commission.jobId)
+})
+
+test('append refuses to deliver while an in-flight report owns the commission', async () => {
+  const f = fixture({ config: { reportDelivery: 'prompt' } })
+  const publish = f.tools.get('guild_publish_commission')
+  const report = f.tools.get('guild_report')
+  const append = f.tools.get('guild_append')
+
+  const published = await publish.execute(publishArgs, f.clientExec())
+
+  const entered = deferred()
+  const gate = deferred()
+  const deliver = f.services.sessionController.prompt
+  f.services.sessionController.prompt = async (request, signal) => {
+    if (request.sessionId === 'S1') {
+      entered.resolve()
+      await gate.promise
+    }
+    return deliver(request, signal)
+  }
+
+  const reporting = report.execute({ summary: '第一轮结论' }, f.agentExec())
+  await entered.promise
+
+  const promptsBefore = f.prompts.length
+  await assert.rejects(
+    () => append.execute({ commissionId: published.commission.commissionId, message: '追加指令' }, f.clientExec()),
+    error => /正有回报在处理中/.test(error.message) && /本次追加未投递/.test(error.message),
+  )
+  assert.equal(f.prompts.length, promptsBefore, 'the refused append was not delivered to the agent')
+
+  gate.resolve()
+  const reported = await reporting
+  assert.equal(reported.round, 1)
+  assert.equal(reported.delivery, 'prompt')
+
+  // Once the report has released the record, the same append retry opens round 2.
+  const appended = await append.execute({
+    commissionId: published.commission.commissionId,
+    message: '追加指令',
+  }, f.clientExec())
+  assert.equal(appended.delivered, true)
+  assert.equal(appended.commission.round, 2)
+  assert.equal(appended.commission.status, 'in_progress')
+})
+
+test('resume wakes and patches the record when observation fails', async () => {
+  const patches = []
+  const prompts = []
+  const record = {
+    id: 'q-observe-failure',
+    clientSessionId: 'S1',
+    commissionSessionId: 'S2',
+    workspace: 'beta',
+    workspacePath: '/ws/b',
+    sandboxPermission: 'read-only',
+    status: 'in_progress',
+    round: 1,
+    resumeCount: 2,
+  }
+  const runtime = {
+    workspaces: { archivedIds: () => [] },
+    cache: {
+      patch: async (...args) => {
+        patches.push(args)
+      },
+    },
+    observeCommissionSession: async () => {
+      throw new Error('observe failed')
+    },
+    sessionController: {
+      prompt: async request => {
+        prompts.push(request)
+      },
+    },
+    workspaceRegistry: undefined,
+  }
+
+  const outcome = await resumeModule.resumeLocalCommission({
+    runtime,
+    record,
+    exec: { signal: new AbortController().signal },
+  })
+
+  assert.equal(outcome.commissionId, record.id)
+  assert.equal(outcome.sessionId, record.commissionSessionId)
+  assert.equal(outcome.restored, false)
+  assert.equal(outcome.delivered, true, 'a failed observation must not suppress the wake')
+  assert.match(outcome.note, /无法观察 commissionSession 状态：observe failed/)
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].sessionId, record.commissionSessionId)
+  assert.equal(patches.length, 1)
+  assert.equal(patches[0][0], record.id)
+  assert.equal(typeof patches[0][1].resumedAt, 'number')
+  assert.equal(patches[0][1].resumeCount, 3)
+})
+
+test('resume still skips a running session when observation succeeds', async () => {
+  const patches = []
+  const prompts = []
+  const runtime = {
+    workspaces: { archivedIds: () => [] },
+    cache: {
+      patch: async (...args) => {
+        patches.push(args)
+      },
+    },
+    observeCommissionSession: async () => ({ archived: false, running: true }),
+    sessionController: {
+      prompt: async request => {
+        prompts.push(request)
+      },
+    },
+    workspaceRegistry: undefined,
+  }
+
+  const outcome = await resumeModule.resumeLocalCommission({
+    runtime,
+    record: { id: 'q-running', commissionSessionId: 'S2', status: 'in_progress', round: 1 },
+    exec: { signal: new AbortController().signal },
+  })
+
+  assert.equal(outcome.delivered, false)
+  assert.equal(outcome.note, 'commissionSession 已在执行，跳过')
+  assert.equal(prompts.length, 0)
+  assert.equal(patches.length, 0)
 })
 
 /* ----------------------------- cold rebuild (G5) ----------------------------- */

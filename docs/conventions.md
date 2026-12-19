@@ -119,7 +119,7 @@ ctx.sessionGuild.listFileProtocols()
 - 术语表：commission、commissionClient/client、commissionAgent/agent、commissionSession、implementation、subagent、Guild Server。
 - 文档中不要用“目标扩展”“目标注册表”“Hub”指代 implementation 或 Guild Server；需要表达目的地时再用“目标工作区 / 目标节点”。
 - 每个模块文档的 `lib/...` 路径、函数名、字段名必须与代码一致；改名时全项目搜索并清理链接。
-- 文档不记录临时验证路径（`tmp/`）；一次性验证报告写进测试 checkout 的临时目录并删除，正式结论写入 `COMPATIBILITY.md` 或模块文档。
+- 文档不记录临时验证目录或路径；一次性验证报告写进测试 checkout 的临时目录并删除，正式结论写入 `COMPATIBILITY.md` 或模块文档。
 
 ## 验证与发布
 
@@ -133,5 +133,5 @@ npm test
 - 改动涉及插件热加载 / 热重载（HMR，例如 `lib/` 被 watch 后重载条目）时，必须先在 `$DSH_TEST_CHECKOUT` 的独立实例上验证热加载后插件仍能激活、工具仍注册；不要在运行中的生产服务（默认 3080）上直接触发热加载验证。热加载失败时先在测试 checkout 复现和修复，确认后再合回。
 - 用真实宿主验证至少覆盖：插件激活、公开的 `GET /guild/v1/identity` 与 `/guild/v1/health`、签名 `GET /guild/v1/workspaces`。
 - 验证通过并得到用户确认后，再由 `plugin_manager` 重新启用 `include:session-guild` 让当前服务加载新插件；不要重启生产服务进程。
-- 每次验证的临时实例、端口、`tmp/compat/<run>` 与 `.script/<run>` 在收尾时停止/删除。
+- 每次验证的临时实例、端口、临时文件与辅助脚本目录在收尾时停止/删除。
 - 当前 DSH 层仍需满足 `COMPATIBILITY.md` 记录的宿主版本约束；host 契约探测失败应降级而不是抛异常。

@@ -91,7 +91,7 @@
   config:
     auth: ed25519
     receiver:
-      enabled: true                                 # 要求 remote[] 里至少一个条目带 publicKey
+      enabled: true                                 # 要求 remote[] 里有带 publicKey 的条目，或有 guildServer[]
       nodeId: winbox
       nodeName: 渲染机
       privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
@@ -117,8 +117,9 @@
 签名用 `node:crypto` 的 Ed25519 或 RSA（RSA-PSS/SHA-256、2048 位）——只接受 Node 仍然
 推荐的这两个算法，不手写算法（Node 内置能力，无需额外依赖）；验签按节点公钥自己的类型
 分派，所以两端可以选不同的 `auth`，wire 上没有算法字段。`auth` 写成别的值会得到一条
-配置错误并整体禁用远端功能（不静默降级）。每个签名请求带 `X-Guild-Node`、`X-Guild-Auth`（`<METHOD>.<path+query>.<bodyhash>.<timestamp>`）和
-`X-Guild-Signature`（对 `<X-Guild-Node>.<X-Guild-Auth>` 的签名）。文件限额
+配置错误并整体禁用远端功能（不静默降级）。每个签名请求带 `X-Guild-Node`、`X-Guild-Auth`（`<METHOD>.<path+query>.<bodyhash>.<timestamp>`）、
+`X-Guild-Nonce`（每次请求新生成的高熵 base64url 随机串）和 `X-Guild-Signature`（对 `<X-Guild-Node>.<X-Guild-Auth>.<X-Guild-Nonce>` 的签名）。
+接收端按节点记录已用 nonce，在时间窗内拒绝重放；缺失或格式非法的 nonce 会被拒绝。文件限额
 （`receiver.maxFileBytes`、`receiver.maxFilesPerSet`、`receiver.maxFileSetBytes`）是本机
 策略：发送端用本机配置预检，接收端按本机配置再校验，不做能力交换。详见
 [docs/remote.md](docs/remote.md) §2。
@@ -274,7 +275,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   拿到的是新一轮摘要。
 - commissionSession 已归档时追加会被拒绝，错误信息给出路径：先 `guild_resume`（带上该委托的
   `commissionIds`，`completed` 的委托也能恢复）再追加。
-- 同一轮只能回报一次；`cancelled` / `failed` 的委托不能再追加。
+- 同一轮只能回报一次；`cancelled` / `failed` / `declined` 的委托不能再追加（没有可继续的开放轮次，`guild_resume` 也不会选中它们），需要新开一条委托。
 
 典型用法：主线会话把 CR 评审委托给只读子会话，并用主会话当前模型；CR 报告后对同一
 子会话追加追问，拿第二轮报告。
@@ -302,7 +303,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 | `auth` | `ed25519` | 本节点签名算法，只接受 `ed25519` 与 `rsa`（RSA-PSS/SHA-256、2048 位）；写别的值会得到配置错误并整体禁用远端功能，不静默降级 |
 | `remote` | `[]` | 直连插件↔插件实现与入站信任；条目字段 `id`（必填，字母数字 `.` `_` `-`）、`name`、`url`（可省略，省略时只能入站）、`publicKey` / `publicKeyFile`（可省略，省略时只能出站）、`path`（基准前缀，默认 `/guild/v1`）、`paths`（按端点覆盖完整路径）、`pollIntervalMs`（p2p 状态轮询覆盖值；默认取顶层 `pollIntervalMs` = 60000）、`timeoutMs`、`connectTimeoutMs`、`idleTimeoutMs`、`reconnectMinMs`、`reconnectMaxMs`、`autoConnect`、`insecure`、`caFile`；`url` 与 `publicKey` 至少有一个。`workspace` 用 `nodeId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
 | `guildServer` | `[]` | Guild Server 实现；网络字段同 `remote`，但 `url` 必填、不允许 `publicKey` / `publicKeyFile`（server 不反向调用本节点）。原 `server: true` 标记已改为由所在表决定。详见 [docs/remote.md](docs/remote.md) |
-| `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`（基准前缀，默认 `/guild/v1`）、`paths`（按端点覆盖完整路径）、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`（条目为 workspace id 或 `{ id, description }`；p2p/server 对外工作区与远端 `guild_list_workspaces` 行带 `description`）、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`maxBlobBytesPerCommission`(2GiB，仅直连 p2p 使用，持久保存、无 TTL、无插件清理)、`blobDir`、`tempDir`(临时下载/staging 根目录，默认系统临时目录，由系统或外部脚本清理)、`ledgerTtlMs`、`ledgerFile`、`maxConcurrent`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
+| `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`（基准前缀，默认 `/guild/v1`）、`paths`（按端点覆盖完整路径）、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`（条目为 workspace id 或 `{ id, description }`；p2p/server 对外工作区与远端 `guild_list_workspaces` 行带 `description`）、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`maxBlobBytesPerCommission`(2GiB，仅直连 p2p 使用，持久保存、无 TTL、无插件清理)、`maxBlobBytesTotal`(直连 p2p blob 存储的全局总容量配额，所有委托合计；正整数，默认 8GiB = `8 * 1024 * 1024 * 1024`)、`blobDir`、`tempDir`(临时下载/staging 根目录，默认系统临时目录，由系统或外部脚本清理)、`ledgerTtlMs`、`ledgerFile`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目，或至少有一个 `guildServer[]` 实现；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
 
 配置错误分四类逐条打印：`configErrors`（顶层，含跨表重复 id）、`remoteErrors`、
 `guildServerErrors`、`receiverErrors`。`receiver.trustedNodes` 由带公钥的 `remote[]`
@@ -332,7 +333,7 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - **不会自动续跑。** 重启后不会扫描、唤醒或重放；需要你明确要求继续。
 - **一轮只能回报一次；追加可以开下一轮。** `guild_append` 在 in_progress 时只
   steering，在 completed 时开 N+1 轮并登记新的回报任务，所以可以再报一次；同一轮
-  重复回报会被拒绝。cancelled/failed 的委托不能追加，需要新开一条委托。
+  重复回报会被拒绝。cancelled/failed/declined 的委托不能追加（没有可继续的开放轮次，resume 也不会选中），需要新开一条委托。
 - **跨机文件默认只回路径，显式 `files` 才交付。** 报告默认只带远端路径与 `exists/bytes`；
   把路径也写进 `guild_report` 的 `files` 时，工具里只传文件位置（一个
   `{ protocol, extra? }`），接收方按协议拉取（受两端限额与 `acceptFiles` 约束；直连 p2p 的委托级 blob 存储无 TTL）。跨机报告回收依赖 Guild Server 的常驻事件流，或 p2p 的状态轮询/对账；远端离线时委托保持
@@ -345,7 +346,8 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   `lib/runtime/contracts.js`，接入官方远程鉴权时只需新增认证实现，工具与协议不变。
 - **链路自检用 `guild-doctor`。** `node scripts/guild-doctor.mjs <node>` 的 `<node>` 取
   `remote[]` / `guildServer[]` 合并列表里的 id 或显示名（省略时取第一个），按
-  config/dns/tcp/http/clock/keys/sign/pair 八段输出断点；见
+  config/dns/tcp/http/clock/keys/sign/pair 八段输出断点（`remote[]` 与 `guildServer[]`
+  走不同探针，不适用段标 `skipped` 且不算失败）；见
   [docs/remote.md](docs/remote.md) §14。
 - **commissionSession 默认只读。** 你要在 commissionSession 里放权，或把 `defaultPermissionPreset`
   设成可写预设。插件不会绕过沙箱或审批策略。
@@ -400,7 +402,6 @@ dsh plugin --profile <name> add /path/to/dsh-session-guild/0.0.x
 
 ```bash
 node --test
-node .script/smoke.mjs
 npm run check
 ```
 

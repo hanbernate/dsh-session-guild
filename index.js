@@ -168,6 +168,7 @@ function createRuntime(ctx, settings) {
         root: receiver.blobDir ?? p2pBlobs.defaultBlobDir(),
         maxFileBytes: receiver.maxFileBytes,
         maxBytesPerCommission: receiver.maxBlobBytesPerCommission,
+        maxTotalBytes: receiver.maxBlobBytesTotal,
         logger,
       })
     : undefined

@@ -19,9 +19,10 @@ whenToUse: 首次做两台 DSH 的直连配对、配置 auth/remote/receiver、�
 - 私钥在 `$DSH_HOME/session-guild/node-key.pem`（0600），公钥在同目录 `node-key.pub`
   （一行 base64url）；日志启动时也会打印 identity / fingerprint。
 - 每个节点一对密钥，所有信任它的节点保存同一个公钥。私钥不出本机，公钥可公开。
-- 请求带 `X-Guild-Node`、`X-Guild-Auth`（`<METHOD>.<path+query>.<bodyhash>.<timestamp>`）和 `X-Guild-Signature`
-  （对 `<X-Guild-Node>.<X-Guild-Auth>` 的签名），没有共享 token；校验 method/path、bodyhash、
-  ±5 分钟时间戳和签名；当前没有 nonce，时间窗内可重放。
+- 请求带 `X-Guild-Node`、`X-Guild-Auth`（`<METHOD>.<path+query>.<bodyhash>.<timestamp>`）、
+  `X-Guild-Nonce`（每次请求新生成的高熵 base64url 随机串）和 `X-Guild-Signature`
+  （对 `<X-Guild-Node>.<X-Guild-Auth>.<X-Guild-Nonce>` 的签名），没有共享 token；校验 method/path、bodyhash、
+  ±5 分钟时间戳与 nonce 合法性，验签后按节点记录已用 nonce，时间窗内拒绝重放；缺失或格式非法的 nonce 会被拒绝。
 - 签名只保证身份与完整性，不加密正文；跨不可信网络请加 TLS（`listen.tls`、反代或 VPN）。
 - 直连节点的 `identity` 和 `health` 是**公开端点**，不需要签名；**其余端点全部必须签名**。
   - `identity` 只返回 `node { id, name }` 和
@@ -139,8 +140,9 @@ remote:
   （持久、无 TTL、无插件清理）。报告文件由 agent 留在自己的委托级存储，发起方按
   `GET /commissions/{commissionId}/blobs/{digest}` 拉取到 `receiver.tempDir`（默认系统临时目录）
   再 stage；临时文件由系统或外部脚本清理，插件不回收。
-- 文件限额只读各自本机 `receiver.maxFileBytes` / `maxFilesPerSet` / `maxFileSetBytes`；
-  发送端预检、接收端按自己的配置再校验，不做能力探测。
+- 文件限额只读各自本机 `receiver.maxFileBytes` / `maxFilesPerSet` / `maxFileSetBytes`；直连委托级
+  blob 存储另受 `receiver.maxBlobBytesPerCommission` 与全局 `receiver.maxBlobBytesTotal`（正整数，默认 8 GiB）
+  约束；发送端预检、接收端按自己的配置再校验，不做能力探测。
 - 权限由接收端决定：commissionSession 按接收端 `defaultPermissionPreset` 启动（默认
   `read-only`），永不继承 commissionClient 权限；请求里的 `sandboxPermission` 只是需求声明。
 
@@ -160,6 +162,7 @@ remote:
 | 401 未知节点 / 找不到公钥 | 对端 `remote[].id` ≠ 接收端 `receiver.nodeId`，或公钥没配置 | 对齐 id，重新贴公钥 |
 | 401 signature 验证失败 | 对方换了 keypair，旧公钥未更新，或 node/auth 被改写 | 用新 `.pub` 更新所有节点 |
 | 401 bodyhash 与请求体不匹配 | 中间层改写了请求体，或 `X-Guild-Auth` 被改写 | 检查代理与签名实现 |
+| 401 缺少/非法 `X-Guild-Nonce` 或重放被拒 | 请求未生成 nonce、中间层删改头，或同一请求被重复发送 | 检查调用方与代理；每次请求（含重试）重新生成 nonce |
 | 401 timestamp 超出范围 | 时钟偏差 > 5 分钟 | 两端开 NTP |
 | 404 route | `remote[].paths` 与本机 `receiver.paths` 不一致，或一端仍用旧前缀 | 核对两端每个端点的实际路径 |
 | `ECONNREFUSED` / 超时 | 对端没开 `listen`（桌面常见）、地址/端口/防火墙/NAT 不通 | 配置 `receiver.listen`，核对 url/端口；跨 NAT 需隧道或中继 |

@@ -193,7 +193,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   把记录改回 `in_progress`（带 `round` 与新 `jobId`），**再**投递；投递的消息附
   `guild.commission` 块（含 `round` / `jobId`）。登记不了新任务时在投递前失败，记录保持
   `completed`；投递失败则回滚到上一轮的 `completed` 状态并结算失败的新任务。
-- `cancelled` / `failed`：拒绝，提示新开一条委托。
+- `cancelled` / `failed` / `declined`：拒绝（没有可继续的开放轮次，`guild_resume` 也不会选中它们），提示新开一条委托。
 - 追加消息就是调用方给的 `message`；插件不再按模式注入回报句，`guild.commission` 块也不带
   `mode`。
 - 返回 `{ commission, delivered }`；`commission` 使用与 publish/list 相同的 `Commission` 结构，

@@ -35,8 +35,8 @@
 
 远端链路不读取 commissionClient session 的权限，也不把 DSH 的浏览器 owner Cookie 发给节点；
 控制面只接受请求签名（Ed25519 或 RSA，按节点公钥自己的类型分派；`X-Guild-Node` +
-`X-Guild-Auth` + `X-Guild-Signature`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
-验签不需要 wire 上带算法字段。
+`X-Guild-Auth` + `X-Guild-Nonce` + `X-Guild-Signature`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
+验签不需要 wire 上带算法字段。接收端验签后按节点记录已用 nonce，在时间窗内拒绝重放。
 官方远程鉴权接入时替换认证实现，不改工具与协议。
 远端 wire 的节点信息只带自由文本 `description`，没有 `capabilities` 对象；本页与
 `docs/compatibility.md` 讨论的是**本机宿主服务**探测，与远端协议无关。
@@ -47,7 +47,7 @@
 `client` 表示原始 commissionClient，插件不发 `guild`：直连实现回退到认证 principal 作为
 报告的来源归属信息，经 Guild Server 时由 server 转发时自己补 `guild`，实现用
 `guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
-`X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Signature`；远端 wire 不带 `mode` / `selection`。
+`X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Nonce` + `X-Guild-Signature`；远端 wire 不带 `mode` / `selection`。
 直连节点使用 `GET /workspaces`、`POST /commissions`、`POST /commissions/status`（批量查询，无单条查询与 cancel）；server-mode 使用
 guild-api v1 的 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /commissions/publish`、
 jsonbom `POST /commissions` 查询、append/resume、接收方上行
@@ -80,13 +80,15 @@ guild-server 响应统一为
 | `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进 commissionSession | 本机：降级为只读路径清单 + `notes`；远端接收端：带文件的发布在创建会话前明确拒绝 |
 | `ctx.attachments.readFileStream` / `ctx.fs` | 读取触发消息里的附件或显式路径 | 附件读取失败或路径不可读时，整个调用失败，不产生半成品 |
 | 直连 blob 路由（本插件同版本） | 直连跨机传输文件字节：`POST /commissions/{commissionId}/blobs` 上传 + `GET /commissions/{commissionId}/blobs/{digest}` 拉取；Guild Server 走服务端缓存 `POST /blobs` + 同名下载端点 | 路由或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
-| `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.maxBlobBytesPerCommission` / `receiver.tempDir` | 接收端开关、限额、直连委托级 blob 预算与临时目录 | `receiver.acceptFiles: false` 视为不支持文件；直连 blob 无 TTL、无插件清理 |
+| `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.maxBlobBytesPerCommission` / `receiver.maxBlobBytesTotal` / `receiver.tempDir` | 接收端开关、限额、直连委托级 blob 预算、全局 blob 总容量配额与临时目录 | `receiver.acceptFiles: false` 视为不支持文件；直连 blob 无 TTL、无插件清理；全局总容量配额默认 8 GiB（正整数） |
 
 `fileUploads`/`attachments` 属于 DSH 0.3.0 宿主契约；
 直连文件要求两端插件都包含委托级 blob 路由（Guild Server 文件由服务端缓存）；限额只来自各自本机的 `receiver` 配置——发送端
 预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测节点。插件自己的 `/health`
-是直连插件公开探活（`identity` 也公开）并供 `guild-doctor` 使用；Guild Server 没有协议 `/health`（进程探活走 Spring
-Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路断开。
+是直连插件公开探活（`identity` 也公开）；`guild-doctor` 直连目标用公开 `GET /identity`
+与签名 `GET /workspaces`，Guild Server 目标用签名 `POST /availableNodes`，均不调用 `/health`。
+Guild Server 没有协议 `/health`（进程探活走 Spring Actuator），插件连 server 时不调用它，
+节点离线只看 SSE 链路断开。
 
 
 ## 运行矩阵（真实宿主）
@@ -97,7 +99,7 @@ Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路�
 |---|---|---|---|---|---|---|---|
 | 0.3.0-rc.1 | ✅（修复后） | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_commissions, guild_list_workspaces, guild_publish_commission, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 修复前 `did not activate`（`ctx.root`），修复后无告警。工具常驻（宿主删除按 step 可见性）；`state`、双归档事件保留 |
 | 0.3.0-rc.2 | ✅ | ✅ 7/7（真实宿主探针，含工具计数同步） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | rc.1→rc.2 仅 `agents` 旧配置启动修复与 CUA/UI 改动，插件调用面零变化；带 legacy `agents` overlay 启动也正常 |
-| 0.3.0-rc.2（commission 改名后） | ✅ | ✅（receiver 激活即 apply 已运行；`identity`/`health` 探针 200） | 真机 publish 需工作区未走；端到端由单元套件（真实 node:http 双端）覆盖 | ✅（签名 `/health` 200） | 未重跑 | 未重跑 | 术语统一 + v1 资源改名后的复核：隔离 `DSH_HOME`、3093/3094 端口，`GET /guild-remote/v1/identity`、签名 `/health` 全通过；报告见当次 tmp/compat 运行目录 |
+| 0.3.0-rc.2（commission 改名后） | ✅ | ✅（receiver 激活即 apply 已运行；`identity`/`health` 探针 200） | 真机 publish 需工作区未走；端到端由单元套件（真实 node:http 双端）覆盖 | ✅（签名 `/health` 200） | 未重跑 | 未重跑 | 术语统一 + v1 资源改名后的复核：隔离 `DSH_HOME`、3093/3094 端口，`GET /guild-remote/v1/identity`、签名 `/health` 全通过；报告在当次一次性验证中留档后删除 |
 | 0.3.0-rc.2（统一 Commission 返回） | ✅ | ✅ 7/7（真实宿主工具 schema 探针：publish/append `{ commission[, delivered] }`、list `{ commissions }`、collect `{ commission, report? }`、resume `{ resumed }`） | 未重跑（需模型凭据；输出形状由单元套件覆盖） | 未重跑 | 未重跑 | 未重跑 | 2026-12-17 隔离 `DSH_HOME`、3191 端口、link 安装 `0.0.x`；web 启动无激活告警，7 个 guild 工具全部注册，新 `Commission` schema 生效；`guild_report` 保持 agent 侧动作回执 |
 | 0.3.0-rc.2（apply 时统一注册 + 内部 commission 命名） | ✅ | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_commissions, guild_list_workspaces, guild_publish_commission, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 2026-12-18 隔离 `DSH_HOME`、3197 端口、link 安装 `0.0.x`；web 启动无激活告警，7 个 guild 工具在 `apply` 后全部注册（`guild_list_workspaces` 不再单独提前注册），内部 quest 标识符已统一为 commission |
 | 0.3.0-rc.2（实现数据统一进入 `extra`） | ✅ | ✅ 7/7（真实宿主探针确认 `Commission` schema 增加 `implementation`，`selection`/`group`/`access` 不再占公共顶层字段） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 2026-12-18 隔离 `DSH_HOME`、3198 端口、link 安装 `0.0.x`；另以 3199 独立 receiver 监听验证 `GET /guild-remote/v1/identity` 与签名 `GET /guild-remote/v1/health` 均 200；`sessionGuild.listImplementations()` 返回 local/p2p/guild-server |
@@ -165,7 +167,6 @@ function rootScopeOf(ctx) {
 cd <repo>/0.0.x
 npm run check            # index.js、lib/ 全部语法检查
 node --test              # 宿主契约、cache 结构化重建、job 投递、回报模式、跨机、文件、签名/重放
-node .script/smoke.mjs   # 端到端假宿主冒烟
 ```
 
 真实宿主矩阵（上表）是一次性验证的结论；安装、启动与探针脚本不随插件仓库保留。

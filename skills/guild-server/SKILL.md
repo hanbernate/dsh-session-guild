@@ -43,9 +43,11 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
   公钥，也不调用 server 的 `/identity` 或 `/health`。
 - 顶层 `auth` 是**本节点**签名算法：`ed25519`（默认）或 `rsa`；私钥在
   `$DSH_HOME/session-guild/node-key.pem`（0600），公钥来自同目录 `node-key.pub` 或启动日志。
-- 请求带 `X-Guild-Node`、`X-Guild-Auth`（`<METHOD>.<path+query>.<bodyhash>.<timestamp>`）和 `X-Guild-Signature`
-  （对 `<X-Guild-Node>.<X-Guild-Auth>` 的签名）；校验 method/path、bodyhash、±5 分钟时间戳和签名。
-  当前没有 nonce，时间窗内可重放；签名不加密正文，跨不可信网络请加 TLS/VPN。
+- 请求带 `X-Guild-Node`、`X-Guild-Auth`（`<METHOD>.<path+query>.<bodyhash>.<timestamp>`）、
+  `X-Guild-Nonce`（每次请求新生成的高熵 base64url 随机串）和 `X-Guild-Signature`
+  （对 `<X-Guild-Node>.<X-Guild-Auth>.<X-Guild-Nonce>` 的签名）；校验 method/path、bodyhash、±5 分钟时间戳与 nonce 合法性，
+  验签后按节点记录已用 nonce，时间窗内拒绝重放；缺失或格式非法的 nonce 会被拒绝。
+  签名不加密正文，跨不可信网络请加 TLS/VPN。
 - 本节点作为**被推送方**时仍需要 `receiver.enabled: true`；只作为发布方调用 server 时，`receiver`
   可以不启用。`receiver.enabled: true` 在只接 Guild Server 推送时**不要求** `remote[]` 里有公钥。
 - `receiver.listen`：省略时复用 `ctx.webServer`；桌面宿主自带 web server 只监听 loopback，必须
@@ -100,6 +102,7 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
 | 现象 | 多半是 | 处理 |
 |---|---|---|
 | 401 / 签名被拒 | server 侧未登记本节点公钥，或本节点 `auth`/时钟偏差/私钥权限不对 | 在 server 登记本节点当前公钥；检查 NTP 与 `node-key.pem` |
+| 401 缺少/非法 `X-Guild-Nonce` 或重放被拒 | 请求未生成 nonce、中间层删改头，或同一请求被重复发送 | 检查调用方与代理；每次请求（含重试）重新生成 nonce |
 | 404 route | `guildServer[].path` 与 server 部署前缀不一致，或 server 版本不支持该端点 | 核对 server API 前缀（默认 `/guild-remote/v1`）与端点版本 |
 | `ECONNREFUSED` / 超时 | server 地址不可达、端口/防火墙问题，或 server 未运行 | 本节点只需出站连通；检查 url、端口、TLS 配置 |
 | `guild_list_workspaces` 看不到节点 | `POST /availableNodes` 失败，或 server 过滤了节点/group | 检查配置与 server 侧节点状态；可用 `group` 过滤 |

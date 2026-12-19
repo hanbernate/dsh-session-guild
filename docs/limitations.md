@@ -98,14 +98,14 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - **文件只传位置，接收方主动拉取。** 报告默认只回 `artifacts` 的绝对路径、`exists/bytes`；
   把路径也写进 `files` 时，工具里只有文件引用 `{ name, bytes?, sha256?, location }`，
   `location` 只有一个 `{ protocol, extra? }`，不带字节。接收方按协议注册表拉取：内置协议包括
-  本机 `local`、接收方 blob、发送方 blob 与 Guild Server 文件缓存；第三方可以注册自己的协议，
+  本机 `local`、直连的接收方/发送方委托级 blob 与 Guild Server 服务端文件缓存；第三方可以注册自己的协议，
   一个位置的多备份由协议实现自己处理。限额只来自各自本机的 `receiver.maxFileBytes` /
   `maxFilesPerSet` / `maxFileSetBytes` 与 `fileTimeoutMs`：发送端预检、接收端再校验，
   拉取失败会作为 `notes`/错误出现，不会静默丢文件；本地客户端没有 `fileUploads` 时保留文件位置
   并降级为只读路径清单。
 - **一次发布一个实现。** `remote[]`/`guildServer[]` 可以有很多，但当前没有“广播给多个远端、谁先接受谁做”
   或竞价语义；这属于未来的公会服务。
-- **直连需要网络可达。** commissionClient 只做出站 HTTP/SSE，因此 commissionClient 在 NAT 后没问题；远端在
+- **直连需要网络可达。** commissionClient 只做出站 HTTP，因此 commissionClient 在 NAT 后没问题；远端在
   NAT 后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的服务中继。控制路由默认
   明文 HTTP；公网使用必须配 TLS 或反代。
 - **接收端需要 `ctx.webServer` 或 `receiver.listen`。** `dsh web` 复用它的 HTTP 监听器；
@@ -146,8 +146,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - 需求留在 commissionSession 日志里；摘要在 job 投递下留在 commissionSession 的 `guild_report` 工具结果
   里（prompt 投递下留在 commissionClient 会话的日志里）；委托元数据、`round`、`jobId` 与本地
   委托的 `selection`（放在 `extra` 中）来自 `guild_publish_commission` / `guild_append` 结果里的结构化
-  `guild.commission` 块（经派生消息读取）。磁盘上只有两个受控缓存：接收端的幂等账本与
-  文件 blob 存储（内容寻址、按节点隔离、带 TTL），都不承载委托状态。
+  `guild.commission` 块（经派生消息读取）。磁盘上只有两个受控本地存储：接收端的幂等账本与
+  直连 p2p 的委托级 blob 存储（内容寻址、按 `commissionId` 归属、无 TTL、无插件清理），
+  都不承载委托状态。
 - 插件不追加自定义 Session 事件。未标记的事件类型会让会话在重启后拒绝加载。
 - 插件没有网络请求，只用 Node 内置模块。
 - 禁用插件不会删除 commissionSession 或委托记录。commissionSession 是普通会话，会保留自己的状态；但

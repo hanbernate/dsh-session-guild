@@ -21,11 +21,11 @@
 | 模块 | 目录 | 职责 | 模块文档 |
 |---|---|---|---|
 | `shared` | `lib/shared/` | 被多个一级目录共同 import 的跨目录基础能力：宿主契约（只由实现使用）、路径、模型选择辅助、结构化记录块、ACL 与文件引用、信号、commissionClient 传输、结果投影/报告渲染与传输级重试 | [modules/shared.md](modules/shared.md) |
-| `runtime` | `lib/runtime/` | 插件实例的运行时组装层：配置、工作区、权限、内存 cache 与后台任务桥、SSE 链路与 inbox、鉴权实现与权限策略、blob、事件总线、随包 skill provider；由 `index.js` 组装，传入实现与工具。节点集不在这里，由各自实现维护 | [modules/runtime.md](modules/runtime.md) |
+| `runtime` | `lib/runtime/` | 插件实例的运行时组装层：配置、工作区、权限、内存 cache 与后台任务桥、共用 inbox（状态应用/批量对账/transport 注册表）、鉴权实现与权限策略、随包 skill provider；由 `index.js` 组装，传入实现与工具。节点集不在这里，由各自实现维护 | [modules/runtime.md](modules/runtime.md) |
 | `contracts` | `lib/contracts/` | 实现注册表与 `sessionGuild` 服务、契约执行上下文、文件协议注册表与四个内置协议、三个内置实现的适配注册；工具入口通过它分派，不直接引用实现 | [contracts.md](contracts.md) |
 | `tools` | `lib/tools/` | 7 个工具的入口定义、参数校验与渲染；只有 `guild_publish_commission` 带动态生成的 `implementation`（默认 `local`），其余按记录的 `implementation` 分派；工具集注册/注销与挂载、随包 skill 挂载 | [modules/tools.md](modules/tools.md) |
 | `local` | `lib/local/` | 本机工作区委托的工具实现与生命周期（会话归档级联）：创建普通会话、权限/模型、文件、回报任务与归档恢复 | [modules/local.md](modules/local.md) |
-| `p2p` | `lib/p2p/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、SSE 链路、出站传输、自己的节点集与工具实现 | [modules/p2p.md](modules/p2p.md) |
+| `p2p` | `lib/p2p/` | 直连插件↔插件实现的基础设施与工具实现：receiver 路由、幂等账本、状态轮询、出站传输、自己的节点集与工具实现 | [modules/p2p.md](modules/p2p.md) |
 | `guild-server` | `lib/guild-server/` | Guild Server 实现：v1 客户端、出站文件上传、自己的节点集与工具实现；信封与 Guild Server 生成的 `commissionId` 只在这一层 | [modules/guild-server.md](modules/guild-server.md) |
 
 `index.js` 为每个插件实例创建一个 `runtime`。`createRuntime` 用 `ctx.get(...)` 取出所需的宿主服务，
@@ -64,8 +64,7 @@ apply(ctx, config)
   │    ├─ runtimePermissions.createPermissions
   │    ├─ runtimeModels.createModels
   │    ├─ runtimeCache.createCommissionCache
-  │    ├─ runtimeBus.createEventBus
-  │    ├─ runtimeBlobs.createBlobStore（按需）
+  │    ├─ p2pBlobs.createBlobStore（仅直连 p2p 入站；无 TTL / 无清理）
   │    ├─ new P2PCommissionLedger / new SignedRequestAuth /
   │    │  runtimePolicy.createPermissionPolicy（receiver 开启时）
   │    ├─ runtimeFileProtocols.createFileProtocolRegistry
@@ -92,8 +91,9 @@ apply(ctx, config)
 
 插件**不持久化委托状态**；使用 Guild Server 实现时，委托状态由 Guild Server
 持久化，插件这一侧仍然不写。委托事实全部来自 Session 派生的模型可见消息，进程内只保留
-一个可重建的 cache；磁盘上只有两个受控的本地缓存：接收端的幂等账本与文件 blob 存储
-（后者是内容寻址、按节点隔离、带 TTL 的缓存，不承载委托事实）：
+一个可重建的 cache；磁盘上只有两个受控的本地持久化文件：接收端的幂等账本与直连 p2p 的
+委托级 blob 存储（后者内容寻址、按 `commissionId` 归属、无 TTL、无插件清理；不是委托状态，
+local 与 Guild Server 不创建）：
 
 | 事实 | 来源 |
 |---|---|
@@ -103,8 +103,8 @@ apply(ctx, config)
 | 汇报载体 | 当前轮 `guild.commission` 块里的 `jobId` / `delivery`；`guild-commission` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |
 | commissionAgent 侧身份 | agent 会话中投递消息里的 `guild.commission` 块 |
 | 跨机身份 | 内置远端实现把 `remote: { role, node, nodeName, url?, commissionId }` 放在 `commission.extra` 中；commissionClient `role: "client"`，agent 端 `role: "agent"`；核心不解释这些字段 |
-| 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告同时写接收端 cache 并经事件总线推送 |
-| 文件引用 | `guild.commission` / `guild.report` 块的可选 `files`：`name`、可选 `bytes`/`sha256` 与**一个** `location: { protocol, extra? }`；字节不进入 Session 日志。接收方按注册的文件协议拉取，协议实现把字节暂存在 `$DSH_HOME/session-guild/blobs` 或自己的位置；`extra` 由协议实现定义，工具不校验 |
+| 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告写接收端 cache，Guild Server 经 SSE 推送，p2p 由调用端轮询状态取回 |
+| 文件引用 | `guild.commission` / `guild.report` 块的可选 `files`：`name`、可选 `bytes`/`sha256` 与**一个** `location: { protocol, extra? }`；字节不进入 Session 日志。接收方按注册的文件协议拉取：直连 p2p 的 `receiver-blob`／`peer-blob` 字节位于节点上的委托级 `$DSH_HOME/session-guild/blobs/<commissionId>/<sha256>`；Guild Server 字节由服务端缓存持有，节点只流式拉到临时目录并 stage；需要落盘的临时文件使用 `receiver.tempDir`（默认系统临时目录），清理由系统或外部脚本负责。`extra` 由协议实现定义，工具不校验 |
 | 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-commissions.json`（0600）：`commissionId`、`commissionSessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Guild Server；guild-server wire 上没有 commissionSession id，两端各自维护 `commissionId → 会话`；直连 wire 也只用 `commissionId` 定位委托 |
 | guild-server 委托状态 | 由 Guild Server 持久化：`commissionId`、`Commission.group` / `Commission.access`、目标节点、轮次与状态；插件不复制，本节点只从 Session log、`POST /commissions` 状态查询与 `commission.reported` 推送观察 |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
@@ -135,9 +135,10 @@ Session log。
 - 直连接收端的跨机幂等账本：commissionClient 在响应丢失后可能重试同一个 `commissionId`，没有账本就会
   在接收端创建第二个会话。它只保存 id、workspace、权限与请求哈希，不保存委托正文或
   凭据，7 天 TTL，写入失败只告警。
-- 接收端的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它按
-  `nodeId` 命名空间隔离、内容寻址、受 `receiver.maxBlobBytesPerNode` 与 `blobTtlMs`
-  约束，启动后和每小时清理过期项，不是可查询的委托记录。
+- 直连 p2p 的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它只在
+  直连 p2p 入站节点创建，按 `commissionId` 归属、内容寻址、受
+  `receiver.maxBlobBytesPerCommission` 约束；持久保存，不随节点或 TTL 过期，也不由插件清理。
+  local 与 Guild Server 不需要它（Guild Server 的文件缓存留在服务端）。
 
 代价是：
 

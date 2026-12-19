@@ -10,7 +10,7 @@
 | `in_progress` | 投递前保存记录；`guild_append` 重开一轮时 | 当前轮（`round`）还没有回报 |
 | `completed` | commissionSession 调用 `guild_report` | 该轮摘要已记录：job 投递由 commissionClient `job_output` 读取，旧式 prompt 投递则是消息已送达 |
 | `declined` | commissionSession 调用 `guild_report(outcome: "declined")` | 接收方拒绝该轮；commissionClient 回报任务以失败结算并带原因。同一轮不再接受回报 |
-| `cancelled` | commissionClient 的 `guild-commission` 任务被终止（`job_kill`、owner 释放） | commissionClient 不再等待；commissionSession 当前 turn 会被尽力取消 |
+| `cancelled` | commissionClient 的 `guild-commission` 任务被终止（`job_kill`、owner 释放） | commissionClient 不再等待；本地委托的当前 turn 会被尽力停止，远端委托只标记本地记录（p2p 与 Guild Server 一致） |
 | `failed` | 需求投递失败 | 会话可能存在，但委托从未开始 |
 
 commissionSession 执行中报错不会产生 `failed`。只有 commissionSession 主动回报，commissionClient 会话才知道；否则
@@ -31,7 +31,7 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
 
 1. 解析 commissionAgent 目标。当前工作区也是合法目标：委托会在同一个工作区里开一个并列子会话。
    目标也可以是 `nodeId/workspaceId`：远端在自己的 `sessionController` 里创建普通会话，
-   权限由远端目录核定（永不继承 commissionClient 权限），报告通过 commissionClient 的常驻 SSE 或一次对账收回。
+   权限由远端目录核定（永不继承 commissionClient 权限），报告通过 Guild Server 的常驻 SSE，或 p2p 的状态轮询/一次对账收回。
 2. 解析初始权限（显式参数、配置默认值，或继承调用方权限）。
 3. 可选地请求审批（`requireApproval: true`）。
 4. 在 commissionAgent 工作区创建普通会话。
@@ -59,7 +59,9 @@ commissionSession 按委托正文里的要求调用 `guild_report(summary)`。�
 
 文件（`guild_report` 的 `files`）不会随摘要或 `JobOutcome` 传字节：插件先把每个文件导出成一个
 位置引用并写进 `guild.report` 块及记录；接收方按文件协议注册表拿到位置后主动拉取并暂存。
-位置只有 `{ protocol, extra? }` 一个，协议特有数据在 `extra`，工具不校验；多备份由协议实现处理。
+直连 p2p 的字节由委托级 blob 存储持有（不按节点、不设 TTL）；Guild Server 的字节留在
+服务端缓存，节点拉到临时目录后再 stage。位置只有 `{ protocol, extra? }` 一个，协议特有
+数据在 `extra`，工具不校验；多备份由协议实现处理。
 
 commissionClient 会话**不会**收到 `user/message`，也不会因为等待而进入 running：任务注册后
 publish 立即返回，turn 正常结束；结果就绪时 Host 投递一条 notice（`form: "notice"`）
@@ -137,7 +139,8 @@ subagent 不出现在普通侧栏，委派时审批策略又被固定为 `never`
 ## 状态与缓存
 
 - 插件不写委托状态存储；插件侧以 Session log 为事实来源。Guild Server 实现下，
-  Guild Server 另持久化一份委托状态；接收端的幂等账本与 blob 缓存只是传输缓存（见
+  Guild Server 另持久化一份委托状态；接收端的幂等账本只是传输幂等记录，直连 blob 存储是
+  按委托归属的持久交付存储（见
   [architecture.md](architecture.md)）。
 - client 会话保存 `guild_publish_commission` / `guild_append` 结果里的 `guild.commission` 块
   （含 `round`、`jobId`、`delivery`、`extra`；本地委托带模型时 `selection` 在 `extra` 中），以及旧式 prompt

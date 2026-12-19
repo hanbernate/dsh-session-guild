@@ -20,7 +20,7 @@
 
 - `target` 只表示“目标工作区 / 目标节点 / 目标机器”这类目的地；不要用它指代 implementation。
 - `guild-server` 是模型可见的 implementation label/kind，保留小写连字符；`guildServer[]` 是配置键。
-- `p2p` 是直连插件↔插件的内置实现（kind 与 label 都是 `p2p`）；`remote[]` 配置表、`remote.*` 记录字段、`delivery: 'remote'` 与 `/guild-remote/v1` 协议路径保持不变。
+- `p2p` 是直连插件↔插件的内置实现（kind 与 label 都是 `p2p`）；`remote[]` 配置表、`remote.*` 记录字段、`delivery: 'remote'` 与默认 `/guild/v1` 协议路径保持；每个端点可通过 `receiver.paths` / `remote[].paths` 单独覆盖。
 - 节点 id 示例（如 `guild-hub`、`hub-dev`）是配置值，不是服务名；中文/英文说明仍写 Guild Server。
 - 禁止的旧名：`questClient`、`questAgent`、`子 agent`、`guild.quest`、`guild_publish_quest`、`guild_list_quests`、`questId`、`questIds`、`contractor`、`contractorSessionId`、`targetKind`、`target` 参数、`registerTarget()`、`listTargets()`、`lib/targets/`。
 - 专业术语使用英文规范名：`commissionClient`、`commissionAgent`、`commissionSession`、`implementation`、`subagent` 等；不写成“子 agent”这类中英混合形式，也不翻译成中文后与英文标识混用。
@@ -105,7 +105,7 @@ ctx.sessionGuild.listFileProtocols()
 
 ## 协议与兼容
 
-- 公测期协议路径固定为 **`/guild-remote/v1`**，不升级 v2。
+- 公测期直连协议路径默认 **`/guild/v1`**，每个端点可用 `paths` 单独覆盖；不升级 v2。
 - 资源与事件使用新名：`/commissions`、`/commissions/{commissionId}/...`、`commission.assigned|appended|reported|resumed`、`blob.uploaded`。
 - 改名不保留旧名兼容：不提供 `/quests`、`guild.quest`、`contractor*`、`targetKind`、旧工具名或旧参数名；旧节点 / 旧记录必须升级或重新发布。
 - 记录必须带 `implementation`；缺少该字段不参与分派。
@@ -131,7 +131,7 @@ npm test
 
 - 改插件代码后在独立测试 checkout（`$DSH_TEST_CHECKOUT`，默认 `~/deepseek-harness-test`；见全局 skill `dsh-plugin-work-in-test-checkout`）的隔离 `DSH_HOME`、非生产 Web 端口启动实例验证；不要直接改生产 checkout 或生产 profile。
 - 改动涉及插件热加载 / 热重载（HMR，例如 `lib/` 被 watch 后重载条目）时，必须先在 `$DSH_TEST_CHECKOUT` 的独立实例上验证热加载后插件仍能激活、工具仍注册；不要在运行中的生产服务（默认 3080）上直接触发热加载验证。热加载失败时先在测试 checkout 复现和修复，确认后再合回。
-- 用真实宿主验证至少覆盖：插件激活、`GET /guild-remote/v1/identity`、签名 `GET /guild-remote/v1/health`。
+- 用真实宿主验证至少覆盖：插件激活、公开的 `GET /guild/v1/identity` 与 `/guild/v1/health`、签名 `GET /guild/v1/workspaces`。
 - 验证通过并得到用户确认后，再由 `plugin_manager` 重新启用 `include:session-guild` 让当前服务加载新插件；不要重启生产服务进程。
 - 每次验证的临时实例、端口、`tmp/compat/<run>` 与 `.script/<run>` 在收尾时停止/删除。
 - 当前 DSH 层仍需满足 `COMPATIBILITY.md` 记录的宿主版本约束；host 契约探测失败应降级而不是抛异常。

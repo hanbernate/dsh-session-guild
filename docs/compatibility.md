@@ -35,7 +35,7 @@
 ## 跨机委托
 
 - **接收端**需要 `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）来注册
-  `/guild-remote/v1` receiver 路由，**或**配置 `receiver.listen` 让插件自己开一个 HTTP(S)
+  `/guild/v1` receiver 端点（默认前缀，可用 `receiver.paths` 逐端点覆盖），**或**配置 `receiver.listen` 让插件自己开一个 HTTP(S)
   监听器。桌面版宿主有自己的 web server，但它绑在 loopback，必须走 `receiver.listen`；
   headless/纯 `file://` 两者都没有，接收端禁用。
 - **commissionClient**需要 `sessionController` 来创建并投递 commissionSession；shipped `headless` profile
@@ -45,7 +45,7 @@
 - **`jobs`** 是回报的通知载体：缺失时 `reportDelivery: "auto"` 退回 prompt 消息投递，
   远端委托在 `"job"` 下降级为 collect-only（不回滚已经被节点接收的委托），本机 `"job"`
   发布失败。
-- **鉴权/权限**：控制路由只接受 Ed25519/RSA 请求签名（`X-Guild-Node` + `X-Guild-Auth`），
+- **鉴权/权限**：控制路由只接受 Ed25519/RSA 请求签名（`X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Signature`），
   由直接导出的 `SignedRequestAuth` / `RemoteCatalogPolicy` 类（配合 `auth.nodeIdOf`、
   `policy.createPermissionPolicy`）处理，与 DSH 浏览器 owner Cookie 无关。
   官方远程鉴权接入时新增一个满足 `name` / `perNode` / `authenticate` 的认证实现即可，见 [docs/remote.md](remote.md)。

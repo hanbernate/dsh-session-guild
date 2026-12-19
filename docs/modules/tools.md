@@ -36,7 +36,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 ## `guild_list_workspaces`
 
 - 输入：可选的 `group`（guild-server 节点组过滤；直连节点没有组，不受影响）。
-- 输出：`{ workspaces: [{ id, title, path?, current, implementation, node? }], nodes?: [{ id, name, url, groups?, implementation }], implementations?: [{ implementation, kind }], localError? }`。
+- 输出：`{ workspaces: [{ id, title, description?, path?, current, implementation, node? }], nodes?: [{ id, name, url, groups?, implementation }], implementations?: [{ implementation, kind }], localError? }`。远端 p2p/Guild Server 行带 `description`（来自所属接收端 `receiver.allowedWorkspaces` 的 `{ id, description }` 条目）；本地行不带 `description`，本机 LLM 可直接查看工作区内的 README。
   `implementation` 引用 implementations 中的条目，`node` 引用 nodes 中的条目；workspace 行不再重复节点的名称等描述信息或 implementation 的元数据。`implementations` 只列出完成本次发现的实现，`nodes` 只列出可达的节点。不可用的实现或节点直接省略，不返回状态字段。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
@@ -139,7 +139,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 - 本机实现用 `sessionController.create({ workspaceId })` 创建会话，短暂等待它变为 live，
   写入一次权限，按需选模型，重命名会话，写入内存 cache，最后才投递需求。
 - 远端实现走 `lib/p2p/tools`（direct）或 `lib/guild-server/tools`（guild-api），分别经 `p2pTool` / `guildServerTool` 聚合命名空间调用：由节点创建普通会话并投递；commissionClient 记录
-  实现自己的 `extra.remote`（`{ role: "client", node, nodeName, commissionId }` 等），并打开/复用该节点的 SSE
+  实现自己的 `extra.remote`（`{ role: "client", node, nodeName, commissionId }` 等），并启动/复用该节点的链路（Guild Server 为 SSE，p2p 为状态轮询）
   链路。guild-server 的 `commissionId` 是唯一标识，wire 上没有 commissionSession `sessionId`，因此
   记录不带 `commissionSessionId`，后续用 `commissionId` 追加/继续。远端回报通过推送或
   `guild_collect` 对账写回；本机没有 `jobs` 时降级为 collect-only（节点已经接收，不能
@@ -256,7 +256,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - 每个 artifact 带 `artifactLine` 属性：由路径、描述、存在性、大小与目录标记生成的单行文本，
   工具渲染直接读取，不再各自拼接。
 - 跨机 commissionSession（`extra.remote.role === "agent"`）不向本地 commissionClient 投递：它写入本会话的
-  `guild.report` 块与内存 cache，并通过进程内事件总线通知接收端的 SSE 订阅者。commissionClient
+  `guild.report` 块与内存 cache，由 commissionClient 轮询取回（Guild Server 侧由 server 推 SSE）。commissionClient
   从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
 - `outcome: "declined"` 是接收方拒绝委托的唯一表达：同一轮关闭为 `declined`，commissionClient
   的回报任务以失败结算并带原因；不需要 `guild_decline_commission` 之类的专用工具。
@@ -301,15 +301,16 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 
 插件的 `apply` 在挂载工具之前还会挂载随包 skill：[lib/runtime/skills.js](../../lib/runtime/skills.js)
 的 `skills.mountGuildSkills(ctx)` 通过 `ctx.inject(['skills'])` 等技能服务就绪后注册一个
-provider，三个 `SKILL.md`（`guild-workflow`、`guild-remote`、`guild-receive`）
+provider，四个 `SKILL.md`（`guild-workflow`、`guild-p2p`、`guild-server`、`guild-receive`）
 随包发布、不复制到 skills 目录；插件禁用时 provider 一并移除，profile 没有
 skill registry 时只打一条警告，工具仍照常工作。
 
 - `guild-workflow`：工具之间的配合（publish → report → collect → append → resume）。
-- `guild-remote`：两台 DSH 的配对、身份密钥、receiver 路由与 401/403/超时排查。
+- `guild-p2p`：直连 p2p 的配对、身份密钥、receiver 路由与 401/403/超时排查。
+- `guild-server`：Guild Server 接入的 `guildServer[]`、receiver 推送接收、服务端缓存与排错。
 - `guild-receive`：commissionAgent 节点接收远端委托前的接受策略。
 
-工具定义只描述单个工具，跨工具的工作流与远端约定放在这三个 skill 里。
+工具定义只描述单个工具，跨工具的工作流与远端约定放在这四个 skill 里。
 
 ## 工具实现
 

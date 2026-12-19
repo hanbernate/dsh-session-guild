@@ -51,7 +51,8 @@ test('each skill names the tools it coordinates so bodies cannot drift from the 
   for (const tool of ['guild_publish_commission', 'guild_collect', 'guild_append', 'guild_resume', 'guild_report']) {
     assert.match(raw, new RegExp(tool), `guild-workflow mentions ${tool}`)
   }
-  assert.match((await packagedSkill('guild-remote')).raw, /guild_publish_commission/)
+  assert.match((await packagedSkill('guild-p2p')).raw, /guild_publish_commission/)
+  assert.match((await packagedSkill('guild-server')).raw, /guild_publish_commission/)
   assert.match((await packagedSkill('guild-receive')).raw, /guild_report/)
   // The node × workspace correspondence is local policy: the skill has to say
   // where a machine overrides it, or the shipped default would be the only

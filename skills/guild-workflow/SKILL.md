@@ -100,13 +100,13 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 ## 序列 C：远端节点
 
 `workspace` 写 `nodeId/workspaceId`——选它是因为只有那台机器上的人和 agent 能接触到所需资源。
-首次发起远端委托前先加载 `guild-remote` skill；差异只有三点，配置与排错也见该 skill：
+首次发起远端委托前按实现加载 `guild-p2p` 或 `guild-server` skill；差异只有三点：
 
 - commissionAgent 在**另一台机器**上，权限由那台机器的策略核定，`sandboxPermission` 省略时用它的默认值。
-- 报告经 commissionClient 维持的 SSE 链路推回；节点离线时 commission 保持 `in_progress` 并附说明，**不会自动判失败**。
+- 报告由 commissionClient 取回：Guild Server 通过 SSE 推送，p2p 通过状态轮询（默认 60 秒，可配置 `pollIntervalMs`）或 `guild_collect`；节点离线时 commission 保持 `in_progress` 并附说明，**不会自动判失败**。
 - `artifacts` 默认只有绝对路径、存在性和大小；把路径放进 `files` 才会交付文件本体：
   工具只传文件位置（一个 `{ protocol, extra? }`），接收方按文件协议拉取。内置协议覆盖
-  本机、直连节点 blob 与 Guild Server 缓存；多备份和特殊返回由协议实现放进 `extra`。
+  本机、直连 p2p 的委托级 blob 与 Guild Server 服务端缓存；多备份和特殊返回由协议实现放进 `extra`。
 
 ## 等待与收集
 

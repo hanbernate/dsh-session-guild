@@ -9,12 +9,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
-import { blobs } from '../lib/runtime/blobs.js'
 import { keys } from '../lib/shared/keys.js'
 import { guildServerClient } from '../lib/guild-server/client.js'
 
@@ -504,8 +503,12 @@ test('every SSE ready reports the full filtered workspace set with signed header
         privateKeyFile: join(tmp, 'win.pem'),
         ledgerFile: join(tmp, 'ledger.json'),
         blobDir: join(tmp, 'blobs'),
+        tempDir: join(tmp, 'tmp-files'),
         // Only w-a and w-c are exposed; w-b and w-d must never be sent.
-        allowedWorkspaces: ['w-a', 'w-c'],
+        allowedWorkspaces: [
+          { id: 'w-a', description: 'A workspace' },
+          { id: 'w-c', description: 'C workspace' },
+        ],
       },
       guildServer: [{
         id: 'hub',
@@ -525,8 +528,11 @@ test('every SSE ready reports the full filtered workspace set with signed header
   assert.equal(await waitFor(() => hub.workspaces.length === 1), true, 'ready announces the workspace set')
   const first = hub.workspaces[0]
   assert.equal(first.headers['x-guild-node'], 'win')
-  assert.match(first.headers['x-guild-auth'], /^v1\.\d+\.[\w-]+\.[\w-]+\.[\w-]+$/u)
-  assert.deepEqual(first.body, { workspaces: [{ id: 'w-a', title: 'A' }] }, 'names only, filtered by allowedWorkspaces')
+  assert.match(first.headers['x-guild-auth'], /^[A-Z]+\..+\.[A-Za-z0-9_-]{43}\.\d+$/u)
+  assert.match(first.headers['x-guild-signature'], /^[A-Za-z0-9_-]+$/u)
+  assert.deepEqual(first.body, {
+    workspaces: [{ id: 'w-a', title: 'A', description: 'A workspace' }],
+  }, 'no paths, filtered by allowedWorkspaces')
 
   // A workspace change is re-reported on the next ready. The full set is
   // replaced, not merged: w-a is gone and only the newly exposed w-c is sent.
@@ -537,7 +543,9 @@ test('every SSE ready reports the full filtered workspace set with signed header
   )
   hub.sendReady()
   assert.equal(await waitFor(() => hub.workspaces.length === 2), true, 'a second ready reports again')
-  assert.deepEqual(hub.workspaces[1].body, { workspaces: [{ id: 'w-c', title: 'C' }] })
+  assert.deepEqual(hub.workspaces[1].body, {
+    workspaces: [{ id: 'w-c', title: 'C', description: 'C workspace' }],
+  })
   assert.equal(hub.readyCount, 1, 'one stream carried both ready frames')
   assert.deepEqual(
     hub.requests.filter(request => request.path === '/guild-remote/v1/workspaces').map(request => request.method),
@@ -545,7 +553,7 @@ test('every SSE ready reports the full filtered workspace set with signed header
   )
 })
 
-test('blob download streams into the store, rejects a digest mismatch, and never retries 410', async t => {
+test('blob download streams to a temporary target, rejects a digest mismatch, and never retries 410', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'guild-download-'))
   const digest = sha256(Buffer.from('attachment-bytes'))
   const bytes = Buffer.from('attachment-bytes')
@@ -580,35 +588,34 @@ test('blob download streams into the store, rejects a digest mismatch, and never
     path: '/guild-remote/v1',
     timeoutMs: 2000,
   }
-  const store = blobs.createBlobStore({ root: join(tmp, 'blobs') })
-
+  const target = join(tmp, 'download.bin')
   const stored = await guildServerClient.downloadBlob(peer, {
     commissionId: 'q-1',
     digest,
     expectedBytes: bytes.length,
-    store,
-    namespace: 'hub',
+    target,
     auth,
   })
   assert.equal(stored.digest, digest)
   assert.equal(stored.bytes, bytes.length)
+  assert.equal(stored.path, target)
   assert.equal(await readFile(stored.path, 'utf8'), 'attachment-bytes')
-  assert.equal((await store.getPath('hub', digest)), stored.path)
   const get = hub.requests.find(request => request.method === 'GET' && request.path.includes('/blobs/'))
   assert.equal(get.path, `/guild-remote/v1/commissions/q-1/blobs/${digest}`)
-  assert.match(get.headers['x-guild-auth'], /^v1\./u)
+  assert.match(get.headers['x-guild-auth'], /^[A-Z]+\..+\.[A-Za-z0-9_-]{43}\.\d+$/u)
+  assert.match(get.headers['x-guild-signature'], /^[A-Za-z0-9_-]+$/u)
   assert.equal(get.headers.accept, 'application/octet-stream')
 
-  // A digest mismatch is rejected and leaves no file under the promised digest.
+  // A digest mismatch is rejected and leaves no visible target file.
   mode = 'mismatch'
   const other = sha256(Buffer.from('other-attachment'))
+  const otherTarget = join(tmp, 'mismatch.bin')
   await assert.rejects(
     () => guildServerClient.downloadBlob(peer, {
       commissionId: 'q-2',
       digest: other,
       expectedBytes: bytes.length,
-      store,
-      namespace: 'hub',
+      target: otherTarget,
       auth,
     }),
     error => {
@@ -617,18 +624,18 @@ test('blob download streams into the store, rejects a digest mismatch, and never
       return true
     },
   )
-  assert.equal(await store.getPath('hub', other), undefined)
+  await assert.rejects(() => readFile(otherTarget), /ENOENT/u)
 
   // 410 is permanent: one request, and the wire code survives for the report.
   mode = '410'
   const before = attempts
+  const expiredTarget = join(tmp, 'expired.bin')
   await assert.rejects(
     () => guildServerClient.downloadBlob(peer, {
       commissionId: 'q-3',
       digest,
       expectedBytes: bytes.length,
-      store,
-      namespace: 'hub',
+      target: expiredTarget,
       auth,
     }),
     error => {
@@ -644,12 +651,12 @@ test('blob download streams into the store, rejects a digest mismatch, and never
   // 5xx is retried; the third attempt succeeds.
   mode = 'flaky'
   attempts = 0
+  const recoveredTarget = join(tmp, 'recovered.bin')
   const recovered = await guildServerClient.downloadBlob(peer, {
     commissionId: 'q-4',
     digest,
     expectedBytes: bytes.length,
-    store,
-    namespace: 'hub',
+    target: recoveredTarget,
     auth,
   })
   assert.equal(attempts, 3, '5xx is retried up to three attempts')
@@ -677,6 +684,7 @@ test('commission.assigned pulls files before acceptCommission, and a failed pull
         privateKeyFile: join(tmp, 'win.pem'),
         ledgerFile: join(tmp, 'ledger.json'),
         blobDir: join(tmp, 'blobs'),
+        tempDir: join(tmp, 'tmp-files'),
       },
       guildServer: [{
         id: 'hub',
@@ -712,7 +720,10 @@ test('commission.assigned pulls files before acceptCommission, and a failed pull
   assert.equal(timeline.indexOf('stage') > timeline.indexOf('download'), true, 'the stored file is staged into the session')
   assert.equal(fixture.stagedFiles[0].name, 'spec.bin')
   assert.equal(fixture.stagedFiles[0].bytes, bytes.length)
-  assert.equal((await readFile(join(tmp, 'blobs', 'guild-hub', digest.slice(7)), 'utf8')), 'inbound-spec')
+  const tempFiles = await readdir(join(tmp, 'tmp-files'))
+  assert.equal(tempFiles.length, 1, 'the server file is pulled once into the temporary directory')
+  assert.equal(await readFile(join(tmp, 'tmp-files', tempFiles[0]), 'utf8'), 'inbound-spec')
+  await assert.rejects(() => readdir(join(tmp, 'blobs')), /ENOENT/u, 'no node-local blob store is created for a guild-server-only node')
   assert.equal(hub.reports.length, 0, 'a successful accept reports nothing')
 
   // The same assigned event with an unavailable attachment must not create a
@@ -878,6 +889,7 @@ test('commission.reported files are pulled into the client session; a failed pul
         nodeName: '开发机',
         privateKeyFile: join(tmp, 'linux.pem'),
         blobDir: join(tmp, 'blobs-client'),
+        tempDir: join(tmp, 'tmp-files'),
       },
       guildServer: [{
         id: 'hub',
@@ -920,7 +932,9 @@ test('commission.reported files are pulled into the client session; a failed pul
   assert.match(outcome.result, /回传文件/u)
   assert.match(outcome.result, /report\.bin/u)
   assert.equal(publisher.stagedFiles.some(file => file.name === 'report.bin'), true)
-  assert.equal((await readFile(join(tmp, 'blobs-client', 'hub', digest.slice(7)), 'utf8')), 'report-attachment')
+  const pulled = await readdir(join(tmp, 'tmp-files'))
+  const pulledContents = await Promise.all(pulled.map(name => readFile(join(tmp, 'tmp-files', name), 'utf8')))
+  assert.ok(pulledContents.includes('report-attachment'), 'the server file is pulled to the configured temporary directory')
 
   // A failed pull must not settle the job or mark the commission completed.
   blobMode = 'expired'

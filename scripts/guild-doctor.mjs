@@ -35,6 +35,7 @@ import { isIP } from 'node:net'
 import { config as runtimeConfig } from '../lib/runtime/config.js'
 import { keys } from '../lib/shared/keys.js'
 import { common } from '../lib/shared/common.js'
+import { endpoints } from '../lib/p2p/endpoints.js'
 
 const MAX_SKEW_SECONDS = 300
 const STEP_TIMEOUT_MS = 5000
@@ -187,10 +188,10 @@ function explainSignatureFailure(status, body) {
     return '节点没有该 guild 控制端点。Guild Server 没有协议 /health（进程探活走 Spring Actuator），不要用它判断 server 可用性；直连插件检查端口、receiver.enabled 或反向代理前缀'
   }
   if (/缺少 X-Guild-Auth/u.test(text)) {
-    return '本机出站请求没带 X-Guild-Auth：检查插件版本，Ed25519 签名应写进这一个头'
+    return '本机出站请求没带 X-Guild-Auth：检查插件版本，X-Guild-Auth 应为 method.path.bodyhash.timestamp'
   }
   if (/认证令牌格式错误/u.test(text)) {
-    return '节点解析不了 X-Guild-Auth：期望 v1.<timestamp>.<nonce>.<fingerprint>.<signature>，检查中间层是否改写了请求头'
+    return '节点解析不了 X-Guild-Auth：期望 <METHOD>.<path+query>.<bodyhash>.<timestamp>，检查中间层是否改写了请求头'
   }
   if (/不在受信任公钥列表中/u.test(text)) {
     return '目标节点没有登记本机节点：把本机 node-key.pub 写进该节点的 remote[].publicKey，并确认 id 等于本机 receiver.nodeId'
@@ -198,14 +199,8 @@ function explainSignatureFailure(status, body) {
   if (/timestamp 超出允许的时钟偏差范围/u.test(text)) {
     return '节点时钟与本机偏差超过 300 秒：先对时（NTP），签名才可能通过'
   }
-  if (/fingerprint 与受信任公钥不匹配/u.test(text)) {
-    return '节点登记的本机公钥 fingerprint 与本机私钥不匹配：节点 profile 里的 publicKey 过期或写错了'
-  }
   if (/signature 验证失败/u.test(text)) {
-    return '节点用登记的公钥验签失败：节点保存的不是本机这对密钥的公钥'
-  }
-  if (/nonce 已被使用过/u.test(text)) {
-    return 'nonce 重放被拒：检查中间层是否重放了请求'
+    return '节点用登记的公钥验签失败：节点保存的不是本机这对密钥的公钥，或 X-Guild-Auth/X-Guild-Signature 被改写'
   }
   if (/缺少 X-Guild-Node/u.test(text)) {
     return '本机 receiver.nodeId 为空：出站请求没带 X-Guild-Node'
@@ -291,8 +286,8 @@ async function diagnose({ peer, settings, receiver }) {
   }
 
   // ── http ──────────────────────────────────────────────────────────────────
-  const base = `${url.protocol}//${url.host}${(peer.path ?? '/guild-remote/v1').replace(/\/+$/u, '')}`
-  const identityUrl = `${base}/identity`
+  const identityPath = endpoints.clientRoute(peer, 'identity')
+  const identityUrl = `${url.protocol}//${url.host}${identityPath}`
   let peerFacts
   let peerDate
   if (!tcpOk) {
@@ -306,8 +301,8 @@ async function diagnose({ peer, settings, receiver }) {
         push(
           'http',
           true,
-          `GET ${identityUrl} → 200 (${result.ms}ms) node=${peerFacts.node?.id} auth=${peerFacts.auth}`
-          + (peerFacts.publicKey === undefined ? '' : `，公钥 ${peerFacts.fingerprint?.slice(0, 12)}…`),
+          `GET ${identityUrl} → 200 (${result.ms}ms) node=${peerFacts.node?.id} auth=${peerFacts.auth?.algorithm}`
+          + (peerFacts.auth?.publicKey === undefined ? '' : `，公钥 ${peerFacts.auth?.fingerprint?.slice(0, 12)}…`),
         )
       } else {
         push('http', false, `GET ${identityUrl} → HTTP ${result.status} ${result.text.slice(0, 160)}`)
@@ -336,10 +331,10 @@ async function diagnose({ peer, settings, receiver }) {
     push('keys', false, identity.error)
   } else if (peerKey === undefined) {
     push('keys', false, `没有节点公钥：remote[] (${peer.id}) 增 publicKey/publicKeyFile`)
-  } else if (peerFacts?.publicKey !== undefined) {
+  } else if (peerFacts?.auth?.publicKey !== undefined) {
     let reported
     try {
-      reported = keys.parsePublicKey(peerFacts.publicKey)
+      reported = keys.parsePublicKey(peerFacts.auth.publicKey)
     } catch (error) {
       reported = undefined
       push('keys', false, `节点 /identity 的公钥无法解析：${common.errorText(error)}`)
@@ -364,18 +359,19 @@ async function diagnose({ peer, settings, receiver }) {
   } else if (!tcpOk) {
     push('sign', false, '跳过（TCP 不通）')
   } else {
-    const path = `${(peer.path ?? '/guild-remote/v1').replace(/\/+$/u, '')}/health`
+    const path = endpoints.clientRoute(peer, 'workspaces')
     try {
       const headers = keys.signRequest({
         nodeId: receiver.nodeId,
         privateKey: identity.privateKey,
-        fingerprint: identity.fingerprint,
         method: 'GET',
         path,
       })
       const result = await request(`${url.protocol}//${url.host}${path}`, { headers })
       if (result.status === 200 && result.body?.ok === true) {
         push('sign', true, `签名 GET ${path} → 200（节点接受本机签名）`)
+      } else if (result.status === 503 && result.body?.code === 'server') {
+        push('sign', true, `签名 GET ${path} → 503（节点已接受本机签名，但未挂载 workspaceRegistry）`)
       } else {
         push('sign', false, `签名 GET ${path} → HTTP ${result.status}：${result.body?.error ?? result.text.slice(0, 160)}`, explainSignatureFailure(result.status, result.body))
       }

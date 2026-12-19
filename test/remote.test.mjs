@@ -244,11 +244,14 @@ function makeFixture({
       : {}),
   }
 
-  const defaultTarget = config.guildServer?.length > 0
+  const effectiveConfig = config.pollIntervalMs === undefined
+    ? { pollIntervalMs: 20, ...config }
+    : config
+  const defaultTarget = effectiveConfig.guildServer?.length > 0
     ? 'guild-server'
-    : config.remote?.length > 0 ? 'p2p' : undefined
+    : effectiveConfig.remote?.length > 0 ? 'p2p' : undefined
   const built = makeCtx(services, defaultTarget)
-  apply(built.ctx, config)
+  apply(built.ctx, effectiveConfig)
   const exec = (sessionId = 'S1') => ({
     agent: { session: sessions.get(sessionId) },
     signal: new AbortController().signal,
@@ -278,7 +281,7 @@ async function serve(handler, observe) {
   const server = createServer((req, res) => {
     if (observe !== undefined) {
       const url = req.url ?? ''
-      if (url.includes('/commissions')) {
+      if (url.includes('/commissions') && !url.includes('/blobs')) {
         // Observe a copy of the body without consuming the stream the receiver reads.
         const chunks = []
         req.on('data', chunk => chunks.push(chunk))
@@ -353,9 +356,10 @@ async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOpt
         nodeName: '渲染机',
         description: '渲染节点（测试）',
         privateKeyFile: join(tmp, 'win.pem'),
-        path: '/guild-remote/v1',
+        path: '/guild/v1',
         ledgerFile: join(tmp, 'ledger.json'),
         blobDir: join(tmp, 'blobs'),
+        tempDir: join(tmp, 'tmp-files'),
         ...(receiverConfig.receiver ?? {}),
       },
       // Trusted publisher identity lives in remote[]: the receiver accepts its
@@ -382,6 +386,7 @@ async function pair(t, { receiverConfig = {}, publisherConfig = {}, publisherOpt
         nodeName: '开发机',
         description: '开发机（测试）',
         privateKeyFile: join(tmp, 'linux.pem'),
+        tempDir: join(tmp, 'tmp-files'),
         ...(publisherConfig.receiver ?? {}),
       },
       remote: [
@@ -463,7 +468,7 @@ const peerConfig = (port, receiverKey, overrides = {}) => ({
   id: 'win',
   name: '渲染机',
   url: `http://127.0.0.1:${port}`,
-  path: '/guild-remote/v1',
+  path: '/guild/v1',
   publicKey: receiverKey.publicKeyBase64,
   timeoutMs: 2000,
   ...overrides,
@@ -507,7 +512,7 @@ test('discovery merges local and node workspaces with node references', async t 
   const remote = listed.workspaces.find(workspace => workspace.node === 'win')
   assert.equal(remote.node, 'win')
   assert.equal(remote.current, false)
-  assert.deepEqual(Object.keys(remote).sort(), ['current', 'id', 'implementation', 'node', 'title'])
+  assert.deepEqual(Object.keys(remote).sort(), ['current', 'description', 'id', 'implementation', 'node', 'title'])
   assert.equal(listed.nodes.find(node => node.id === remote.node)?.name, '渲染机')
   assert.deepEqual(Object.keys(listed.nodes[0]).sort(), ['id', 'implementation', 'name', 'url'])
 })
@@ -564,12 +569,12 @@ test('a guild-server publish reads the envelope and server commissionId, filters
       req.on('data', chunk => chunks.push(chunk))
       req.on('end', () => done(Buffer.concat(chunks)))
     }
-    if (req.method === 'GET' && url.pathname === '/guild-remote/v1/events') {
+    if (req.method === 'GET' && url.pathname === '/guild/v1/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
       res.write('event: ready\ndata: {"node":{"id":"guild-hub","name":"社区公会"},"description":"hub"}\n\n')
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/availableNodes') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/availableNodes') {
       readBody(buffer => {
         availableBodies.push(JSON.parse(buffer.toString('utf8')))
         ok(200, {
@@ -584,7 +589,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
       })
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/blobs') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/blobs') {
       readBody(buffer => {
         blobBytes = buffer.length
         blobDigest = `sha256:${createHash('sha256').update(buffer).digest('hex')}`
@@ -592,7 +597,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
       })
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/commissions/publish') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/commissions/publish') {
       readBody(buffer => {
         publishBody = JSON.parse(buffer.toString('utf8'))
         publishBodies.push(publishBody)
@@ -624,7 +629,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
       })
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/commissions') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/commissions') {
       readBody(buffer => {
         queryBody = JSON.parse(buffer.toString('utf8'))
         const ids = Array.isArray(queryBody.commissionIds) ? queryBody.commissionIds : []
@@ -642,7 +647,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
       })
       return
     }
-    const action = /^\/guild-remote\/v1\/commissions\/([^/]+)\/(append|resume|report)$/u.exec(url.pathname)
+    const action = /^\/guild\/v1\/commissions\/([^/]+)\/(append|resume|report)$/u.exec(url.pathname)
     if (req.method === 'POST' && action !== null) {
       readBody(buffer => {
         const body = JSON.parse(buffer.toString('utf8'))
@@ -659,23 +664,23 @@ test('a guild-server publish reads the envelope and server commissionId, filters
       })
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/missing') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/missing') {
       readBody(() => fail(404, 'not-found', 'gone', 'trace-404'))
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/bad-envelope') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/bad-envelope') {
       readBody(() => respond(200, { code: 'conflict', error: 'same content', traceId: 'trace-200' }))
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/legacy') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/legacy') {
       readBody(() => respond(200, { ok: true, protocol: 1, nodes: [] }))
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/bad-envelope/commissions/publish') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/bad-envelope/commissions/publish') {
       readBody(() => respond(200, { code: 'conflict', error: 'same content', traceId: 'trace-200' }))
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/legacy/commissions/publish') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/legacy/commissions/publish') {
       readBody(() => respond(200, { ok: true, protocol: 1, commissionId: 'q-legacy', sessionId: 'S1' }))
       return
     }
@@ -695,6 +700,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
         id: 'win',
         name: '渲染机',
         url: `http://127.0.0.1:${server.address().port}`,
+        path: '/guild/v1',
         timeoutMs: 2000,
         connectTimeoutMs: 1000,
         idleTimeoutMs: 5000,
@@ -716,7 +722,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
   const remoteRow = listed.workspaces.find(workspace => workspace.node === 'win')
   assert.equal(remoteRow.id, 'w-video', 'the workspace row carries only the workspace id; the node reference is separate')
-  assert.deepEqual(Object.keys(remoteRow).sort(), ['current', 'id', 'implementation', 'node', 'title'])
+  assert.deepEqual(Object.keys(remoteRow).sort(), ['current', 'description', 'id', 'implementation', 'node', 'title'])
   assert.deepEqual(listed.nodes[0].groups, ['render-team', 'ops'])
   const availableBody = availableBodies.at(-1)
   assert.equal(Object.hasOwn(availableBody, 'group'), false, 'an omitted group filter is not sent')
@@ -771,12 +777,12 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(queryBody.bom.commissions.access, '')
   assert.equal(queryBody.bom.commissions.code, '')
   assert.equal(queryBody.bom.commissions.error, '')
-  assert.equal(paths.includes('POST /guild-remote/v1/availableNodes'), true)
-  assert.equal(paths.includes('POST /guild-remote/v1/commissions/publish'), true)
-  assert.equal(paths.includes('POST /guild-remote/v1/commissions'), true)
-  assert.equal(paths.includes('GET /guild-remote/v1/workspaces'), false, 'server mode does not use /workspaces')
-  assert.equal(paths.includes('POST /guild-remote/v1/commissions/status'), false, 'server mode does not use /commissions/status')
-  assert.equal(paths.includes('GET /guild-remote/v1/health'), false, 'publish must not probe /health')
+  assert.equal(paths.includes('POST /guild/v1/availableNodes'), true)
+  assert.equal(paths.includes('POST /guild/v1/commissions/publish'), true)
+  assert.equal(paths.includes('POST /guild/v1/commissions'), true)
+  assert.equal(paths.includes('GET /guild/v1/workspaces'), false, 'server mode does not use /workspaces')
+  assert.equal(paths.includes('POST /guild/v1/commissions/status'), false, 'server mode does not use /commissions/status')
+  assert.equal(paths.includes('GET /guild/v1/health'), false, 'publish must not probe /health')
 
   const duplicate = await publisher.tools.get('guild_publish_commission').execute({
     workspace: 'win/w-video', commission: 'x', title: 'x',
@@ -807,7 +813,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(appendBody.commissionId, commission.commissionId)
   assert.equal(appendBody.message, 'next round')
   assert.equal(appendBody.round, 1, 'an in-progress append steers the open round')
-  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${commission.commissionId}/append`), true)
+  assert.equal(paths.includes(`POST /guild/v1/commissions/${commission.commissionId}/append`), true)
 
   const resumed = await publisher.tools.get('guild_resume').execute({
     commissionIds: [commission.commissionId],
@@ -825,8 +831,8 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(resumedRow.commission.commissionSessionId, undefined, 'resume data does not echo ids')
   assert.equal(Object.hasOwn(resumedRow, 'commissionSessionId'), false)
   assert.equal(Object.hasOwn(resumedRow.commission, 'commissionSessionId'), false)
-  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${commission.commissionId}/cancel`), false, 'v1 has no cancel route')
-  assert.equal(paths.includes(`POST /guild-remote/v1/commissions/${commission.commissionId}/report`), false, 'the publisher does not report')
+  assert.equal(paths.includes(`POST /guild/v1/commissions/${commission.commissionId}/cancel`), false, 'v1 has no cancel route')
+  assert.equal(paths.includes(`POST /guild/v1/commissions/${commission.commissionId}/report`), false, 'the publisher does not report')
 
   const spec = join(tmp, 'spec.txt')
   await writeFile(spec, 'hub-file-bytes')
@@ -873,7 +879,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
     id: 'win',
     name: '渲染机',
     url: `http://127.0.0.1:${server.address().port}`,
-    path: '/guild-remote/v1',
+    path: '/guild/v1',
     timeoutMs: 2000,
   }
   const probeAuth = authFor(probe, 'linux')
@@ -896,12 +902,12 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.deepEqual(reportResponse, {}, 'report returns the envelope data as an empty object')
   assert.deepEqual(reportBody, { round: 1, status: 'completed', summary: 'ok', artifacts: [] })
   assert.equal(Object.hasOwn(reportBody, 'sessionId'), false)
-  const badPeer = { ...probePeer, path: '/guild-remote/v1/bad-envelope' }
+  const badPeer = { ...probePeer, path: '/guild/v1/bad-envelope' }
   await assert.rejects(
     () => guildServerClient.publish(badPeer, {}, probeAuth),
     /conflict|same content/,
   )
-  const legacyPeer = { ...probePeer, path: '/guild-remote/v1/legacy' }
+  const legacyPeer = { ...probePeer, path: '/guild/v1/legacy' }
   await assert.rejects(
     () => guildServerClient.publish(legacyPeer, {}, probeAuth),
     /统一信封/,
@@ -1053,27 +1059,27 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
       req.on('data', chunk => chunks.push(chunk))
       req.on('end', () => done(Buffer.concat(chunks)))
     }
-    if (req.method === 'GET' && url.pathname === '/guild-remote/v1/events') {
+    if (req.method === 'GET' && url.pathname === '/guild/v1/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
       stream = res
       res.write('event: ready\ndata: {"node":{"id":"hub","name":"Hub"},"description":"hub"}\n\n')
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/commissions/q-hub-in/report') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/commissions/q-hub-in/report') {
       readBody(buffer => {
         reports.push(JSON.parse(buffer.toString('utf8')))
         respond(200, {})
       })
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/commissions/q-hub-in/append') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/commissions/q-hub-in/append') {
       readBody(buffer => {
         appends.push(JSON.parse(buffer.toString('utf8')))
         respond(200, {})
       })
       return
     }
-    if (req.method === 'POST' && url.pathname === '/guild-remote/v1/commissions/q-hub-in/resume') {
+    if (req.method === 'POST' && url.pathname === '/guild/v1/commissions/q-hub-in/resume') {
       readBody(buffer => {
         resumes.push(JSON.parse(buffer.toString('utf8')))
         respond(200, { restored: true, delivered: true })
@@ -1100,7 +1106,7 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
         id: 'hub',
         name: 'Hub',
         url: `http://127.0.0.1:${hubPort}`,
-        path: '/guild-remote/v1',
+        path: '/guild/v1',
         timeoutMs: 2000,
         reconnectMinMs: 50,
         reconnectMaxMs: 100,
@@ -1208,7 +1214,6 @@ test('a direct publish has no guild and falls back to the authenticated principa
   const artifact = join(tmp, 'direct-report.bin')
   await writeFile(artifact, 'direct-report-bytes')
   const body = {
-    protocol: 1,
     commissionId: 'q-direct-ns',
     workspace: 'w-video',
     title: '直连命名空间',
@@ -1240,8 +1245,12 @@ test('a direct publish has no guild and falls back to the authenticated principa
   const agent = receiver.sessions.get(created.commissionSessionId)
   const reported = await runReport(receiver, agent, { summary: 'ok', files: [artifact] })
   assert.equal(reported.files.length, 1)
-  assert.deepEqual(await readdir(join(tmp, 'blobs', HUB_ID)), [reported.files[0].sha256.slice('sha256:'.length)])
-  await assert.rejects(() => readdir(join(tmp, 'blobs', 'origin-box')), /ENOENT/)
+  assert.deepEqual(
+    await readdir(join(tmp, 'blobs', 'q-direct-ns')),
+    [reported.files[0].sha256.slice('sha256:'.length)],
+    'report files are stored under the commission id, not the peer id',
+  )
+  await assert.rejects(() => readdir(join(tmp, 'blobs', HUB_ID)), /ENOENT/)
 })
 
 test('a remote commission starts at the peer default; the requested permission is only a requirement', async t => {
@@ -1302,7 +1311,6 @@ test('exposure is configuration; the node × workspace matrix lives in the skill
 test('the same commission id is idempotent on the peer', async t => {
   const { receiver, server, keys } = await pair(t)
   const body = {
-    protocol: 1,
     commissionId: 'q-idempotent',
     workspace: 'w-video',
     title: '幂等',
@@ -1440,10 +1448,10 @@ test('direct wire addresses commissions by commissionId; the receiver resolves t
 
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId }, publisher.exec())
   assert.equal(collected.commission.status, 'in_progress')
-  const statusRequest = requests.find(request => request.method === 'GET'
-    && request.url.startsWith('/guild-remote/v1/commissions/'))
-  assert.ok(statusRequest, 'collect reads one commission')
-  assert.equal(statusRequest.url, `/guild-remote/v1/commissions/${commissionId}`, 'status is addressed by path with no session query')
+  const statusRequest = requests.find(request => request.method === 'POST'
+    && request.url === '/guild/v1/commissions/status')
+  assert.ok(statusRequest, 'collect reads one commission through the batch query')
+  assert.deepEqual(JSON.parse(statusRequest.body), { commissionIds: [commissionId] }, 'batch query carries only commission ids')
 
   const appended = await publisher.tools.get('guild_append').execute({ commissionId, message: 'steer' }, publisher.exec())
   assert.equal(appended.commission.round, 1)
@@ -1461,9 +1469,9 @@ test('direct wire addresses commissions by commissionId; the receiver resolves t
   assert.equal(receiver.created.length, 1, 'resume never creates a second session')
 
   const appendRequest = requests.find(request => request.method === 'POST'
-    && request.url === `/guild-remote/v1/commissions/${commissionId}/append`)
+    && request.url === `/guild/v1/commissions/${commissionId}/append`)
   const resumeRequest = requests.find(request => request.method === 'POST'
-    && request.url === `/guild-remote/v1/commissions/${commissionId}/resume`)
+    && request.url === `/guild/v1/commissions/${commissionId}/resume`)
   assert.ok(appendRequest)
   assert.ok(resumeRequest)
   assert.deepEqual(JSON.parse(appendRequest.body), { commissionId, message: 'steer', round: 1 }, 'append sends no session id')
@@ -1580,106 +1588,19 @@ test('the receiver re-checks files against its own receiver limits', async t => 
   assert.equal(receiver.created.length, 0, 'the receiver rejects the set before creating a session')
 })
 
-test('per-peer signed identities receive only their own report events', async t => {
-  const tmp = await mkdtemp(join(tmpdir(), 'guild-peer-isolation-'))
-  const receiverKey = keysModule.loadOrCreateIdentity({ file: join(tmp, 'win.pem') })
-  const keyA = keysModule.loadOrCreateIdentity({ file: join(tmp, 'peer-a.pem') })
-  const keyB = keysModule.loadOrCreateIdentity({ file: join(tmp, 'peer-b.pem') })
-  const receiver = makeFixture({
-    config: {
-      defaultPermissionPreset: 'read-only',
-      receiver: {
-        enabled: true,
-        privateKeyFile: join(tmp, 'win.pem'),
-        nodeId: 'win',
-        nodeName: '渲染机',
-        path: '/guild-remote/v1',
-        ledgerFile: join(tmp, 'ledger.json'),
-      },
-      remote: [
-        { id: 'peer-a', name: 'A', publicKey: keyA.publicKeyBase64 },
-        { id: 'peer-b', name: 'B', publicKey: keyB.publicKeyBase64 },
-      ],
-    },
-    workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
-    webServer: true,
-  })
-  const server = await serve(receiver.handler)
-  const controller = new AbortController()
-  const eventsA = []
-  const eventsB = []
-  t.after(async () => {
-    controller.abort()
-    for (const cleanup of receiver.cleanups) {
-      try { cleanup() } catch {}
-    }
-    await server.close()
-    await rm(tmp, { recursive: true, force: true })
-  })
-  const peer = {
-    id: 'client',
-    name: 'client',
-    url: `http://127.0.0.1:${server.port}`,
-    path: '/guild-remote/v1',
-    publicKey: receiverKey.publicKeyBase64,
-    timeoutMs: 3000,
-    connectTimeoutMs: 2000,
-    idleTimeoutMs: 5000,
-  }
-
-  const publish = (auth, commissionId) => client.requestJson(
-    peer,
-    {
-      method: 'POST',
-      route: '/commissions',
-      auth,
-      body: {
-        protocol: 1,
-        commissionId,
-        workspace: 'w-video',
-        title: commissionId,
-        commission: 'x',
-        client: { nodeId: auth.nodeId, nodeName: auth.nodeId, description: auth.nodeId, sessionId: 'S1', title: 'client' },
-      },
-    },
-  )
-  const authA = authFor(keyA, 'peer-a')
-  const authB = authFor(keyB, 'peer-b')
-  const a = await publish(authA, 'q-a')
-  const b = await publish(authB, 'q-b')
-
-  const open = async (auth, events) => {
-    let ready
-    const readyPromise = new Promise(resolve => { ready = resolve })
-    void client.connectEvents(
-      peer,
-      {
-        signal: controller.signal,
-        auth,
-        onReady: () => ready(),
-        onEvent: (_name, payload) => events.push(payload),
-      },
-    ).catch(() => {})
-    await readyPromise
-  }
-  await open(authA, eventsA)
-  await open(authB, eventsB)
-
-  const report = receiver.tools.get('guild_report')
-  await report.execute({ summary: 'A done' }, { agent: { session: receiver.sessions.get(a.commissionSessionId) } })
-  const waitFor = async (list, ms = 2000) => {
-    const start = Date.now()
-    while (list.length === 0 && Date.now() - start < ms) await new Promise(resolve => setTimeout(resolve, 10))
-  }
-  await waitFor(eventsA)
-  assert.equal(eventsA[0].commissionId, 'q-a')
-  await new Promise(resolve => setTimeout(resolve, 150))
-  assert.equal(eventsB.length, 0, 'peer B must not receive peer A report')
-
-  await report.execute({ summary: 'B done' }, { agent: { session: receiver.sessions.get(b.commissionSessionId) } })
-  await waitFor(eventsB)
-  assert.equal(eventsB[0].commissionId, 'q-b')
-  assert.equal(eventsA.filter(event => event.commissionId === 'q-b').length, 0)
+test('p2p uses status polling instead of SSE and never requests /events', async t => {
+  const { receiver, publisher, requests } = await pair(t, { publisherConfig: { pollIntervalMs: 30 } })
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'win/w-video', commission: 'poll', title: 'poll',
+  }, publisher.exec())
+  const agent = receiverSession(receiver)
+  await runReport(receiver, agent, { summary: 'polled result' })
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.match(outcome.result, /polled result/)
+  assert.equal(requests.some(request => request.url?.includes('/events') ?? false), false, 'p2p must not use SSE')
+  assert.ok(requests.some(request => request.method === 'POST'
+    && request.url === '/guild/v1/commissions/status'), 'p2p polling reconciles through the status endpoint')
 })
 
 test('config: receiver.listen requires a concrete interface and a valid port', () => {
@@ -1732,8 +1653,9 @@ test('receiver.listen opens a dedicated listener even when a host web server exi
         nodeId: 'win',
         nodeName: '渲染机',
         description: '渲染机（专用监听器）',
+        allowedWorkspaces: [{ id: 'w-video', description: '视频渲染工作区' }],
         privateKeyFile: join(tmp, 'win.pem'),
-        path: '/guild-remote/v1',
+        path: '/guild/v1',
         ledgerFile: join(tmp, 'ledger.json'),
         listen: { host: '127.0.0.1', port },
       },
@@ -1754,38 +1676,40 @@ test('receiver.listen opens a dedicated listener even when a host web server exi
   const health = await waitForHealth(peer, auth)
   assert.equal(health.ok, true)
   assert.equal(health.node.id, 'win')
-  assert.deepEqual(Object.keys(health).sort(), ['node', 'ok', 'protocol'], '/health is basic liveness only')
+  assert.deepEqual(Object.keys(health).sort(), ['node', 'ok'], '/health is basic liveness only')
+  const publicHealth = await (await fetch(`${peer.url}/guild/v1/health`)).json()
+  assert.equal(publicHealth.ok, true, 'health is public')
+  const publicIdentity = await (await fetch(`${peer.url}/guild/v1/identity`)).json()
+  assert.equal(publicIdentity.ok, true, 'identity is public')
+  const unauthorized = await fetch(`${peer.url}/guild/v1/workspaces`)
+  assert.equal(unauthorized.status, 401, 'every other endpoint requires authentication')
 
   const identity = await client.requestJson(peer, { route: '/identity', auth })
   assert.equal(identity.capabilities, undefined, 'identity no longer advertises capabilities')
-  assert.equal(identity.description, '渲染机（专用监听器）', 'identity carries a free-text description')
+  assert.equal(identity.description, undefined, 'identity does not carry a node description')
+  assert.deepEqual(identity.auth, {
+    algorithm: 'ed25519',
+    publicKey: receiverKey.publicKeyBase64,
+    fingerprint: receiverKey.fingerprint,
+  }, 'identity groups signing algorithm, public key and fingerprint under auth')
+  assert.equal(Object.hasOwn(identity, 'workspaces'), false, 'workspaces come from list-workspaces, not identity')
   assert.equal(identity.node.description, undefined, 'description is top-level, matching guild-api NodeRef')
 
-  const controller = new AbortController()
-  t.after(() => controller.abort())
-  const ready = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('ready event timed out')), 3000)
-    void client.connectEvents(peer, {
-      signal: controller.signal,
-      auth,
-      onReady: payload => {
-        clearTimeout(timer)
-        resolve(payload)
-      },
-    }).catch(reject)
-  })
-  assert.equal(ready.capabilities, undefined, 'ready no longer advertises capabilities')
-  assert.equal(ready.description, '渲染机（专用监听器）', 'ready carries the node description string')
+  const sse = await fetch(`${peer.url}/guild/v1/events`)
+  assert.equal(sse.status, 404, 'p2p has no SSE endpoint')
 
   const listed = await client.requestJson(peer, { route: '/workspaces', auth })
-  assert.deepEqual(listed.workspaces, [{ id: 'w-video', title: 'video' }], 'names only, no filesystem paths')
+  assert.deepEqual(
+    listed.workspaces,
+    [{ id: 'w-video', title: 'video', description: '视频渲染工作区' }],
+    'workspaces carry descriptions, not filesystem paths',
+  )
   const created = await client.requestJson(peer, {
     method: 'POST',
     route: '/commissions',
     auth,
     body: {
-      protocol: 1,
-      commissionId: 'q-dedicated',
+        commissionId: 'q-dedicated',
       workspace: 'w-video',
       title: 'dedicated',
       commission: 'x',
@@ -1902,7 +1826,7 @@ test('peers authenticate by signed request and public keys', async t => {
         nodeId: 'win',
         nodeName: '渲染机',
         privateKeyFile: join(tmp, 'win.pem'),
-        path: '/guild-remote/v1',
+        path: '/guild/v1',
         ledgerFile: join(tmp, 'ledger.json'),
       },
       remote: [{ id: 'linux', name: '开发机', publicKey: publisherKey.publicKeyBase64 }],
@@ -1954,4 +1878,67 @@ test('peers authenticate by signed request and public keys', async t => {
   const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
   assert.equal(outcome.status, 'completed')
   assert.match(outcome.result, /signed ok/)
+})
+
+test('each p2p endpoint path can be configured independently on both sides', async t => {
+  const custom = {
+    identity: '/custom/id',
+    health: '/custom/health',
+    workspaces: '/custom/ws',
+    commissions: '/custom/jobs',
+    commissionStatus: '/custom/jobs/status',
+    append: '/custom/jobs/{commissionId}/append',
+    resume: '/custom/jobs/{commissionId}/resume',
+    blobUpload: '/custom/jobs/{commissionId}/files',
+    blobDownload: '/custom/jobs/{commissionId}/files/{digest}',
+  }
+  const { tmp, receiver, publisher, requests } = await pair(t, {
+    receiverConfig: { receiver: { paths: custom } },
+    publisherConfig: { remote: [{ id: 'win', paths: custom }] },
+  })
+  const artifact = join(tmp, 'custom-path.bin')
+  await writeFile(artifact, 'custom-path-bytes')
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'win/w-video',
+    commission: 'custom paths',
+    title: 'custom paths',
+    files: [artifact],
+  }, publisher.exec())
+  const commissionId = published.commission.commissionId
+  assert.ok(requests.some(request => request.method === 'POST' && request.url === '/custom/jobs'))
+  assert.ok(requests.some(request => request.method === 'POST'
+    && request.url === `/custom/jobs/${commissionId}/files`), 'publish uploads through the configured blob endpoint')
+  assert.equal(receiverSession(receiver).id, receiver.created[0].sessionId)
+  assert.equal(receiver.stagedFiles.length, 1, 'the receiver previews and stages the uploaded file')
+
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
+  assert.ok(listed.workspaces.some(workspace => workspace.node === 'win'), 'workspace discovery uses the configured workspaces path')
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId }, publisher.exec())
+  assert.equal(collected.commission.status, 'in_progress')
+  assert.ok(requests.some(request => request.method === 'POST'
+    && request.url === '/custom/jobs/status'), 'status uses the configured batch query path')
+
+  const agent = receiverSession(receiver)
+  await runReport(receiver, agent, { summary: 'custom done', files: [artifact] })
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.ok(requests.some(request => request.method === 'GET'
+    && request.url.startsWith(`/custom/jobs/${commissionId}/files/`)), 'report files use the configured blob download path')
+})
+
+test('workspace descriptions come from receiver.allowedWorkspaces entries for remote rows only', async t => {
+  const { publisher } = await pair(t, {
+    receiverConfig: {
+      receiver: {
+        allowedWorkspaces: [{ id: 'w-video', description: '视频渲染' }],
+      },
+    },
+  })
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
+  const localRow = listed.workspaces.find(row => row.implementation === 'local')
+  assert.equal(Object.hasOwn(localRow, 'description'), false, 'local rows do not carry a description')
+  assert.equal(
+    listed.workspaces.find(row => row.node === 'win' && row.id === 'w-video')?.description,
+    '视频渲染',
+  )
 })

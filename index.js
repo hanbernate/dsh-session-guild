@@ -9,8 +9,8 @@
  *   through the implementation registry in `lib/contracts/`.
  * - `lib/shared/*` holds the dependencies those implementations share.
  * - `lib/tools/register.js` owns the tool set and its registration lifecycle.
- * - `lib/runtime/skills.js` owns the bundled skills (`guild-workflow`, `guild-remote`,
- *   `guild-receive`): they ship inside this package and are registered on
+ * - `lib/runtime/skills.js` owns the bundled skills (`guild-workflow`, `guild-p2p`,
+ *   `guild-server`, `guild-receive`): they ship inside this package and are registered on
  *   `ctx.skills` at apply time, so installing the plugin installs the guidance
  *   and disabling it removes the guidance again.
  * - `lib/shared/models.js` owns per-commission model selection (Agent-level first, the
@@ -26,9 +26,10 @@
  * State model (see docs/architecture.md):
  * - The plugin persists no commission state, with two exceptions: a receiver keeps a
  *   tiny `commissionId -> sessionId` idempotency ledger so a retried remote publish
- *   cannot create a second Session, and a bounded, content-addressed blob cache
- *   (`$DSH_HOME/session-guild/blobs`) carries file bytes between the two
- *   requests a peer transfer needs. The Session's derived messages remain the
+ *   cannot create a second Session, and a direct p2p node keeps a durable,
+ *   commission-scoped content-addressed blob store
+ *   (`$DSH_HOME/session-guild/blobs/<commissionId>/<sha256>`) for file bytes that
+ *   must survive between the two requests a peer transfer needs. The Session's derived messages remain the
  *   source of truth: the `guild_publish_commission` / `guild_append` results
  *   carry structured `guild.commission` blocks (with `implementation`, `round`, `jobId`, `delivery`,
  *   and `selection` when a local commission named a model), `guild_report` carries a
@@ -65,10 +66,9 @@ import { lifecycle as localLifecycle } from './lib/local/lifecycle.js'
 import { sessions as runtimeSessions } from './lib/shared/sessions.js'
 import { skills } from './lib/runtime/skills.js'
 import { cache as runtimeCache } from './lib/runtime/cache.js'
-import { bus as runtimeBus } from './lib/runtime/bus.js'
 import { inbox as runtimeInbox } from './lib/runtime/inbox.js'
 import { keys } from './lib/shared/keys.js'
-import { blobs as runtimeBlobs } from './lib/runtime/blobs.js'
+import { blobs as p2pBlobs } from './lib/p2p/blobs.js'
 import { P2PCommissionLedger, ledger as p2pLedger } from './lib/p2p/ledger.js'
 import { SignedRequestAuth } from './lib/runtime/auth.js'
 import { policy as runtimePolicy } from './lib/runtime/policy.js'
@@ -129,7 +129,6 @@ function createRuntime(ctx, settings) {
     logger,
   })
   const cache = runtimeCache.createCommissionCache()
-  const bus = runtimeBus.createEventBus()
   const receiver = settings.receiver
   // Outbound identity: one private key (Ed25519 or RSA per the top-level
   // `auth`). The key is loaded even when the receiver route is off, because
@@ -158,28 +157,20 @@ function createRuntime(ctx, settings) {
       logger?.warn?.(`session-guild: 签名身份不可用，远端委托已停用：${String(error)}`)
     }
   }
-  // File storage. The receiver needs it to hold bytes a peer staged before a
-  // commission is accepted; an initiating node needs it to pull guild-server
-  // attachments (`commission.assigned.files` on the receiving side,
-  // `commission.reported.files` on the initiating side). A direct publisher still
-  // downloads report files to a temporary path.
-  const blobs = receiver?.enabled === true || (settings.guildServer?.length ?? 0) > 0
-    ? runtimeBlobs.createBlobStore({
-        root: receiver.blobDir ?? runtimeBlobs.defaultBlobDir(),
-        ttlMs: receiver.blobTtlMs,
+  // Direct-p2p file storage only. The receiver holds bytes a direct peer staged
+  // before the commission is accepted, and an agent keeps report files for the
+  // initiating peer to fetch. Local commissions need no store, and Guild Server
+  // attachments stay in the server's cache (the node streams them to a temp file
+  // while staging). Files are commission-scoped and never expire in the plugin.
+  const p2pInbound = receiver?.enabled === true && (receiver.trustedNodes?.length ?? 0) > 0
+  const blobs = p2pInbound
+    ? p2pBlobs.createBlobStore({
+        root: receiver.blobDir ?? p2pBlobs.defaultBlobDir(),
         maxFileBytes: receiver.maxFileBytes,
-        maxBytesPerNode: receiver.maxBlobBytesPerNode,
+        maxBytesPerCommission: receiver.maxBlobBytesPerCommission,
         logger,
       })
     : undefined
-  if (blobs !== undefined) {
-    void blobs.prune()
-    ctx.effect(() => {
-      const timer = setInterval(() => { void blobs.prune() }, 60 * 60 * 1000)
-      timer.unref?.()
-      return () => clearInterval(timer)
-    })
-  }
   // Receiver-side pieces exist only when the receiver route is enabled; the
   // publisher side (`remote`/`guildServer`) works without them.
   const ledger = receiver?.enabled === true
@@ -223,7 +214,6 @@ function createRuntime(ctx, settings) {
     permissions,
     models,
     cache,
-    bus,
     blobs,
     identity,
     ledger,
@@ -257,8 +247,7 @@ function createRuntime(ctx, settings) {
         ledger,
         auth,
         policy,
-        bus,
-        blobs,
+            blobs,
         identity,
         fileProtocols,
       })
@@ -269,11 +258,6 @@ function createRuntime(ctx, settings) {
     logger,
     settings,
     cache,
-    // A cancelled direct commission asks the peer to stop its turn; the local
-    // controller has no session with that id. A guild-server commission has no
-    // cancel route in v1: the job is dropped locally and the remote turn is not
-    // touched (a commission only ends with completed or declined).
-    cancelRemote: record => nodes.cancel(record),
   })
   const inbox = runtimeInbox.createPeerInbox({
     logger,
@@ -285,8 +269,6 @@ function createRuntime(ctx, settings) {
     nodes,
     cache,
     commissionJobs,
-    identity,
-    serverControl,
     fileProtocols,
   })
   /** Observation only; it never changes commission state. */

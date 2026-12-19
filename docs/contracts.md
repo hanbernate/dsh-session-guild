@@ -135,7 +135,7 @@ ctx.sessionGuild.registerFileProtocol({
   pull: async ({ file, location, signal }, { createContext }) => {
     const ctx = createContext()
     // 从 location.extra 取自己的地址、凭据和备份，下载到一个本地临时文件
-    return { path: '/tmp/acme-download', cleanup: async () => {} }
+    return { path: '/tmp/acme-download' }
   },
 })
 ```
@@ -148,7 +148,9 @@ ctx.sessionGuild.registerFileProtocol({
   `extra` 进入 `location.extra`，其它协议特有返回字段应放进 `extra`，工具不校验。
   发送方仍可用 `context.files.openSource({ attachments: context.attachments, fs: context.fs, source })` 读取字节。
 - `pull` 接收 `{ file, location, signal?, limits?, sameNode?, principalId?, peerId?, commissionId?, namespace? }`。
-  返回 `{ source }` 或 `{ path, cleanup?, extra? }`。`path` 必须是接收方本机可读的临时/现有文件；
+  返回 `{ source }` 或 `{ path, extra? }`。`path` 必须是接收方本机可读的临时/现有文件；
+  临时文件应放在系统临时目录或 `receiver.tempDir` 配置的专用目录，由系统或外部脚本统一清理，
+  插件核心不调用清理回调；能直接返回 `source` 流时优先流式 stage。
   `sameNode` 为真时才能使用 `scope: 'local'` 的协议。协议实现自行决定是否校验摘要、使用哪个备份、
   怎样下载或如何配置凭据；`extra` 中的特殊返回只回给调用方，不变成工具字段。
 - `createContext()` 只提供受支持的具体宿主服务（`workspaceRegistry`、`sessionController`、`approval`、`workingDirectory`、`jobs`、`attachments`、`fileUploads`、`fs`）与文件辅助能力（`files`、`signals`、`logger` 等），
@@ -156,8 +158,10 @@ ctx.sessionGuild.registerFileProtocol({
 
 内置实现中：`local` 的位置 `extra` 是 `{ path }` 或 `{ attachment }`（仅同节点）；
 `receiver-blob`、`peer-blob`、`guild-server` 的 `extra` 都是 `{ digest }`，分别表示字节位于
-接收方自己的 blob 存储（直接发布/追加时由发送方先放入）、发送方节点的 blob 存储、或 Guild Server
-的文件缓存。接收方都通过注册表按 `protocol` 主动拉取；字节不随工具请求、SSE 或 Session 日志传输。
+接收方的委托级 blob 存储（直接发布/追加时由发送方先放入）、发送方节点的委托级 blob 存储、
+或 Guild Server 的文件缓存。直连 blob 存储在 `lib/p2p/blobs.js`，只在直连 p2p 入站节点创建，
+按 `commissionId` 归属且不设 TTL；Guild Server 的缓存由服务端持有，节点只拉到临时目录再 stage。
+接收方都通过注册表按 `protocol` 主动拉取；字节不随工具请求、SSE 或 Session 日志传输。
 
 工具输出 schema 只有结构约束：`location` 要求 `protocol`，`extra` 不声明类型、属性或
 `additionalProperties`，因此协议实现可以扩展自己的返回而不会让工具校验失败。

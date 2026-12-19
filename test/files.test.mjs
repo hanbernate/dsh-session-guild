@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { config as configModule } from '../lib/runtime/config.js'
-import { blobs } from '../lib/runtime/blobs.js'
+import { blobs } from '../lib/p2p/blobs.js'
 
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
@@ -364,21 +364,24 @@ test('a report with files posts a file message and settles the job', async () =>
   }
 })
 
-test('blob store is content-addressed, per-peer, and prunes expired files', async () => {
+test('p2p blob store is content-addressed, per-commission, and never expires files', async () => {
   const root = await mkdtemp(join(tmpdir(), 'guild-blobs-'))
   try {
-    const store = blobs.createBlobStore({ root, ttlMs: 1, maxFileBytes: 1024 })
-    const stored = await store.put('linux', [Buffer.from('blob-bytes')])
+    const store = blobs.createBlobStore({ root, maxFileBytes: 1024, maxBytesPerCommission: 64 })
+    const stored = await store.put('q-commission-1', [Buffer.from('blob-bytes')])
     assert.match(stored.digest, /^sha256:[a-f0-9]{64}$/)
     assert.equal(stored.bytes, 10)
-    const path = await store.getPath('linux', stored.digest)
+    const path = await store.getPath('q-commission-1', stored.digest)
     assert.ok(path)
     assert.equal(await readFile(path, 'utf8'), 'blob-bytes')
-    assert.equal(await store.getPath('win', stored.digest), undefined, 'another peer cannot read it')
-    assert.equal(await store.getPath('linux', 'sha256:' + '0'.repeat(64)), undefined)
-    await new Promise(resolve => setTimeout(resolve, 5))
-    await store.prune(Date.now() + 10)
-    assert.equal(await store.getPath('linux', stored.digest), undefined)
+    assert.ok(path.includes(encodeURIComponent('q-commission-1')), 'files are stored under the commission id')
+    assert.equal(store.prune, undefined, 'the p2p store has no plugin cleanup pass')
+    assert.equal(await store.getPath('q-commission-2', stored.digest), undefined, 'another commission cannot read it')
+    assert.equal(await store.getPath('q-commission-1', 'sha256:' + '0'.repeat(64)), undefined)
+    await assert.rejects(
+      () => store.put('q-commission-1', [Buffer.alloc(100)]),
+      error => error.code === 'blob-quota',
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

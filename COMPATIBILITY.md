@@ -25,17 +25,17 @@
 
 | 能力 | 作用 | 缺失时 |
 |---|---|---|
-| `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）**或** `receiver.listen` | 接收端注册 `/guild-remote/v1` 入站路由（复用 web server 或插件自开固定端口） | `receiver.enabled` 记录“不可用”，接收端禁用；桌面版必须配 `receiver.listen` |
+| `ctx.webServer`（`@deepseek-ai/dsh-host-webserver`）**或** `receiver.listen` | 接收端注册 `/guild/v1` 入站端点（默认前缀，可用 `receiver.paths` 逐端点覆盖；复用 web server 或插件自开固定端口） | `receiver.enabled` 记录“不可用”，接收端禁用；桌面版必须配 `receiver.listen` |
 | `sessionController.create/prompt` | commissionClient 创建并投递 commissionSession；接收端创建 commissionSession | 不能创建/投递 commissionSession，不假装能委托（发现仍可用） |
 | `workspaceRegistry.list` | 本机发现、本机发布、接收端 workspace 列表 | **不再是 commissionClient 硬依赖**：配置了 `remote[]` / `guildServer[]` 时远端发现/发布照常；本机发布报明确错误 |
 | `permissionPresets` | 接收端解析默认权限 preset（`defaultPermissionPreset`） | 接收端无法核定默认权限，publish 返回明确错误 |
 | `jobs` | commissionClient 回报通知载体 | 远端发布降级为 collect-only（节点已接收，不回滚）；本机保持原有降级 |
-| `ctx.skills` 注册表 | 随包注册 `guild-workflow` / `guild-remote` / `guild-receive`，正文来自包内 `skills/` | 只打印一条警告，插件其余功能与工具说明不变 |
+| `ctx.skills` 注册表 | 随包注册 `guild-workflow` / `guild-p2p` / `guild-server` / `guild-receive`，正文来自包内 `skills/` | 只打印一条警告，插件其余功能与工具说明不变 |
 | Node `node:http`/`node:https` | commissionClient unary + SSE、接收端 HTTP handler | 无（Node 内置） |
 
 远端链路不读取 commissionClient session 的权限，也不把 DSH 的浏览器 owner Cookie 发给节点；
 控制面只接受请求签名（Ed25519 或 RSA，按节点公钥自己的类型分派；`X-Guild-Node` +
-`X-Guild-Auth`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
+`X-Guild-Auth` + `X-Guild-Signature`），没有共享 token；签名算法由顶层 `auth` 选择（`ed25519` / `rsa`），
 验签不需要 wire 上带算法字段。
 官方远程鉴权接入时替换认证实现，不改工具与协议。
 远端 wire 的节点信息只带自由文本 `description`，没有 `capabilities` 对象；本页与
@@ -45,10 +45,10 @@
 `server: true` 的推断已改为由所在表决定），直连条目的 `publicKey` / `publicKeyFile`
 可省略（省略时该条目只能出站调用）。publish wire 用
 `client` 表示原始 commissionClient，插件不发 `guild`：直连实现回退到认证 principal 作为
-报告/blob 命名空间，经 Guild Server 时由 server 转发时自己补 `guild`，实现用
+报告的来源归属信息，经 Guild Server 时由 server 转发时自己补 `guild`，实现用
 `guild.nodeId`。`client.nodeId` / `guild.nodeId` 都不是认证凭据，认证仍只来自
-`X-Guild-Node` + `X-Guild-Auth`；远端 wire 不带 `mode` / `selection`。
-直连节点使用 `GET /workspaces`、`POST /commissions`、`POST /commissions/status`；server-mode 使用
+`X-Guild-Node` + `X-Guild-Auth` + `X-Guild-Signature`；远端 wire 不带 `mode` / `selection`。
+直连节点使用 `GET /workspaces`、`POST /commissions`、`POST /commissions/status`（批量查询，无单条查询与 cancel）；server-mode 使用
 guild-api v1 的 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /commissions/publish`、
 jsonbom `POST /commissions` 查询、append/resume、接收方上行
 `POST /commissions/{commissionId}/report`、`GET /events`、`POST /blobs`、
@@ -56,7 +56,7 @@ jsonbom `POST /commissions` 查询、append/resume、接收方上行
 guild-server 响应统一为
 `{code, error, traceId, data}` 信封（成功 `code: ""`），请求不带 `protocol`、客户端
 `commissionId`（由 Guild Server 生成）或 commissionSession `sessionId`，幂等键是 origin + 请求内容哈希；
-`availableNodes` 支持 `group` 过滤并返回节点的 `groups`，workspace 只有 `{id, title}`。
+`availableNodes` 支持 `group` 过滤并返回节点的 `groups`，workspace 为 `{id, title, description}`。
 链路每次 `ready`（含重连）先向 Guild Server `POST /workspaces` 全量上报本机可接单工作区（来源与
 直连 `GET /workspaces` 一致：`registry.list()` 按 `receiver.allowedWorkspaces` 过滤，
 只发 `id`/`title`，空数组表示不暴露；上限 500；旧 Guild Server 404 只记日志），再做一次
@@ -65,7 +65,8 @@ guild-server 响应统一为
 `blob.uploaded`，发起方在同一流上收 `commission.reported`。**文本/摘要/产物位置走 SSE，
 附件字节不走 SSE**：事件里的 `files` 是文件引用（一个 `location: { protocol, extra? }`），
 接收方按注册的文件协议拉取；内置的 `guild-server` 协议按 `extra.digest` 从
-`GET /commissions/{commissionId}/blobs/{digest}` 拉取并校验后落进本机 blob store。发起方收到
+`GET /commissions/{commissionId}/blobs/{digest}` 拉取并校验到配置的临时目录，再 staging 到
+会话（不在本机建 blob store；Guild Server 拥有其服务端缓存）。发起方收到
 `commission.reported.files` 同样按协议拉取后再 staging 到客户端会话。`blob.uploaded` 只是通知，
 不触发下载。ACL 的 `group` 可省略（server 解析 owner 主 group，有效值从 `POST /commissions`
 的 `Commission.group` / `Commission.access` 读取）；`access` 是 owner/group/other 的三位八进制
@@ -78,13 +79,13 @@ guild-server 响应统一为
 |---|---|---|
 | `ctx.fileUploads.uploadStream` | 把文件作为只读附件 staging 进 commissionSession | 本机：降级为只读路径清单 + `notes`；远端接收端：带文件的发布在创建会话前明确拒绝 |
 | `ctx.attachments.readFileStream` / `ctx.fs` | 读取触发消息里的附件或显式路径 | 附件读取失败或路径不可读时，整个调用失败，不产生半成品 |
-| 节点 blob 路由（本插件同版本） | 跨机传输文件字节；Guild Server 走 `POST /blobs` 上传 + `GET /commissions/{commissionId}/blobs/{digest}` 拉取 | 节点 `/blobs`、`/commissions` 或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
-| `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.blobTtlMs` | 接收端开关、限额与 blob 保留 | `receiver.acceptFiles: false` 视为不支持文件 |
+| 直连 blob 路由（本插件同版本） | 直连跨机传输文件字节：`POST /commissions/{commissionId}/blobs` 上传 + `GET /commissions/{commissionId}/blobs/{digest}` 拉取；Guild Server 走服务端缓存 `POST /blobs` + 同名下载端点 | 路由或下载端点明确拒绝，不静默丢文件；纯文本委托不受影响 |
+| `receiver.acceptFiles` / `receiver.maxFile*` / `receiver.maxBlobBytesPerCommission` / `receiver.tempDir` | 接收端开关、限额、直连委托级 blob 预算与临时目录 | `receiver.acceptFiles: false` 视为不支持文件；直连 blob 无 TTL、无插件清理 |
 
 `fileUploads`/`attachments` 属于 DSH 0.3.0 宿主契约；
-跨机文件要求两端插件都包含 blob 路由；限额只来自各自本机的 `receiver` 配置——发送端
+直连文件要求两端插件都包含委托级 blob 路由（Guild Server 文件由服务端缓存）；限额只来自各自本机的 `receiver` 配置——发送端
 预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测节点。插件自己的 `/health`
-只用于直连插件与 `guild-doctor`；Guild Server 没有协议 `/health`（进程探活走 Spring
+是直连插件公开探活（`identity` 也公开）并供 `guild-doctor` 使用；Guild Server 没有协议 `/health`（进程探活走 Spring
 Actuator），插件连 server 时不调用它，节点离线只看 SSE 链路断开。
 
 
@@ -140,7 +141,7 @@ function rootScopeOf(ctx) {
 
 0.0.x 开发版把委托术语统一为：**commission**（委托）、**commissionClient**（发起委托，简称 client）、
 **commissionAgent**（处理委托，简称 agent）、**commissionSession**（承接会话）。
-插件仍处公测期，**协议版本保持 `/guild-remote/v1` 不变，旧格式直接废弃、不做兼容**：
+插件仍处公测期，**协议版本保持 v1 不变，直连默认路径为 `/guild/v1`（可按端点配置），旧格式直接废弃、不做兼容**：
 
 - 工具 `guild_publish_quest` → `guild_publish_commission`，`guild_list_quests` →
   `guild_list_commissions`；参数 `quest` → `commission`，`questId` → `commissionId`，

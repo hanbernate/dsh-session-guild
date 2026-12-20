@@ -24,6 +24,7 @@ import { records } from '../lib/shared/records.js'
 
 const HUB_ID = 'linux'
 const DESKTOP_ID = 'win'
+const TEST_ROUTING = { reason: '测试目标：远端具备所需资源', source: 'model_inferred' }
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
   'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
@@ -84,7 +85,12 @@ function makeCtx(services, defaultTarget) {
         // names its own.
         const wired = defaultTarget === undefined || definition.name !== 'guild_publish_commission' ? definition : {
           ...definition,
-          execute: (args, exec) => definition.execute({ implementation: defaultTarget, ...args }, exec),
+          execute: (args, exec) => definition.execute({
+            implementation: defaultTarget,
+            routingReason: TEST_ROUTING.reason,
+            routingSource: TEST_ROUTING.source,
+            ...args,
+          }, exec),
         }
         registrations.push({ name: definition.name, options })
         tools.set(definition.name, wired)
@@ -319,6 +325,15 @@ async function withTimeout(promise, ms = 4000) {
   }
 }
 
+async function waitFor(check, ms = 2000) {
+  const start = Date.now()
+  while (Date.now() - start < ms) {
+    if (await check()) return true
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  return await check()
+}
+
 /** Record the tool result the way the host would, so a cold read can find it. */
 function recordReport(receiver, session, args, value) {
   const tool = receiver.tools.get('guild_report')
@@ -328,10 +343,22 @@ function recordReport(receiver, session, args, value) {
   return value
 }
 
-async function runReport(receiver, session, args) {
+async function sendReport(receiver, session, args) {
   const tool = receiver.tools.get('guild_report')
   const value = await tool.execute(args, { agent: { session } })
   return recordReport(receiver, session, args, value)
+}
+
+async function runReport(receiver, session, args) {
+  const outcome = args?.outcome ?? 'completed'
+  if (outcome === 'completed') {
+    try {
+      await sendReport(receiver, session, { outcome: 'accepted', summary: '已接受本轮委托' })
+    } catch (error) {
+      if (!/accepted|已经回报过/u.test(String(error?.message))) throw error
+    }
+  }
+  return sendReport(receiver, session, args)
 }
 
 /** The receiver session created by the nth publish, from fixture internals. */
@@ -708,7 +735,12 @@ test('a guild-server publish reads the envelope and server commissionId, filters
             name: '渲染机',
             description: '渲染节点',
             groups: ['render-team', 'ops'],
-            workspaces: [{ id: 'winbox/w-video', title: 'video' }],
+            workspaces: [{
+              id: 'winbox/w-video',
+              title: 'video',
+              description: '视频渲染工作区',
+              descriptionUpdatedAt: '2026-12-20T00:00:00.000Z',
+            }],
           }],
         })
       })
@@ -848,9 +880,11 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   const remoteRow = listed.workspaces.find(workspace => workspace.node === 'win')
   assert.equal(remoteRow.id, 'w-video', 'the workspace row carries only the workspace id; the node reference is separate')
   assert.equal(remoteRow.routingId, 'winbox/w-video', 'the server routing key is exposed for disambiguation')
+  assert.equal(remoteRow.description, '视频渲染工作区')
+  assert.equal(remoteRow.descriptionUpdatedAt, '2026-12-20T00:00:00.000Z')
   assert.deepEqual(
     Object.keys(remoteRow).sort(),
-    ['current', 'description', 'id', 'implementation', 'node', 'routingId', 'title'],
+    ['current', 'description', 'descriptionUpdatedAt', 'id', 'implementation', 'node', 'routingId', 'title'],
   )
   assert.deepEqual(listed.nodes[0].groups, ['render-team', 'ops'])
   const availableBody = availableBodies.at(-1)
@@ -858,6 +892,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.deepEqual(availableBody.bom.nodes.groups, [], 'groups are requested through the bom tree')
   assert.equal(availableBody.bom.nodes.workspaces.id, '')
   assert.equal(availableBody.bom.nodes.workspaces.title, '')
+  assert.equal(availableBody.bom.nodes.workspaces.descriptionUpdatedAt, '')
   await publisher.tools.get('guild_list_workspaces').execute({ group: 'render-team' }, publisher.exec())
   assert.equal(availableBodies.at(-1).group, 'render-team', 'the group filter is a request field, not a bom leaf')
 
@@ -898,6 +933,10 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.equal(Object.hasOwn(publishBody, 'initiator'), false, 'initiator is gone from the wire')
   assert.equal(Object.hasOwn(publishBody, 'mode'), false, 'mode is gone from the wire')
   assert.equal(Object.hasOwn(publishBody, 'selection'), false, 'selection is gone from the wire')
+  assert.deepEqual(publishBody.routing, { reason: TEST_ROUTING.reason, source: TEST_ROUTING.source })
+  assert.equal(Object.hasOwn(publishBody, 'workspaceDescriptionUpdatedAt'), false, 'publish does not carry workspace description timestamps')
+  assert.equal(Object.hasOwn(publishBody, 'confirmedByUser'), false)
+  assert.equal(Object.hasOwn(publishBody, 'rule'), false)
   assert.deepEqual(Object.keys(queryBody).sort(), ['bom', 'commissionIds'], 'the query carries only ids and the bom tree')
   assert.equal(queryBody.bom.commissions.commissionId, '')
   assert.equal(Object.hasOwn(queryBody.bom.commissions, 'sessionId'), false, 'the Commission schema has no sessionId')
@@ -1024,12 +1063,13 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   )
   const reportResponse = await guildServerClient.report(probePeer, 'q-hub-1', {
     round: 1,
+    reportSeq: 1,
     status: 'completed',
     summary: 'ok',
     artifacts: [],
   }, probeAuth)
   assert.deepEqual(reportResponse, {}, 'report returns the envelope data as an empty object')
-  assert.deepEqual(reportBody, { round: 1, status: 'completed', summary: 'ok', artifacts: [] })
+  assert.deepEqual(reportBody, { round: 1, reportSeq: 1, status: 'completed', summary: 'ok', artifacts: [] })
   assert.equal(Object.hasOwn(reportBody, 'sessionId'), false)
   const badPeer = { ...probePeer, path: '/guild/v1/bad-envelope' }
   await assert.rejects(
@@ -1471,6 +1511,7 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
 
   stream.write(`event: commission.assigned\ndata: ${JSON.stringify({
     type: 'commission.assigned',
+    routing: TEST_ROUTING,
     commissionId: 'q-hub-in',
     workspace: 'w-video',
     title: 'Hub 委托',
@@ -1503,15 +1544,19 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
     artifacts: [{ path: artifact, description: '产物' }],
   })
   assert.equal(reported.delivery, 'remote')
-  assert.equal(await waitFor(() => reports.length === 1), true, 'guild_report POSTs the report uplink')
-  assert.equal(Object.hasOwn(reports[0], 'sessionId'), false, 'the report carries no agent session id')
-  assert.equal(Object.hasOwn(reports[0], 'files'), false, 'the report carries only artifact locations')
-  assert.equal(reports[0].round, 1)
-  assert.equal(reports[0].status, 'completed')
-  assert.equal(reports[0].summary, '完成')
-  assert.equal(reports[0].artifacts[0].path, artifact)
-  assert.equal(reports[0].artifacts[0].exists, true)
-  assert.equal(reports[0].artifacts[0].bytes, Buffer.byteLength('hub-output'))
+  assert.equal(await waitFor(() => reports.length === 2), true, 'guild_report POSTs accepted then the terminal report uplink')
+  const completedReport = reports[1]
+  assert.equal(reports[0].status, 'accepted')
+  assert.equal(reports[0].reportSeq, 1)
+  assert.equal(Object.hasOwn(completedReport, 'sessionId'), false, 'the report carries no agent session id')
+  assert.equal(Object.hasOwn(completedReport, 'files'), false, 'the report carries only artifact locations')
+  assert.equal(completedReport.round, 1)
+  assert.equal(completedReport.reportSeq, 2)
+  assert.equal(completedReport.status, 'completed')
+  assert.equal(completedReport.summary, '完成')
+  assert.equal(completedReport.artifacts[0].path, artifact)
+  assert.equal(completedReport.artifacts[0].exists, true)
+  assert.equal(completedReport.artifacts[0].bytes, Buffer.byteLength('hub-output'))
 
   stream.write(`event: commission.appended\ndata: ${JSON.stringify({
     type: 'commission.appended', commissionId: 'q-hub-in', message: '再来一轮', round: 2,
@@ -1531,9 +1576,10 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
   assert.equal(appends.length, 0, 'the receiving node does not POST append for a downlink append')
 
   await runReport(receiver, agent, { summary: '第二轮完成' })
-  assert.equal(await waitFor(() => reports.length === 2), true, 'the next round reports again')
-  assert.equal(reports[1].round, 2)
-  assert.equal(reports[1].status, 'completed')
+  assert.equal(await waitFor(() => reports.length === 4), true, 'the next round reports again')
+  assert.equal(reports[3].round, 2)
+  assert.equal(reports[3].reportSeq, 2)
+  assert.equal(reports[3].status, 'completed')
 
   stream.write(`event: commission.resumed\ndata: ${JSON.stringify({ type: 'commission.resumed', commissionId: 'q-hub-in' })}\n\n`)
   assert.equal(await waitFor(() => receiver.prompts.length >= 3), true, 'commission.resumed wakes the same session')
@@ -1557,6 +1603,7 @@ test('a direct publish has no guild and falls back to the authenticated principa
     workspace: 'w-video',
     title: '直连命名空间',
     commission: 'x',
+    routing: TEST_ROUTING,
     client: {
       nodeId: 'origin-box',
       nodeName: '原始 commissionClient',
@@ -1654,6 +1701,7 @@ test('the same commission id is idempotent on the peer', async t => {
     workspace: 'w-video',
     title: '幂等',
     commission: '只创建一个会话',
+    routing: TEST_ROUTING,
     sandboxPermission: 'read-only',
     client: { nodeId: 'linux', nodeName: '开发机', description: '开发机', sessionId: 'S1', title: 'client' },
     guild: {
@@ -2052,6 +2100,7 @@ test('receiver.listen opens a dedicated listener even when a host web server exi
       workspace: 'w-video',
       title: 'dedicated',
       commission: 'x',
+      routing: TEST_ROUTING,
       client: { nodeId: 'linux', nodeName: '开发机', description: '开发机', sessionId: 'S1', title: 'client' },
       guild: {
         nodeId: 'linux',
@@ -2360,7 +2409,7 @@ test('per-node append, resume, and status use the owned ledger session over a se
   const created = await client.requestJson(peer, {
     method: 'POST',
     route: '/commissions',
-    body: { commissionId, workspace: 'w-video', title: 'owned', commission: 'x' },
+    body: { commissionId, workspace: 'w-video', title: 'owned', commission: 'x', routing: TEST_ROUTING },
     auth,
   })
   const agent = receiver.sessions.get(created.commissionSessionId)
@@ -2425,7 +2474,7 @@ test('a per-node ledger entry owned by another node remains forbidden', async t 
   const created = await client.requestJson(peer, {
     method: 'POST',
     route: '/commissions',
-    body: { commissionId, workspace: 'w-video', title: 'owner', commission: 'x' },
+    body: { commissionId, workspace: 'w-video', title: 'owner', commission: 'x', routing: TEST_ROUTING },
     auth,
   })
   const agent = receiver.sessions.get(created.commissionSessionId)
@@ -2596,4 +2645,230 @@ test('non-per-node status fallback requires an owned in-session commission recor
   }, principal)
   assert.equal(resumed.commissionSessionId, 'R-owned')
   assert.equal(prompts.at(-1).sessionId, 'R-owned')
+})
+
+
+test('remote publish requires routing metadata, persists it, shows it to the receiver, and never calls the approval card', async t => {
+  const { receiver, publisher, requests } = await pair(t, {
+    publisherConfig: { requireApproval: true },
+    receiverConfig: {
+      receiver: {
+        allowedWorkspaces: [{
+          id: 'w-video',
+          description: '视频渲染工作区',
+          descriptionUpdatedAt: '2026-12-20T00:00:00.000Z',
+        }],
+      },
+    },
+  })
+  let approvalRequests = 0
+  publisher.services.approval.request = async () => {
+    approvalRequests += 1
+    return 'allowed-once'
+  }
+
+  await assert.rejects(
+    () => publisher.tools.get('guild_publish_commission').execute({
+      workspace: 'win/w-video', commission: 'x', title: '缺路由原因',
+      routingReason: '', routingSource: undefined,
+    }, publisher.exec()),
+    /routingReason|routing\.reason|routing 必填/u,
+  )
+  await assert.rejects(
+    () => publisher.tools.get('guild_publish_commission').execute({
+      workspace: 'win/w-video', commission: 'x', title: '非法来源',
+      routingReason: '渲染机有 GPU', routingSource: 'rule',
+    }, publisher.exec()),
+    /routing\.source/u,
+  )
+  assert.equal(receiver.created.length, 0, 'invalid routing metadata fails before creating anything')
+  assert.equal(approvalRequests, 0, 'remote publish never invokes confirmPublishCommission / the approval card')
+
+  const listed = await publisher.tools.get('guild_list_workspaces').execute({}, publisher.exec())
+  const remoteRow = listed.workspaces.find(row => row.node === 'win' && row.id === 'w-video')
+  assert.equal(remoteRow.description, '视频渲染工作区')
+  assert.equal(remoteRow.descriptionUpdatedAt, '2026-12-20T00:00:00.000Z')
+  assert.equal(
+    listed.workspaces.find(row => row.implementation === 'local')?.descriptionUpdatedAt,
+    undefined,
+    'local rows only carry descriptionUpdatedAt when a description provider supplies it',
+  )
+
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'win/w-video', commission: 'x', title: '路由',
+    routingReason: '渲染机有 GPU 和素材', routingSource: 'user_selected',
+  }, publisher.exec())
+  assert.deepEqual(published.commission.extra.routing, {
+    reason: '渲染机有 GPU 和素材',
+    source: 'user_selected',
+  })
+  assert.equal(approvalRequests, 0, 'remote publish succeeded with requireApproval: true and no approval call')
+  assert.equal(receiver.created.length, 1)
+  const deliveryText = receiver.prompts[0].content[0].text
+  assert.match(deliveryText, /投递原因：渲染机有 GPU 和素材/u)
+  assert.match(deliveryText, /目标选择来源：user_selected/u)
+  assert.match(deliveryText, /工作区描述（descriptionUpdatedAt=2026-12-20T00:00:00\.000Z）：视频渲染工作区/u)
+
+  const publishRequest = requests.filter(request =>
+    request.method === 'POST' && request.url === '/guild/v1/commissions').at(-1)
+  const wireBody = JSON.parse(publishRequest.body)
+  assert.deepEqual(wireBody.routing, { reason: '渲染机有 GPU 和素材', source: 'user_selected' })
+  assert.equal(Object.hasOwn(wireBody, 'workspaceDescriptionUpdatedAt'), false, 'publish does not carry workspace description timestamps')
+  assert.equal(Object.hasOwn(wireBody, 'descriptionRevision'), false)
+})
+
+test('p2p ask and accepted flow through status fields; append answers without a new round; completed settles once', async t => {
+  const { receiver, publisher, server, keys } = await pair(t, { publisherConfig: { pollIntervalMs: 30 } })
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'win/w-video', commission: '做视频', title: '交互',
+  }, publisher.exec())
+  const commissionId = published.commission.commissionId
+  const jobId = published.commission.jobId
+  const agent = receiverSession(receiver)
+  const collect = () => publisher.tools.get('guild_collect').execute({ commissionId }, publisher.exec())
+
+  const asked = await sendReport(receiver, agent, { outcome: 'ask', summary: '要保留 4K 吗？' })
+  assert.equal(asked.outcome, 'ask')
+  assert.equal(asked.settled, false)
+  assert.equal(await waitFor(async () => (await collect()).commission.question?.text === '要保留 4K 吗？'), true, 'the initiator sees the pending question')
+  let collected = await collect()
+  assert.equal(collected.commission.status, 'in_progress')
+  assert.equal(collected.commission.acceptance, 'pending')
+  assert.equal(collected.report, undefined)
+  assert.equal(publisher.services.jobs.get(jobId).status, 'running', 'ask does not settle the job')
+  const wirePeer = peerConfig(server.port, keys.receiver)
+  const wireAuth = authFor(keys.publisher, HUB_ID)
+  const askedRow = (await client.requestJson(wirePeer, {
+    method: 'POST',
+    route: '/commissions/status',
+    body: { commissions: [{ commissionId }] },
+    auth: wireAuth,
+  })).commissions[0]
+  assert.equal(askedRow.status, 'in_progress', 'ask never changes the commission status')
+  assert.equal(askedRow.outcome, 'ask')
+  assert.equal(askedRow.acceptance, 'pending')
+  assert.equal(askedRow.question.text, '要保留 4K 吗？')
+  assert.equal(askedRow.reportSeq, 1)
+  assert.equal(askedRow.summary, '要保留 4K 吗？')
+
+  const answered = await publisher.tools.get('guild_append').execute({
+    commissionId, message: '保留 4K',
+  }, publisher.exec())
+  assert.equal(answered.delivered, true)
+  assert.equal(answered.commission.round, 1, 'answering a question does not open a new round')
+  assert.equal(answered.commission.question, undefined)
+  await waitFor(async () => (await collect()).commission.question === undefined)
+
+  const accepted = await sendReport(receiver, agent, { outcome: 'accepted', summary: '已接受本轮' })
+  assert.equal(accepted.outcome, 'accepted')
+  assert.equal(accepted.settled, false)
+  assert.equal(await waitFor(async () => (await collect()).commission.acceptance === 'accepted'), true)
+  collected = await collect()
+  assert.equal(collected.commission.status, 'in_progress')
+  assert.equal(publisher.services.jobs.get(jobId).status, 'running', 'accepted does not settle the job')
+  const acceptedRow = (await client.requestJson(wirePeer, {
+    method: 'POST',
+    route: '/commissions/status',
+    body: { commissions: [{ commissionId }] },
+    auth: wireAuth,
+  })).commissions[0]
+  assert.equal(acceptedRow.status, 'in_progress')
+  assert.equal(acceptedRow.outcome, 'accepted')
+  assert.equal(acceptedRow.acceptance, 'accepted')
+  assert.equal(acceptedRow.reportSeq, 2)
+
+  await sendReport(receiver, agent, { outcome: 'ask', summary: '码率用 12M 吗？' })
+  assert.equal(await waitFor(async () => (await collect()).commission.question?.text === '码率用 12M 吗？'), true)
+  collected = await collect()
+  assert.equal(collected.commission.acceptance, 'accepted', 'ask after accepted keeps acceptance')
+  assert.equal(collected.commission.status, 'in_progress')
+  const answeredAgain = await publisher.tools.get('guild_append').execute({
+    commissionId, message: '12M 可以',
+  }, publisher.exec())
+  assert.equal(answeredAgain.commission.round, 1)
+  await waitFor(async () => (await collect()).commission.question === undefined)
+
+  const completed = await sendReport(receiver, agent, { summary: '全部完成' })
+  assert.equal(completed.outcome, 'completed')
+  const outcome = await withTimeout(publisher.services.jobs.settled(jobId))
+  assert.equal(outcome.status, 'completed')
+  assert.match(outcome.result, /全部完成/u)
+  assert.equal(await waitFor(async () => (await collect()).commission.status === 'completed'), true)
+  collected = await collect()
+  assert.equal(collected.commission.acceptance, 'accepted')
+  assert.equal(collected.commission.question, undefined)
+  assert.equal(collected.report.summary, '全部完成')
+})
+
+test('p2p declined forwards suggestedWorkspace and workspaceDescriptionUpdatedAt to the initiator', async t => {
+  const { receiver, publisher } = await pair(t, { publisherConfig: { pollIntervalMs: 30 } })
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'win/w-video', commission: 'x', title: '拒收',
+  }, publisher.exec())
+  const agent = receiverSession(receiver)
+  const declined = await sendReport(receiver, agent, {
+    outcome: 'declined',
+    summary: '本机没有 GPU',
+    suggestedWorkspace: 'win/w-audio',
+    workspaceDescriptionUpdatedAt: '2026-12-20T01:02:03.000Z',
+  })
+  assert.equal(declined.outcome, 'declined')
+  assert.equal(declined.suggestedWorkspace, 'win/w-audio')
+  assert.equal(declined.workspaceDescriptionUpdatedAt, '2026-12-20T01:02:03.000Z')
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
+  assert.equal(outcome.status, 'failed')
+  assert.match(outcome.detail, /没有 GPU/u)
+  assert.equal(await waitFor(async () => {
+    const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, publisher.exec())
+    return collected.commission.status === 'declined'
+  }), true)
+  const collected = await publisher.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, publisher.exec())
+  assert.equal(collected.commission.suggestedWorkspace, 'win/w-audio')
+  assert.equal(collected.commission.workspaceDescriptionUpdatedAt, '2026-12-20T01:02:03.000Z')
+  assert.ok(collected.commission.notes.some(note => /建议改投工作区：win\/w-audio/u.test(note)))
+  assert.ok(collected.commission.notes.some(note => /guild_list_workspaces/u.test(note)))
+})
+
+test('config validates descriptionUpdatedAt as a UTC ISO-8601 timestamp', () => {
+  const valid = configModule.normalizeConfig({
+    receiver: {
+      enabled: true,
+      allowedWorkspaces: [{ id: 'w', description: 'desc', descriptionUpdatedAt: '2026-12-20T00:00:00.000Z' }],
+    },
+  })
+  assert.equal(valid.receiver.allowedWorkspaces[0].descriptionUpdatedAt, '2026-12-20T00:00:00.000Z')
+  assert.equal(valid.receiverErrors.some(message => message.includes('descriptionUpdatedAt')), false)
+  const invalid = configModule.normalizeConfig({
+    receiver: {
+      enabled: true,
+      allowedWorkspaces: [{ id: 'w', description: 'desc', descriptionUpdatedAt: '2026-12-20 00:00:00' }],
+    },
+  })
+  assert.ok(invalid.receiverErrors.some(message => message.includes('descriptionUpdatedAt') && message.includes('ISO-8601')))
+})
+
+test('p2p remote report requires accepted before completed and rejects a second terminal report', async t => {
+  const { receiver, publisher } = await pair(t, { publisherConfig: { pollIntervalMs: 30 } })
+  const published = await publisher.tools.get('guild_publish_commission').execute({
+    workspace: 'win/w-video', commission: 'x', title: '顺序',
+  }, publisher.exec())
+  const agent = receiverSession(receiver)
+  await assert.rejects(
+    () => sendReport(receiver, agent, { summary: '直接完成' }),
+    /accepted.*completed|不能直接 completed/u,
+  )
+  assert.equal(
+    (await publisher.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, publisher.exec())).commission.status,
+    'in_progress',
+  )
+  assert.equal(publisher.services.jobs.get(published.commission.jobId).status, 'running')
+
+  await sendReport(receiver, agent, { outcome: 'accepted', summary: '接受' })
+  await sendReport(receiver, agent, { summary: '完成' })
+  const outcome = await withTimeout(publisher.services.jobs.settled(published.commission.jobId))
+  assert.equal(outcome.status, 'completed')
+  await assert.rejects(
+    () => sendReport(receiver, agent, { summary: '重复终态' }),
+    /已经回报过/u,
+  )
 })

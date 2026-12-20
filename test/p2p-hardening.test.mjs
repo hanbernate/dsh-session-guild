@@ -23,6 +23,8 @@ import { RemoteNodeError } from '../lib/shared/protocol.js'
 import { records } from '../lib/shared/records.js'
 import { inbox as inboxModule } from '../lib/runtime/inbox.js'
 
+const TEST_ROUTING = { reason: '测试目标：远端具备所需资源', source: 'model_inferred' }
+
 async function waitUntil(check, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
@@ -462,14 +464,14 @@ test('publish rejects files uploaded by another principal and accepts the upload
   }]
   await assert.rejects(
     () => fixture.control.acceptCommission(
-      { commissionId: 'q-blob', commission: 'job', workspace: 'w-video', files },
+      { commissionId: 'q-blob', commission: 'job', workspace: 'w-video', files, routing: TEST_ROUTING },
       { id: 'node-a', name: 'A' },
     ),
     error => error.status === 403 && error.code === 'forbidden',
   )
   assert.equal(fixture.createCount(), 0)
   const accepted = await fixture.control.acceptCommission(
-    { commissionId: 'q-blob', commission: 'job', workspace: 'w-video', files },
+    { commissionId: 'q-blob', commission: 'job', workspace: 'w-video', files, routing: TEST_ROUTING },
     { id: 'node-b', name: 'B' },
   )
   assert.equal(accepted.files.length, 1)
@@ -544,6 +546,7 @@ test('duplicate file references are deduplicated instead of reported as malforme
     commissionId: 'q-dup',
     commission: 'job',
     workspace: 'w-video',
+    routing: TEST_ROUTING,
     files: [duplicate, { ...duplicate }],
   }, { id: 'node-a', name: 'A' })
   assert.equal(accepted.files.length, 1)
@@ -555,6 +558,7 @@ test('duplicate file references are deduplicated instead of reported as malforme
       commissionId: 'q-malformed',
       commission: 'job',
       workspace: 'w-video',
+      routing: TEST_ROUTING,
       files: [{ name: 'missing location' }],
     }, { id: 'node-a', name: 'A' }),
     error => error.status === 400 && /name 和 location/.test(error.message),
@@ -625,7 +629,7 @@ test('commission status does not return an old round report after a newer round 
 test('concurrent publishes of one commission id create only one session', async t => {
   const f = await makeFixture(t, { createDelayMs: 20 })
   const principal = { id: 'node-a', name: 'A' }
-  const body = { commissionId: 'q-race', commission: 'same', workspace: 'w-video' }
+  const body = { commissionId: 'q-race', commission: 'same', workspace: 'w-video', routing: TEST_ROUTING }
   const [first, second] = await Promise.all([
     f.control.acceptCommission(body, principal),
     f.control.acceptCommission({ ...body }, principal),
@@ -637,11 +641,11 @@ test('concurrent publishes of one commission id create only one session', async 
   const raceTwo = await makeFixture(t, { createDelayMs: 10 })
   const results = await Promise.allSettled([
     raceTwo.control.acceptCommission(
-      { commissionId: 'q-race-two', commission: 'first', workspace: 'w-video' },
+      { commissionId: 'q-race-two', commission: 'first', workspace: 'w-video', routing: TEST_ROUTING },
       principal,
     ),
     raceTwo.control.acceptCommission(
-      { commissionId: 'q-race-two', commission: 'second', workspace: 'w-video' },
+      { commissionId: 'q-race-two', commission: 'second', workspace: 'w-video', routing: TEST_ROUTING },
       principal,
     ),
   ])

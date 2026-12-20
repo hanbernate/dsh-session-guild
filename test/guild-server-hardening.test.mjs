@@ -355,7 +355,7 @@ test('publish returns the cached completed state and report extra when a report 
 
   const published = await publish.publishServerCommission({
     runtime,
-    args: { workspace: 'hub/N1/w-video', commission: '实现竞态', title: '竞态' },
+    args: { workspace: 'hub/N1/w-video', commission: '实现竞态', title: '竞态', routingReason: '测试目标', routingSource: 'model_inferred' },
     exec,
     target: { peer, workspace },
   })
@@ -386,7 +386,7 @@ test('guild-server report no longer references the unused event bus', async () =
   assert.doesNotMatch(source, /\bbus\b/u)
 })
 
-test('guild-server report rejects outcomes other than completed or declined', async () => {
+test('guild-server report rejects unknown report outcomes', async () => {
   const record = {
     id: 'q-outcome',
     status: records.RECORD_STATUS.InProgress,
@@ -407,7 +407,7 @@ test('guild-server report rejects outcomes other than completed or declined', as
       () => report.reportServerCommission({ runtime, record, args: { summary: 'x', outcome }, exec }),
       error => {
         assert.match(error.message, /outcome/u)
-        assert.match(error.message, /completed.*declined/u)
+        assert.match(error.message, /ask.*accepted.*declined.*completed/u)
         return true
       },
     )

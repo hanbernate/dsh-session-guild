@@ -74,3 +74,30 @@
 [COMPATIBILITY.md](../COMPATIBILITY.md)。
 
 用户可见的后果见 [limitations.md](limitations.md)。
+
+## 协议与工具契约（0.0.3 远程委托）
+
+- **远端选目标**：`guild_publish_commission` 远端必须提供 `routingReason` 与
+  `routingSource`（`user_selected | model_inferred`，默认 `model_inferred`）；持久化在
+  `extra.routing` 并展示在接收端投递文案。没有确定性路由规则、`rule`、`confirmedByUser`
+  或 `confirmRemoteTarget` 配置；p2p / guild-server 不调用插件确认卡，`requireApproval`
+  只保留给本地实现。模型先用 `guild_list_workspaces` 与用户交互选定目标（见 `guild-workflow`）。
+- **描述时间戳**：workspace 发现/注册/`guild_list_workspaces` 行可带
+  `descriptionUpdatedAt`（UTC ISO-8601）与 `description` 并列；publish 请求不携带
+  workspace 的 `descriptionUpdatedAt`。`guild_report(declined)` 可带
+  `workspaceDescriptionUpdatedAt` 提醒发起方重新 `guild_list_workspaces`；描述写入由
+  外部描述提供方负责，本仓库只读取/透传。
+- **report 四态**：`guild_report` 的 `outcome` 为 `ask | accepted | declined | completed`。
+  `ask` 只设置待回答问题（同一时刻一个，`guild_append` 回答且不新开 round），不改变
+  委托状态或接受状态；`accepted` 把接受状态从 `pending` 改为 `accepted`（每轮最多一次）；
+  `completed`/`declined` 是终态，只有 `completed` 支持 `artifacts`/`files`，`declined` 可带
+  `suggestedWorkspace`/`workspaceDescriptionUpdatedAt`。`reportSeq` 在同一
+  `(commissionId, round)` 内单调递增，重复到达幂等，终态只成功一次；没有 `reportId`
+  或 `accept_with_conditions` / `asked` 状态。远端流程要求先 `ask` 或
+  `accepted`/`declined`，不能直接 `completed`（本地保留直接终态）。
+- **Guild Server 最小契约**：publish 携带 `routing: { reason, source }`；workspace 注册/
+  发现返回 `descriptionUpdatedAt`；`POST /commissions/{commissionId}/report` 请求体带
+  `round`/`reportSeq`/`summary` 与四态 `status`；事件/查询返回 `acceptance`、`question`
+  与最新报告字段（`status`/`outcome`/`reportSeq`/`summary`/`artifacts`/`files`/
+  `suggestedWorkspace`/`workspaceDescriptionUpdatedAt`）；不要求保存完整历史报告列表。
+  本仓库只定义客户端/类型/协议文档与 mock 契约，未实现独立 Guild Server 服务。

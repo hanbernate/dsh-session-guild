@@ -13,7 +13,7 @@
 | `guild_collect` | commissionClient | `apply` 时注册 | 按 `commissionId` 不等待地读取一条委托的回报（含重启/远端离线后的对账） |
 | `guild_append` | commissionClient | `apply` 时注册 | 投递追加指令（本机或远端）；已完成时开下一轮并登记新的回报任务 |
 | `guild_resume` | commissionClient | `apply` 时注册 | 用户要求后恢复/唤醒 commissionSession（本机或远端；显式指定 commissionIds 时含已结委托，供追加） |
-| `guild_report` | commissionAgent | `apply` 时注册 | 回报本轮摘要/拒绝与产物：结算该轮的后台任务或写入远端报告，并把该轮置为 completed/declined |
+| `guild_report` | commissionAgent | `apply` 时注册 | 轮内事件（`ask`/`accepted`）与终态（`declined`/`completed`）回报：终态结算该轮后台任务/写入远端报告；`declined` 可带拒绝反馈 |
 
 7 个 Guild 工具都在 `apply` 时无条件注册。每个工具在执行时探测自己需要的
 Session 服务：没有 `sessionController` 的 profile 上，工作区发现照常可用，
@@ -36,7 +36,7 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 ## `guild_list_workspaces`
 
 - 输入：可选的 `group`（guild-server 节点组过滤；直连节点没有组，不受影响）。
-- 输出：`{ workspaces: [{ id, title, description?, path?, current, implementation, node?, routingId? }], nodes?: [{ id, name, url, groups?, implementation }], implementations?: [{ implementation, kind }], localError? }`。远端 p2p/Guild Server 行带 `description`（来自所属接收端 `receiver.allowedWorkspaces` 的 `{ id, description }` 条目）；本地行不带 `description`，本机 LLM 可直接查看工作区内的 README。guild-server 行还可能带 `routingId`（server 的节点限定路由键，例如 `N1/main`）。
+- 输出：`{ workspaces: [{ id, title, description?, descriptionUpdatedAt?, path?, current, implementation, node?, routingId? }], nodes?: [{ id, name, url, groups?, implementation }], implementations?: [{ implementation, kind }], localError? }`。远端 p2p/Guild Server 行带 `description` 与可选 `descriptionUpdatedAt`（UTC ISO-8601；来自所属接收端 `receiver.allowedWorkspaces` 的 `{ id, description, descriptionUpdatedAt? }` 条目或描述提供方放在 workspace 描述符上的字段）；本地行只在描述提供方提供时透传这些字段。guild-server 行还可能带 `routingId`（server 的节点限定路由键，例如 `N1/main`）。描述写入由外部描述提供方负责，本插件不新增描述编辑工具。
   `implementation` 引用 implementations 中的条目，`node` 引用 nodes 中的条目；workspace 行不再重复节点的名称等描述信息或 implementation 的元数据。`implementations` 只列出完成本次发现的实现，`nodes` 只列出可达的节点。不可用的实现或节点直接省略，不返回状态字段。
 - 本机项 `current` 会在解析 symlink 后比较工作区路径与调用会话的目录。目录优先来自
   `workingDirectory.get`，不可用时退回会话头里的 cwd。
@@ -58,7 +58,8 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 - 输入：`implementation`（可选，已安装实现的 label，默认 `local`；内置值为 `local` / `p2p` / `guild-server`）、`workspace`（必填）、`commission`（必填）、`title`（必填）、`sandboxPermission`（可选）、
   `provider` / `model` / `reasoningEffort`（可选，仅本地委托的模型选择）、`files`
   （可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）、`group`
-  （可选 ACL 组）、`access`（可选 ACL 模式）。`commission` 是
+  （可选 ACL 组）、`access`（可选 ACL 模式）、`routingReason`（远端必填；为什么投递到该用户机/工作区，本地可选）、
+  `routingSource`（可选，`user_selected | model_inferred`，默认 `model_inferred`；没有 `rule`/`confirmedByUser`）。`commission` 是
   目标与验收标准，不应包含执行计划；回报纪律需要时直接写进 `commission`，插件不追加。
   `title` 是这次委托的名字：commissionSession 在侧边栏里用它、`guild_list_commissions`
   也用它作为条目名，所以写成短标题（几个词，中文约 12 字以内），不要句子、不要复述需求、
@@ -70,15 +71,19 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   绝对路径。找不到时错误信息会列出可用工作区。
 - **跨机实现**：`implementation` 默认 `local`；要跨机必须显式 `implementation: "p2p"` 或
   `"guild-server"`（或第三方实现的 label），此时 `workspace` 可写该实现接受的工作区 ref。
-  远端权限语义见下一条和 [docs/remote.md](../remote.md)。
+  远端必须提供 `routingReason` 与 `routingSource`（枚举 `user_selected | model_inferred`，默认
+  `model_inferred`）；路由保存在记录 `extra.routing = { reason, source }` 并展示在接收端投递文案。
+  远端发布不调用插件审批卡（`confirmPublishCommission` / `requireApproval` 只保留本地实现），目标由模型先用
+  `guild_list_workspaces` 与用户交互选定。远端权限语义见下一条和 [docs/remote.md](../remote.md)。
 - 允许当前工作区：目标就是调用方所在工作区时，在同一个工作区里新开一个与调用方并列的
   子会话，用来承接长任务、让主会话只留下目标和结果。子会话共用同一份 checkout，插件
   不做文件级冲突检测。
 - 只拒绝空委托；文本长度不设上限，由模型自行决定。
 - **工具结果（给 commissionClient）**：`{ commission }`。`commission` 是公开的 `Commission`
-  快照：必有 `commissionId`、`title`、`workspace`、`status`、`round`；可选 `implementation`、
-  `sandboxPermission`、`files`、`jobId`、`delivery`、`archived`、`running`、
-  `notes` 与 `extra`。`notes` 是字符串数组；`files` 是文件引用数组（名字、可选大小/摘要与一个
+  快照：必有 `commissionId`、`title`、`workspace`、`status`、`round`；可选 `acceptance`
+  （`pending | accepted`）、`question`（待回答问题 `{ text, askedAt }`）、`suggestedWorkspace`、
+  `workspaceDescriptionUpdatedAt`、`implementation`、`sandboxPermission`、`files`、`jobId`、
+  `delivery`、`archived`、`running`、`notes` 与 `extra`。`notes` 是字符串数组；`files` 是文件引用数组（名字、可选大小/摘要与一个
   `location`）；`location` 只有一个：`{ protocol, extra? }`，协议特有数据全部放在
   `location.extra`，工具不校验其内部结构。
   `status`、`round` 现在是发布结果的字段；幂等重放的状态写在 `notes` 里。
@@ -221,18 +226,22 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 
 ## `guild_report`
 
-- 输入：`summary`（必填，不能为空）、`outcome`（可选，`completed`/`declined`，默认
-  `completed`）、`artifacts`（可选，`[{ path, description? }]`，路径元数据）、
-  `files`（可选，绝对路径清单）。插件为每个文件导出一个位置引用
+- 输入：`summary`（必填，不能为空）、`outcome`（可选，`ask`/`accepted`/`declined`/`completed`，默认
+  `completed`）、`artifacts`（可选，`[{ path, description? }]`，路径元数据，仅 `completed` 支持）、
+  `files`（可选，绝对路径清单，仅 `completed` 支持）、`suggestedWorkspace`（仅 `declined`，与 publish 兼容的
+  workspace ref）、`workspaceDescriptionUpdatedAt`（仅 `declined`，UTC ISO-8601，仅确实更新本机描述时填）。插件为每个文件导出一个位置引用
   `{ name, bytes?, sha256?, location: { protocol, extra? } }`；工具载荷只带位置，不带字节。
   不同 protocol 由对应实现负责把字节放到可拉取的位置；接收方收到位置后按协议主动拉取。
   `location.extra` 由协议实现定义，工具不校验。
-- 输出是 agent 侧的动作回执：`{ delivered, delivery, settled, to, commissionId, round, outcome,
-  note?, files?, artifacts? }`，不是 `Commission`，也不包在 `{ commission }` 里；`note`
-  仍是单个字符串。工具结果是该对象的 JSON；`guild.report` 持久化记录块由 `projectContent`
-  追加在结果之后。远端 `artifacts` 存在时，JSON 前会带一条“文件未跨机传输”的提示文本块。
+- 输出是 agent 侧的动作回执：`{ delivered, delivery, settled, to, commissionId, round, reportSeq?, outcome,
+  note?, files?, artifacts?, suggestedWorkspace?, workspaceDescriptionUpdatedAt? }`，不是 `Commission`，也不包在 `{ commission }` 里；`note`
+  仍是单个字符串。工具结果是该对象的 JSON；`guild.report` 持久化记录块（含 `outcome`/`reportSeq`/`summary`/`askedAt`/`artifacts`/`files`/拒绝反馈字段）由 `projectContent` 追加在结果之后。远端 `artifacts` 存在时，JSON 前会带一条“文件未跨机传输”的提示文本块。
 - 只有收到过委托的 commissionSession 可以回报。
-- **一轮一次**：同一轮重复回报会被拒绝。`guild_append` 开的下一轮可以再报一次。
+- **轮内事件与终态**：`ask` 只设置一个待回答问题（同一时刻一个，回答由 `guild_append` 投递且不新开 round），
+  不改变委托状态/接受状态、不结算 job；`accepted` 把接受状态从 `pending` 改为 `accepted`（每轮最多一次，可在
+  `ask` 前后，不结算）；`declined`/`completed` 是终态，同一轮重复终态会被拒绝，终态只成功一次。远端流程
+  要求评估后先 `ask` 或 `accepted`/`declined`，不能直接 `completed`（本地保留直接终态）。每轮内 `reportSeq`
+  单调递增，同一 `(commissionId, round, reportSeq)` 幂等；不新增 `reportId`。
 - **按委托正文的回报要求执行。** 如果 `commission` 要求先给用户确认，就把摘要与待确认事项
   发在 commissionSession 里，问用户是否发送并等回答，确认后再调用；如果正文没有要求，直接回报。
   回报结算本轮且不可重发（commissionClient 要 `guild_append` 才开下一轮）：晚报只多一个往返，
@@ -262,14 +271,16 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   `guild.report` 块与内存 cache，由 commissionClient 轮询取回（Guild Server 侧由 server 推 SSE）。commissionClient
   从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
 - `outcome: "declined"` 是接收方拒绝委托的唯一表达：同一轮关闭为 `declined`，commissionClient
-  的回报任务以失败结算并带原因；不需要 `guild_decline_commission` 之类的专用工具。
+  的回报任务以失败结算并带原因；可带 `suggestedWorkspace` 与 `workspaceDescriptionUpdatedAt`；
+  不需要 `guild_decline_commission` 之类的专用工具。
 
 ## `guild_collect`
 
 - 输入：`commissionId`（必填）。返回 `{ commission, report? }`；`commission` 是与其它工具相同的
   `Commission` 结构，不再返回数组。
 - 回报内容放在可选的 `report` 字段里，结构与其它地方的 report 值一致：
-  `{ commissionId, round, outcome, summary?, artifacts?, files? }`。
+  `{ commissionId, round, outcome, summary?, artifacts?, files? }`（`report` 只在终态返回；非终态的
+  `acceptance` 与待回答 `question` 在 `commission` 视图里，且 `guild_list_commissions` 同样反映）。
 - 远端节点的 `report` 带 `artifacts` 时，结果 JSON 前会带一条“文件未跨机传输”的提示文本块。
 - 不等待、不轮询、不开启 turn：`completed`/`declined` 带 `report`，`in_progress` 表示
   本轮回报还没到；commissionSession 在执行或等确认时也是 `in_progress`，这是正常状态，不是失败。
@@ -277,7 +288,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   `completed`，而是返回说明性 `notes`。
 - 报告来源按顺序：内存 cache（`guild_report` 写入）→ live commissionSession 的派生消息 →
   冷读 commissionSession 的历史页（`sessionController.events`，找 `guild.report` 块，并从块里恢复
-  `round`/`outcome`/`summary`/`artifacts`/`files`）。
+  `round`/`outcome`/`reportSeq`/`summary`/`artifacts`/`files` 与拒绝反馈字段）。
 - 记录已 `completed` 但本轮回报任务仍处 `running`（HMR 热重载或替换 `jobs` 服务后丢失结算句柄的僵尸任务）
   时，`notes` 会点名该任务并给出清理动作：`job_kill` 释放名额——它只结算任务本身，
   不会改动这条已完成的委托记录。

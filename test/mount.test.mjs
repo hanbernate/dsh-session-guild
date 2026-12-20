@@ -349,6 +349,7 @@ test('a publish result exposes only the public Commission and unknown implementa
   assert.deepEqual(Object.keys(published).sort(), ['commission'])
   const commission = published.commission
   assert.deepEqual(Object.keys(commission).sort(), [
+    'acceptance',
     'commissionId',
     'delivery',
     'implementation',
@@ -363,6 +364,7 @@ test('a publish result exposes only the public Commission and unknown implementa
   assert.equal(commission.title, 'x')
   assert.equal(commission.workspace, 'beta')
   assert.equal(commission.status, 'in_progress')
+  assert.equal(commission.acceptance, 'pending')
   assert.equal(commission.round, 1)
   assert.equal(commission.delivery, 'prompt')
   assert.equal(commission.sandboxPermission, 'read-only')
@@ -384,6 +386,7 @@ test('a publish result exposes only the public Commission and unknown implementa
   assert.deepEqual(tool.output.schema.required, ['commission'])
   const commissionSchema = tool.output.schema.properties.commission
   assert.deepEqual(Object.keys(commissionSchema.properties).sort(), [
+    'acceptance',
     'archived',
     'commissionId',
     'delivery',
@@ -392,12 +395,15 @@ test('a publish result exposes only the public Commission and unknown implementa
     'implementation',
     'jobId',
     'notes',
+    'question',
     'round',
     'running',
     'sandboxPermission',
     'status',
+    'suggestedWorkspace',
     'title',
     'workspace',
+    'workspaceDescriptionUpdatedAt',
   ])
   assert.deepEqual(commissionSchema.required, ['commissionId', 'title', 'workspace', 'status', 'round'])
   assert.equal(commissionSchema.additionalProperties, false)

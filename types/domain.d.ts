@@ -72,7 +72,7 @@ export type CommissionStatus =
   | 'unknown'
 
 export type DeliveryMode = 'job' | 'prompt' | 'remote'
-export type ReportOutcome = 'completed' | 'declined'
+export type ReportOutcome = 'ask' | 'accepted' | 'declined' | 'completed'
 export type RecordKind = 'guild.commission' | 'guild.report'
 export type RemoteErrorCode =
   | 'unreachable'
@@ -134,10 +134,14 @@ export interface GuildReportBlock {
   to?: string
   implementation?: string
   round?: number
+  reportSeq?: number
   outcome?: ReportOutcome
   summary?: string
+  askedAt?: number
   artifacts?: GuildArtifact[]
   files?: FileRef[]
+  suggestedWorkspace?: string
+  workspaceDescriptionUpdatedAt?: string
   extra?: Record<string, unknown>
   [key: string]: unknown
 }
@@ -162,8 +166,13 @@ export interface CommissionRecord {
   delivery?: DeliveryMode
   jobId?: string
   round?: number
+  reportSeq?: number
+  acceptance?: 'pending' | 'accepted'
+  question?: { text: string; askedAt: number }
   outcome?: ReportOutcome
   summary?: string
+  suggestedWorkspace?: string
+  workspaceDescriptionUpdatedAt?: string
   artifacts?: GuildArtifact[]
   files?: FileRef[]
   extra?: Record<string, unknown>
@@ -193,6 +202,10 @@ export interface CommissionView {
   workspace: string
   status: CommissionStatus
   round: number
+  acceptance?: 'pending' | 'accepted'
+  question?: { text: string; askedAt: number }
+  suggestedWorkspace?: string
+  workspaceDescriptionUpdatedAt?: string
   implementation?: string
   sandboxPermission?: string
   files?: FileRef[]
@@ -249,6 +262,8 @@ export interface PublishArgs {
   reasoningEffort?: string
   group?: string
   access?: string
+  routingReason?: string
+  routingSource?: 'user_selected' | 'model_inferred'
 }
 
 export interface AppendArgs {
@@ -262,6 +277,8 @@ export interface ReportArgs {
   outcome?: ReportOutcome
   files?: string[]
   artifacts?: Array<{ path: string; description?: string }>
+  suggestedWorkspace?: string
+  workspaceDescriptionUpdatedAt?: string
 }
 
 export interface ResumeArgs {
@@ -296,7 +313,10 @@ export interface ReportReceipt {
   to: string
   commissionId: string
   round: number
+  reportSeq?: number
   outcome: ReportOutcome
+  suggestedWorkspace?: string
+  workspaceDescriptionUpdatedAt?: string
   jobId?: string
   note?: string
   files?: FileRef[]
@@ -325,6 +345,7 @@ export interface WorkspaceDiscoveryRow {
   id?: string
   title?: string
   description?: string
+  descriptionUpdatedAt?: string
   path?: string
   current?: boolean
   node?: string
@@ -620,6 +641,7 @@ export interface NormalizedTarget {
 export interface AllowedWorkspace {
   id?: string
   description?: string
+  descriptionUpdatedAt?: string
   [key: string]: unknown
 }
 
@@ -721,6 +743,9 @@ export interface RemoteReportExtension {
 
 export interface RemoteExtra {
   remote?: RemoteInfo
+  group?: string
+  access?: string
+  routing?: { reason: string; source: 'user_selected' | 'model_inferred' }
   runtime?: RemoteRuntime
   report?: RemoteReportExtension
   [key: string]: unknown
@@ -757,7 +782,12 @@ export interface RemoteStatusPayload {
   status?: string
   outcome?: string
   round?: unknown
+  reportSeq?: unknown
+  acceptance?: unknown
+  question?: unknown
   summary?: unknown
+  suggestedWorkspace?: unknown
+  workspaceDescriptionUpdatedAt?: unknown
   artifacts?: unknown
   files?: unknown
   group?: unknown

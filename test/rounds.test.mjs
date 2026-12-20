@@ -970,3 +970,123 @@ test('G5: prompt-delivery completion is rebuilt from the per-round request id', 
   assert.equal(record.round, 2)
   assert.equal(record.summary, '第二轮')
 })
+
+async function settledSoon(f, jobId) {
+  let settled = false
+  f.services.jobs.settled(jobId).then(() => { settled = true }, () => { settled = true })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  return settled
+}
+
+test('local report ask/accepted are in-round events; append answers without a new round; completed settles once', async () => {
+  const f = fixture()
+  const publish = f.tools.get('guild_publish_commission')
+  const report = f.tools.get('guild_report')
+  const append = f.tools.get('guild_append')
+  const list = f.tools.get('guild_list_commissions')
+  const collect = f.tools.get('guild_collect')
+  const published = await publish.execute(publishArgs, f.clientExec())
+  const commissionId = published.commission.commissionId
+  const jobId = published.commission.jobId
+
+  const asked = await report.execute({ outcome: 'ask', summary: '要保留 4K 吗？' }, f.agentExec())
+  assert.equal(asked.outcome, 'ask')
+  assert.equal(asked.settled, false)
+  assert.equal(await settledSoon(f, jobId), false, 'ask does not settle the report job')
+  const askedView = (await list.execute({}, f.clientExec())).commissions[0]
+  assert.equal(askedView.status, 'in_progress')
+  assert.equal(askedView.acceptance, 'pending')
+  assert.equal(askedView.question.text, '要保留 4K 吗？')
+  assert.equal(typeof askedView.question.askedAt, 'number')
+  const askPrompt = f.prompts.at(-1)
+  assert.equal(askPrompt.sessionId, 'S1')
+  assert.match(String(askPrompt.requestId), /^report-event:/u)
+  assert.equal(recordsOf(askPrompt).find(record => record.kind === 'guild.report').outcome, 'ask')
+  assert.equal((await collect.execute({ commissionId }, f.clientExec())).report, undefined)
+
+  await assert.rejects(
+    () => report.execute({ outcome: 'ask', summary: '第二个问题' }, f.agentExec()),
+    /待回答问题/u,
+  )
+
+  const answered = await append.execute({ commissionId, message: '保留 4K' }, f.clientExec())
+  assert.equal(answered.delivered, true)
+  assert.equal(answered.commission.round, 1)
+  assert.equal(answered.commission.jobId, undefined, 'answering a question does not register a new job')
+  assert.match(f.prompts.at(-1).content[0].text, /保留 4K/u)
+  const afterAnswer = (await list.execute({}, f.clientExec())).commissions[0]
+  assert.equal(afterAnswer.status, 'in_progress')
+  assert.equal(afterAnswer.question, undefined, 'append clears the pending question')
+  assert.equal(afterAnswer.acceptance, 'pending')
+
+  const accepted = await report.execute({ outcome: 'accepted', summary: '已接受本轮' }, f.agentExec())
+  assert.equal(accepted.outcome, 'accepted')
+  assert.equal(accepted.settled, false)
+  assert.equal(await settledSoon(f, jobId), false, 'accepted does not settle the report job')
+  const acceptedView = (await list.execute({}, f.clientExec())).commissions[0]
+  assert.equal(acceptedView.status, 'in_progress')
+  assert.equal(acceptedView.acceptance, 'accepted')
+  await assert.rejects(
+    () => report.execute({ outcome: 'accepted', summary: '再次接受' }, f.agentExec()),
+    /accepted 每轮最多一次/u,
+  )
+
+  await report.execute({ outcome: 'ask', summary: 'accepted 之后仍可问' }, f.agentExec())
+  const lateQuestion = (await list.execute({}, f.clientExec())).commissions[0]
+  assert.equal(lateQuestion.acceptance, 'accepted')
+  assert.equal(lateQuestion.question.text, 'accepted 之后仍可问')
+  await append.execute({ commissionId, message: '可以' }, f.clientExec())
+  const cleared = (await list.execute({}, f.clientExec())).commissions[0]
+  assert.equal(cleared.question, undefined)
+  assert.equal(cleared.acceptance, 'accepted')
+  assert.equal(cleared.round, 1, 'answering stays in the same round')
+
+  const done = await report.execute({ summary: '全部完成' }, f.agentExec())
+  assert.equal(done.outcome, 'completed')
+  assert.equal(done.settled, true)
+  assert.deepEqual(await f.services.jobs.settled(jobId), {
+    status: 'completed',
+    result: '全部完成',
+    detail: '由 S2 回报',
+  })
+  const completedView = (await list.execute({}, f.clientExec())).commissions[0]
+  assert.equal(completedView.status, 'completed')
+  assert.equal(completedView.acceptance, 'accepted')
+  assert.equal(completedView.question, undefined)
+  await assert.rejects(
+    () => report.execute({ summary: '重复终态' }, f.agentExec()),
+    /已经回报过/u,
+  )
+})
+
+test('local declined carries suggestedWorkspace and workspaceDescriptionUpdatedAt and validates the timestamp', async () => {
+  const f = fixture()
+  const publish = f.tools.get('guild_publish_commission')
+  const report = f.tools.get('guild_report')
+  const list = f.tools.get('guild_list_commissions')
+  const published = await publish.execute(publishArgs, f.clientExec())
+  await assert.rejects(
+    () => report.execute({
+      outcome: 'declined',
+      summary: '没有 GPU',
+      workspaceDescriptionUpdatedAt: 'not-a-timestamp',
+    }, f.agentExec()),
+    /workspaceDescriptionUpdatedAt/u,
+  )
+  const declined = await report.execute({
+    outcome: 'declined',
+    summary: '没有 GPU',
+    suggestedWorkspace: 'winbox/w-audio',
+    workspaceDescriptionUpdatedAt: '2026-12-20T00:00:00.000Z',
+  }, f.agentExec())
+  assert.equal(declined.outcome, 'declined')
+  assert.equal(declined.suggestedWorkspace, 'winbox/w-audio')
+  assert.equal(declined.workspaceDescriptionUpdatedAt, '2026-12-20T00:00:00.000Z')
+  const view = (await list.execute({}, f.clientExec())).commissions[0]
+  assert.equal(view.status, 'declined')
+  assert.equal(view.suggestedWorkspace, 'winbox/w-audio')
+  assert.equal(view.workspaceDescriptionUpdatedAt, '2026-12-20T00:00:00.000Z')
+  assert.ok(view.notes.some(note => /建议改投工作区：winbox\/w-audio/u.test(note)))
+  assert.ok(view.notes.some(note => /guild_list_workspaces/u.test(note)))
+  assert.equal(view.commissionId, published.commission.commissionId)
+})

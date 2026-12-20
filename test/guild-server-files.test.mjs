@@ -17,6 +17,8 @@ import { apply } from '../index.js'
 import { keys } from '../lib/shared/keys.js'
 import { guildServerClient } from '../lib/guild-server/client.js'
 
+const TEST_ROUTING = { reason: '测试目标：远端具备所需资源', source: 'model_inferred' }
+
 const PRESET_SPECS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
   'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
@@ -77,7 +79,12 @@ function makeCtx(services) {
         // defaults to local, so every call names the module under test.
         tools.set(definition.name, definition.name !== 'guild_publish_commission' ? definition : {
           ...definition,
-          execute: (args, exec) => definition.execute({ implementation: 'guild-server', ...args }, exec),
+          execute: (args, exec) => definition.execute({
+            implementation: 'guild-server',
+            routingReason: TEST_ROUTING.reason,
+            routingSource: TEST_ROUTING.source,
+            ...args,
+          }, exec),
         })
         return () => { tools.delete(definition.name) }
       },
@@ -460,7 +467,7 @@ function authFor(identity, nodeId) {
   }
 }
 
-async function runReport(fixture, sessionId, args) {
+async function sendReport(fixture, sessionId, args) {
   const session = fixture.sessions.get(sessionId)
   const tool = fixture.tools.get('guild_report')
   const value = await tool.execute(args, fixture.exec(sessionId))
@@ -472,6 +479,18 @@ async function runReport(fixture, sessionId, args) {
     content,
   })
   return value
+}
+
+async function runReport(fixture, sessionId, args) {
+  const outcome = args?.outcome ?? 'completed'
+  if (outcome === 'completed') {
+    try {
+      await sendReport(fixture, sessionId, { outcome: 'accepted', summary: '已接受本轮委托' })
+    } catch (error) {
+      if (!/accepted|已经回报过/u.test(String(error?.message))) throw error
+    }
+  }
+  return sendReport(fixture, sessionId, args)
 }
 
 /** Shared teardown for one plugin fixture plus one hub. */
@@ -506,7 +525,11 @@ test('every SSE ready reports the full filtered workspace set with signed header
         tempDir: join(tmp, 'tmp-files'),
         // Only w-a and w-c are exposed; w-b and w-d must never be sent.
         allowedWorkspaces: [
-          { id: 'w-a', description: 'A workspace' },
+          {
+            id: 'w-a',
+            description: 'A workspace',
+            descriptionUpdatedAt: '2026-12-20T00:00:00.000Z',
+          },
           { id: 'w-c', description: 'C workspace' },
         ],
       },
@@ -531,8 +554,13 @@ test('every SSE ready reports the full filtered workspace set with signed header
   assert.match(first.headers['x-guild-auth'], /^[A-Z]+\..+\.[A-Za-z0-9_-]{43}\.\d+$/u)
   assert.match(first.headers['x-guild-signature'], /^[A-Za-z0-9_-]+$/u)
   assert.deepEqual(first.body, {
-    workspaces: [{ id: 'w-a', title: 'A', description: 'A workspace' }],
-  }, 'no paths, filtered by allowedWorkspaces')
+    workspaces: [{
+      id: 'w-a',
+      title: 'A',
+      description: 'A workspace',
+      descriptionUpdatedAt: '2026-12-20T00:00:00.000Z',
+    }],
+  }, 'no paths, filtered by allowedWorkspaces; descriptionUpdatedAt is reported when present')
 
   // A workspace change is re-reported on the next ready. The full set is
   // replaced, not merged: w-a is gone and only the newly exposed w-c is sent.
@@ -705,6 +733,7 @@ test('commission.assigned pulls files before acceptCommission, and a failed pull
 
   hub.push({
     type: 'commission.assigned',
+    routing: TEST_ROUTING,
     commissionId: 'q-with-file',
     workspace: 'w-video',
     title: '带附件委托',
@@ -732,6 +761,7 @@ test('commission.assigned pulls files before acceptCommission, and a failed pull
   const missing = sha256(Buffer.from('missing-spec'))
   hub.push({
     type: 'commission.assigned',
+    routing: TEST_ROUTING,
     commissionId: 'q-missing-file',
     workspace: 'w-video',
     title: '附件不可用',
@@ -781,6 +811,7 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
 
   hub.push({
     type: 'commission.assigned',
+    routing: TEST_ROUTING,
     commissionId: 'q-report-file',
     workspace: 'w-video',
     title: '回报附件',
@@ -798,13 +829,13 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
     artifacts: [{ path: artifact }],
     files: [artifact],
   })
-  assert.equal(await waitFor(() => hub.reports.length === 1), true)
+  assert.equal(await waitFor(() => hub.reports.length === 2), true)
   assert.equal(hub.uploads.length, 1, 'the report uploads the file first')
-  assert.equal(hub.timeline.indexOf('upload') < hub.timeline.indexOf('report'), true)
+  assert.equal(hub.timeline.indexOf('upload') < hub.timeline.lastIndexOf('report'), true)
   const upload = hub.uploads[0]
   assert.equal(upload.headers['content-type'], 'application/octet-stream')
   assert.equal(upload.headers['x-guild-node'], 'win')
-  const descriptor = hub.reports[0].body.files[0]
+  const descriptor = hub.reports[1].body.files[0]
   assert.deepEqual(descriptor, {
     name: 'out.bin',
     bytes: Buffer.byteLength('report-bytes'),
@@ -814,7 +845,8 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
       extra: { digest: `sha256:${createHash('sha256').update('report-bytes').digest('hex')}` },
     },
   })
-  assert.equal(hub.reports[0].body.status, 'completed')
+  assert.equal(hub.reports[0].body.status, 'accepted')
+  assert.equal(hub.reports[1].body.status, 'completed')
   assert.equal(reported.files[0].location.extra.digest, descriptor.location.extra.digest)
 
   // A failed upload throws before the report: the commission stays in_progress
@@ -849,6 +881,7 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
   assert.equal(await waitFor(() => failing.readyCount === 1), true)
   failing.push({
     type: 'commission.assigned',
+    routing: TEST_ROUTING,
     commissionId: 'q-report-fail',
     workspace: 'w-video',
     title: '回报失败',
@@ -864,7 +897,8 @@ test('guild_report uploads files before reporting and refuses to downgrade a fai
     () => runReport(other, 'R1', { summary: '完成', files: [file2] }),
     /上传.*失败|blob store down/u,
   )
-  assert.equal(failing.reports.length, 0, 'no report is sent when its files did not upload')
+  assert.equal(failing.reports.length, 1, 'only the accepted event is sent when the completed report files did not upload')
+  assert.equal(failing.reports[0].body.status, 'accepted')
   assert.equal(failing.uploadHits, 3, 'the upload is retried three times')
 })
 
@@ -995,10 +1029,9 @@ test('commission.reported files are pulled into the client session; a permanent 
     artifacts: [],
     files: [],
   })
-  assert.equal(await waitFor(async () => {
-    const collected = await publisher.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, publisher.exec())
-    return collected.report?.summary === '第二次回报（无附件）'
-  }), true, 'the repeated report is applied')
+  await new Promise(resolve => setTimeout(resolve, 60))
+  const repeated = await publisher.tools.get('guild_collect').execute({ commissionId: second.commission.commissionId }, publisher.exec())
+  assert.equal(repeated.report?.summary, '回报到了但附件没了', 'a repeated terminal event is idempotent and cannot overwrite the first terminal report')
   assert.equal(hub.blobHits, hitsBefore, 'cleared pending descriptors are not retried')
 })
 
@@ -1142,4 +1175,117 @@ test('a guild-server report result is used verbatim from the implementation extr
   assert.equal(outcome.result, serverText, 'the implementation result is passed through without plugin composition')
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId }, publisher.exec())
   assert.equal(collected.report.summary, '模型摘要不应覆盖实现结果')
+})
+
+
+test('guild-server report sends ask/accepted with reportSeq and no files, then completed, and declined feedback', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'guild-report-events-'))
+  const hub = createHub()
+  const port = await hub.listen()
+  const fixture = makeFixture({
+    config: {
+      receiver: {
+        enabled: true,
+        nodeId: 'win',
+        nodeName: '渲染机',
+        privateKeyFile: join(tmp, 'win.pem'),
+        ledgerFile: join(tmp, 'ledger.json'),
+        blobDir: join(tmp, 'blobs'),
+        tempDir: join(tmp, 'tmp-files'),
+      },
+      guildServer: [{
+        id: 'hub',
+        name: 'Hub',
+        url: `http://127.0.0.1:${port}`,
+        path: '/guild-remote/v1',
+        timeoutMs: 2000,
+        reconnectMinMs: 50,
+        reconnectMaxMs: 100,
+      }],
+    },
+    workspaces: [{ id: 'w-video', title: 'video', path: '/ws/video' }],
+  })
+  cleanup(t, { fixtures: [fixture], hub })
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  assert.equal(await waitFor(() => hub.readyCount === 1), true)
+  hub.push({
+    type: 'commission.assigned',
+    routing: TEST_ROUTING,
+    commissionId: 'q-events',
+    workspace: 'w-video',
+    title: '事件委托',
+    commission: 'x',
+    client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
+    guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
+    files: [],
+  })
+  assert.equal(await waitFor(() => fixture.created.length === 1), true)
+
+  const asked = await runReport(fixture, 'R1', { outcome: 'ask', summary: '是否保留 4K？' })
+  assert.equal(asked.outcome, 'ask')
+  assert.equal(asked.settled, false)
+  assert.equal(await waitFor(() => hub.reports.length === 1), true)
+  assert.deepEqual(hub.reports[0].body, {
+    round: 1,
+    reportSeq: 1,
+    status: 'ask',
+    summary: '是否保留 4K？',
+  })
+  await assert.rejects(
+    () => runReport(fixture, 'R1', { outcome: 'ask', summary: '再问一次' }),
+    /待回答问题/u,
+  )
+
+  const accepted = await runReport(fixture, 'R1', { outcome: 'accepted', summary: '接受本轮' })
+  assert.equal(accepted.outcome, 'accepted')
+  assert.equal(accepted.settled, false)
+  assert.equal(await waitFor(() => hub.reports.length === 2), true)
+  assert.deepEqual(hub.reports[1].body, {
+    round: 1,
+    reportSeq: 2,
+    status: 'accepted',
+    summary: '接受本轮',
+  })
+  await assert.rejects(
+    () => runReport(fixture, 'R1', { outcome: 'accepted', summary: '再次接受' }),
+    /accepted 每轮最多一次/u,
+  )
+
+  const completed = await runReport(fixture, 'R1', { summary: '完成' })
+  assert.equal(completed.outcome, 'completed')
+  assert.equal(await waitFor(() => hub.reports.length === 3), true)
+  assert.equal(hub.reports[2].body.status, 'completed')
+  assert.equal(hub.reports[2].body.reportSeq, 3)
+  assert.equal(hub.reports[2].body.summary, '完成')
+
+  hub.push({
+    type: 'commission.assigned',
+    routing: TEST_ROUTING,
+    commissionId: 'q-declined-events',
+    workspace: 'w-video',
+    title: '拒收事件',
+    commission: 'y',
+    client: { nodeId: 'linux', nodeName: '开发机', sessionId: 'C1' },
+    guild: { nodeId: 'guild-hub', nodeName: 'Hub' },
+    files: [],
+  })
+  assert.equal(await waitFor(() => fixture.created.length === 2), true)
+  const declined = await runReport(fixture, 'R2', {
+    outcome: 'declined',
+    summary: '没有 GPU',
+    suggestedWorkspace: 'winbox/w-audio',
+    workspaceDescriptionUpdatedAt: '2026-12-20T01:02:03.000Z',
+  })
+  assert.equal(declined.outcome, 'declined')
+  assert.equal(declined.suggestedWorkspace, 'winbox/w-audio')
+  assert.equal(declined.workspaceDescriptionUpdatedAt, '2026-12-20T01:02:03.000Z')
+  assert.equal(await waitFor(() => hub.reports.length === 4), true)
+  assert.deepEqual(hub.reports[3].body, {
+    round: 1,
+    reportSeq: 1,
+    status: 'declined',
+    summary: '没有 GPU',
+    suggestedWorkspace: 'winbox/w-audio',
+    workspaceDescriptionUpdatedAt: '2026-12-20T01:02:03.000Z',
+  })
 })

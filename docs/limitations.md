@@ -5,14 +5,14 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 委托状态
 
-- 只有 commissionSession 调用 `guild_report`，委托才会变为 `completed`。空闲、等用户确认、
-  等权限、turn 被暂停、turn 被中断、commissionSession 被归档，
-  都不算完成。
+- 只有 commissionSession 调用 `guild_report`，委托才会变为终态 `completed`/`declined`；`ask`/`accepted` 只是轮内事件，不改变委托状态、不结算 job（空闲、等用户确认、
+  等权限、turn 被暂停、turn 被中断、commissionSession 被归档，都不算完成）。
 - commissionSession 做完了但没有回报，委托会一直是 `in_progress`。
 - 投递失败会把 cache 记录置为 `failed`；重启后失败记录不会重建。commissionSession 执行过程
   中的报错不会反映到委托状态，需要 commissionSession 自己回报。
-- **一轮只能回报一次。** 同一轮重复回报被拒绝。`guild_append` 在 `in_progress` 时只
-  steering（不新开任务、轮次不变）；在 `completed` 时开下一轮并登记新的回报任务，所以
+- **一轮只有一个终态回报。** 同一轮重复终态回报被拒绝；`ask`/`accepted` 是轮内事件（不结算，回答由
+  `guild_append` 进行，不新开 round）。`guild_append` 在 `in_progress` 时只
+  steering（不新开任务、轮次不变，同时回答待回答问题）；在 `completed` 时开下一轮并登记新的回报任务，所以
   下一个需要追踪的结果可以追加在同一会话里。`cancelled` / `failed` / `declined` 的委托
   不能追加（没有可继续的开放轮次，`guild_resume` 也不会选中它们），需要新开一条委托。
 - 委托状态来自 Session log 的派生消息，进程内 cache 可重建。重启后没有东西会自动续跑；
@@ -72,8 +72,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 - `defaultPermissionPreset` 和显式 `sandboxPermission` 参数只在创建时写入一次；插件
   不会监控或回滚之后的权限变更。
 - 默认不弹确认卡，也没有按工作区的白名单。任何已注册工作区都可以作为目标，除非
-  部署显式设置 `requireApproval: true`。
-- `requireApproval: true` 时，commissionClient 会话的审批策略为 `never` 会拒绝委托（无法弹
+  部署显式设置 `requireApproval: true`（仅本地实现；远端发布不弹插件确认卡，由模型按
+  `guild-workflow` 与用户交互选定目标）。
+- `requireApproval: true` 时，commissionClient 会话的审批策略为 `never` 会拒绝本地委托（无法弹
   卡）。请为该 profile 设置 `requireApproval: false`，或把会话切到 `ask`。
 - 插件不会绕过沙箱或审批策略。它只写入初始权限，其余交给 Host。
 

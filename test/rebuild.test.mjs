@@ -238,3 +238,114 @@ test('hosts without derived messages rebuild nothing instead of throwing', async
   assert.deepEqual(cache.byClient('S1'), [])
   assert.equal(cache.byAgent('S2'), undefined)
 })
+
+function commissionBlockOf(fields = {}) {
+  return {
+    kind: 'guild.commission',
+    commissionId: 'q-events',
+    clientSessionId: 'S1',
+    commissionSessionId: 'S2',
+    workspace: 'beta',
+    workspacePath: '/ws/beta',
+    sandboxPermission: 'read-only',
+    round: 1,
+    ...fields,
+  }
+}
+
+function reportBlockOf(fields = {}) {
+  return {
+    kind: 'guild.report',
+    commissionId: 'q-events',
+    round: 1,
+    ...fields,
+  }
+}
+
+test('cache folds ask/accepted events, reportSeq dedupe, append answers, and declined feedback across rounds', async () => {
+  const cache = cacheModule.createCommissionCache()
+  const session = {
+    id: 'S1',
+    inheritedEventCount: 0,
+    deriveMessages: () => [
+      { role: 'tool', toolCallId: 'c0', content: [recordBlock(commissionBlockOf())] },
+      { role: 'tool', toolCallId: 'c1', content: [recordBlock(reportBlockOf({ outcome: 'ask', reportSeq: 1, summary: '先确认 4K？', askedAt: 111 }))] },
+      // Same reportSeq is ignored even if a later copy differs.
+      { role: 'tool', toolCallId: 'c1b', content: [recordBlock(reportBlockOf({ outcome: 'ask', reportSeq: 1, summary: '重复旧问题' }))] },
+      { role: 'tool', toolCallId: 'c2', content: [recordBlock(reportBlockOf({ outcome: 'accepted', reportSeq: 2, summary: '接受' }))] },
+      { role: 'tool', toolCallId: 'c3', content: [recordBlock(reportBlockOf({ outcome: 'ask', reportSeq: 3, summary: '码率？', askedAt: 222 }))] },
+      // A same-round commission block is the append answer: it clears the question only.
+      { role: 'tool', toolCallId: 'c4', content: [recordBlock(commissionBlockOf({ round: 1 }))] },
+      { role: 'tool', toolCallId: 'c5', content: [recordBlock(reportBlockOf({ outcome: 'completed', reportSeq: 4, summary: '第一轮结论' }))] },
+      { role: 'tool', toolCallId: 'c6', content: [recordBlock(reportBlockOf({ outcome: 'completed', reportSeq: 4, summary: '重复终态' }))] },
+      { role: 'tool', toolCallId: 'c7', content: [recordBlock(commissionBlockOf({ round: 2 }))] },
+      { role: 'tool', toolCallId: 'c8', content: [recordBlock(reportBlockOf({
+        round: 2,
+        outcome: 'declined',
+        reportSeq: 1,
+        summary: '没有 GPU',
+        suggestedWorkspace: 'win/w-audio',
+        workspaceDescriptionUpdatedAt: '2026-12-20T00:00:00.000Z',
+      }))] },
+    ],
+  }
+  await cache.ensureClient(session)
+  const record = cache.get('q-events')
+  assert.equal(record.round, 2)
+  assert.equal(record.status, 'declined')
+  assert.equal(record.summary, '没有 GPU')
+  assert.equal(record.suggestedWorkspace, 'win/w-audio')
+  assert.equal(record.workspaceDescriptionUpdatedAt, '2026-12-20T00:00:00.000Z')
+  assert.equal(record.question, undefined)
+  assert.equal(record.reportSeq, 1, 'reportSeq restarts per round')
+
+  // Inspect the intermediate state after the first round's accepted/ask/completed sequence.
+  const mid = cacheModule.createCommissionCache()
+  await mid.ensureClient({
+    id: 'S1',
+    inheritedEventCount: 0,
+    deriveMessages: () => [
+      { role: 'tool', toolCallId: 'c0', content: [recordBlock(commissionBlockOf())] },
+      { role: 'tool', toolCallId: 'c1', content: [recordBlock(reportBlockOf({ outcome: 'ask', reportSeq: 1, summary: '先确认 4K？', askedAt: 111 }))] },
+      { role: 'tool', toolCallId: 'c2', content: [recordBlock(reportBlockOf({ outcome: 'accepted', reportSeq: 2, summary: '接受' }))] },
+      { role: 'tool', toolCallId: 'c3', content: [recordBlock(reportBlockOf({ outcome: 'ask', reportSeq: 3, summary: '码率？', askedAt: 222 }))] },
+      { role: 'tool', toolCallId: 'c4', content: [recordBlock(commissionBlockOf({ round: 1 }))] },
+    ],
+  })
+  const midRecord = mid.get('q-events')
+  assert.equal(midRecord.status, 'in_progress')
+  assert.equal(midRecord.acceptance, 'accepted')
+  assert.equal(midRecord.question, undefined, 'append clears the pending question on rebuild')
+  assert.equal(midRecord.reportSeq, 3)
+
+  const asked = cacheModule.createCommissionCache()
+  await asked.ensureClient({
+    id: 'S1',
+    inheritedEventCount: 0,
+    deriveMessages: () => [
+      { role: 'tool', toolCallId: 'c0', content: [recordBlock(commissionBlockOf())] },
+      { role: 'tool', toolCallId: 'c1', content: [recordBlock(reportBlockOf({ outcome: 'ask', reportSeq: 1, summary: '先确认 4K？', askedAt: 111 }))] },
+    ],
+  })
+  const askedRecord = asked.get('q-events')
+  assert.equal(askedRecord.status, 'in_progress')
+  assert.equal(askedRecord.acceptance, 'pending')
+  assert.deepEqual(askedRecord.question, { text: '先确认 4K？', askedAt: 111 })
+})
+
+test('cache rebuild keeps the first terminal report for a round and ignores a later terminal block', async () => {
+  const cache = cacheModule.createCommissionCache()
+  await cache.ensureClient({
+    id: 'S1',
+    inheritedEventCount: 0,
+    deriveMessages: () => [
+      { role: 'tool', toolCallId: 'c0', content: [recordBlock(commissionBlockOf())] },
+      { role: 'tool', toolCallId: 'c1', content: [recordBlock(reportBlockOf({ outcome: 'completed', reportSeq: 1, summary: '第一次终态' }))] },
+      { role: 'tool', toolCallId: 'c2', content: [recordBlock(reportBlockOf({ outcome: 'completed', reportSeq: 2, summary: '第二次终态' }))] },
+    ],
+  })
+  const record = cache.get('q-events')
+  assert.equal(record.status, 'completed')
+  assert.equal(record.summary, '第一次终态')
+  assert.equal(record.reportSeq, 1)
+})

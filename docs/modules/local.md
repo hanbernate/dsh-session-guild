@@ -21,4 +21,4 @@
 | `lib/local/tools/collect.js` | 导出 `collect` 命名空间（`collect.refreshLocalCommission`）：从 live 或冷 commissionSession 补读 cache 尚未见过的报告；缺失/过旧报告写入 `commission.notes`，不是挂起。 |
 | `lib/local/tools/append.js` | 导出 `append` 命名空间（`append.appendLocalCommission`）：追加指令到本机 commissionSession；负责归档、controller、审批、文件位置等生命周期检查与轮次语义（`in_progress` 只 steering，`completed` 重开新一轮）。 |
 | `lib/local/tools/resume.js` | 导出 `resume` 命名空间（`resume.resumeLocalCommission`）：用原 Session 恢复归档 commissionSession 并在原地唤醒；不重开轮次、不改状态、不登记回报任务。 |
-| `lib/local/tools/report.js` | 导出 `report` 命名空间（`report.reportLocalCommission`）：本机 commissionSession 把本轮摘要与文件位置（本机 `local` 协议）回报给本地 client 会话，并结算该轮后台任务；文件由接收方拉取暂存。 |
+| `lib/local/tools/report.js` | 导出 `report` 命名空间（`report.reportLocalCommission`）：本机 commissionSession 把本轮摘要与文件位置（本机 `local` 协议）回报给本地 client 会话，并结算该轮后台任务；`ask`/`accepted` 通过消息通道投递 `guild.report` 轮内事件且不结算 job；终态 `completed`/`declined` 只成功一次（`reportSeq` 幂等），`declined` 可带 `suggestedWorkspace`/`workspaceDescriptionUpdatedAt`；文件由接收方拉取暂存。 |

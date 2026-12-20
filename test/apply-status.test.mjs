@@ -170,3 +170,140 @@ test('status policies implement the shared interface completely', () => {
     /status policy.*未知字段 "unexpected"/u,
   )
 })
+
+function statusHarness(record = makeRecord()) {
+  const cache = cacheModule.createCommissionCache()
+  cache.add(record)
+  const deliveries = []
+  return {
+    cache,
+    deliveries,
+    current: () => cache.get(record.id),
+    apply: status => applyStatus.applyRemoteStatus({
+      cache,
+      commissionJobs: {
+        deliver(...args) {
+          deliveries.push(args)
+        },
+      },
+      node: { id: 'hub', name: 'Hub' },
+      record: cache.get(record.id),
+      status,
+      protocols: {},
+      limits,
+      policy: guildServerStatus,
+    }),
+  }
+}
+
+test('ask and accepted are in-round events: they update acceptance/question but never settle the job', async () => {
+  const h = statusHarness()
+  assert.equal(h.current().acceptance, 'pending')
+  await h.apply({
+    status: 'in_progress',
+    outcome: 'ask',
+    round: 1,
+    reportSeq: 1,
+    summary: '是否保留 4K？',
+    question: { text: '是否保留 4K？', askedAt: 1234 },
+  })
+  assert.equal(h.current().status, 'in_progress')
+  assert.equal(h.current().acceptance, 'pending')
+  assert.deepEqual(h.current().question, { text: '是否保留 4K？', askedAt: 1234 })
+  assert.equal(h.current().reportSeq, 1)
+  assert.equal(h.deliveries.length, 0, 'ask never settles the report job')
+
+  await h.apply({
+    status: 'accepted',
+    outcome: 'accepted',
+    round: 1,
+    reportSeq: 2,
+    summary: '已接受',
+  })
+  assert.equal(h.current().status, 'in_progress')
+  assert.equal(h.current().acceptance, 'accepted')
+  assert.equal(h.current().reportSeq, 2)
+  assert.equal(h.deliveries.length, 0, 'accepted never settles the report job')
+
+  // ask can follow accepted and keeps the accepted state.
+  await h.apply({
+    status: 'ask',
+    outcome: 'ask',
+    round: 1,
+    reportSeq: 3,
+    summary: '追问：码率 12M 可以吗？',
+  })
+  assert.equal(h.current().acceptance, 'accepted')
+  assert.equal(h.current().question.text, '追问：码率 12M 可以吗？')
+  assert.equal(h.current().status, 'in_progress')
+})
+
+test('reportSeq makes report events idempotent and a terminal report settles exactly once', async () => {
+  const h = statusHarness()
+  await h.apply({ status: 'ask', outcome: 'ask', round: 1, reportSeq: 1, summary: '第一问' })
+  await h.apply({ status: 'ask', outcome: 'ask', round: 1, reportSeq: 1, summary: '重复旧事件' })
+  assert.equal(h.current().question.text, '第一问', 'same reportSeq is idempotent')
+  assert.equal(h.current().reportSeq, 1)
+
+  await h.apply({
+    status: 'completed',
+    outcome: 'completed',
+    round: 1,
+    reportSeq: 2,
+    summary: '完成',
+    artifacts: [],
+  })
+  assert.equal(h.current().status, 'completed')
+  assert.equal(h.current().outcome, 'completed')
+  assert.equal(h.current().question, undefined)
+  assert.equal(h.deliveries.length, 1)
+  assert.equal(h.deliveries[0][1].status, 'completed')
+
+  // A repeated terminal event (same or newer seq) must not settle twice or rewrite.
+  await h.apply({
+    status: 'completed',
+    outcome: 'completed',
+    round: 1,
+    reportSeq: 2,
+    summary: '重复',
+    artifacts: [],
+  })
+  await h.apply({
+    status: 'completed',
+    outcome: 'completed',
+    round: 1,
+    reportSeq: 3,
+    summary: '再次完成',
+    artifacts: [],
+  })
+  assert.equal(h.current().summary, '完成')
+  assert.equal(h.deliveries.length, 1, 'terminal state succeeds only once')
+  assert.equal(h.current().reportSeq, 2)
+})
+
+test('accepted is at most once per round and declined carries feedback fields', async () => {
+  const h = statusHarness()
+  await h.apply({ status: 'accepted', outcome: 'accepted', round: 1, reportSeq: 1, summary: '接受' })
+  await h.apply({ status: 'accepted', outcome: 'accepted', round: 1, reportSeq: 2, summary: '再次接受' })
+  assert.equal(h.current().acceptance, 'accepted')
+  assert.equal(h.current().reportSeq, 1, 'duplicate accepted with a higher seq is ignored')
+
+  const d = statusHarness()
+  await d.apply({
+    status: 'declined',
+    outcome: 'declined',
+    round: 1,
+    reportSeq: 1,
+    summary: '本机没有 GPU',
+    suggestedWorkspace: 'win/w-audio',
+    workspaceDescriptionUpdatedAt: '2026-12-20T00:00:00.000Z',
+  })
+  assert.equal(d.current().status, 'declined')
+  assert.equal(d.current().suggestedWorkspace, 'win/w-audio')
+  assert.equal(d.current().workspaceDescriptionUpdatedAt, '2026-12-20T00:00:00.000Z')
+  assert.equal(d.current().question, undefined)
+  assert.match(d.current().note, /建议改投工作区：win\/w-audio/u)
+  assert.match(d.current().note, /guild_list_workspaces/u)
+  assert.equal(d.deliveries.length, 1)
+  assert.equal(d.deliveries[0][1].status, 'failed')
+})

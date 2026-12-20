@@ -79,6 +79,9 @@ ctx.sessionGuild = {
   工具与输出 schema 不校验其内部结构。core 检查 `result.commission.commissionId` 后直接返回该结果，
   不再替实现做字段投影。
 
+`publish` 的远端实现需要 `routingReason` / `routingSource`（`routingSource` 默认 `model_inferred`，枚举
+`user_selected | model_inferred`，没有 `rule`），路由信息由工具传入并保存在记录的 `extra.routing`（`{ reason, source }`）。
+
 `append` 同样返回 `{ pendingBlock, result }`：用于构造 `pendingBlock` 的内部记录包含 `delivered`、
 `running`、`commissionId`、`round`、`delivery`、`implementation`、`jobId?`、`note?`、`files?` 与
 `extra`；`result` 是 `{ commission, delivered }`。实现不要返回自定义的渲染结果，实现特有说明放在结果的
@@ -86,10 +89,15 @@ ctx.sessionGuild = {
 `commissionSessionId` 是内部句柄，不进入公开结果。
 
 `report` 的返回值是 agent 侧的动作回执（`delivered`、`delivery`、`settled`、`to`、`commissionId`、
-`round`、`outcome`，可选 `note`、`jobId`、`files`、`artifacts`），不是 `Commission` 包装，
-也不参与 commissionClient 的委托列表投影。
+`round`、`outcome`，可选 `reportSeq`、`note`、`jobId`、`files`、`artifacts`、`suggestedWorkspace`、
+`workspaceDescriptionUpdatedAt`），不是 `Commission` 包装，也不参与 commissionClient 的委托列表投影。
+`outcome` 为 `ask | accepted | declined | completed`：`ask` 只设置待回答问题、`accepted` 只把接受状态从
+`pending` 改为 `accepted`（每轮最多一次），两者都不结算 job；`declined`/`completed` 是终态，只有
+`completed` 支持 `artifacts`/`files`，`declined` 可带 `suggestedWorkspace` 与 `workspaceDescriptionUpdatedAt`。
+同一 `(commissionId, round, reportSeq)` 幂等，终态只结算一次。
 
-`listWorkspaces` 返回 `{ workspaces, nodes?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`，`nodes` 只包含可用节点，不携带状态字段。内置 `local` 在没有本机 `workspaceRegistry` 时返回空 `workspaces`，不设置 `localError`。core 会合并成功实现的结果，只输出 `id`/`title`/`path?`/`current`/`implementation`/`node?`/`routingId?`，并为每行标上来源实现的 `implementation` 标签；`routingId` 是 guild-server 行的节点限定路由键（例如 `N1/main`），用于在同一 server 的多个内部节点之间消歧。抛错或返回 `error` 的实现不会出现在 `implementations` 中。
+`listWorkspaces` 返回 `{ workspaces, nodes?, localError?, error? }`；其中 `workspaces` 的每项至少有 `{ id, title, current }`，
+可带 `description` 与 `descriptionUpdatedAt`（UTC ISO-8601；远端行透传，本机行在描述提供方提供时透传），`nodes` 只包含可用节点，不携带状态字段。内置 `local` 在没有本机 `workspaceRegistry` 时返回空 `workspaces`，不设置 `localError`。core 会合并成功实现的结果，只输出 `id`/`title`/`description?`/`descriptionUpdatedAt?`/`path?`/`current`/`implementation`/`node?`/`routingId?`，并为每行标上来源实现的 `implementation` 标签；`routingId` 是 guild-server 行的节点限定路由键（例如 `N1/main`），用于在同一 server 的多个内部节点之间消歧。抛错或返回 `error` 的实现不会出现在 `implementations` 中。
 
 ## 执行上下文
 

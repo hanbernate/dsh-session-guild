@@ -1587,11 +1587,11 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
   assert.equal(receiver.created.length, 1)
   assert.equal(resumes.length, 0, 'the receiving node does not POST resume for a downlink resume')
 
-  stream.write(`event: blob.uploaded\ndata: ${JSON.stringify({
-    type: 'blob.uploaded', digest: `sha256:${'a'.repeat(64)}`, name: 'x.bin', bytes: 1,
+  stream.write(`event: unknown.event\ndata: ${JSON.stringify({
+    type: 'unknown.event', digest: `sha256:${'a'.repeat(64)}`, name: 'x.bin', bytes: 1,
   })}\n\n`)
   await new Promise(resolve => setTimeout(resolve, 50))
-  assert.equal(receiver.created.length, 1, 'blob.uploaded is a notification, not a new commission')
+  assert.equal(receiver.created.length, 1, 'an unknown SSE event is ignored, not a new commission')
 })
 
 test('a direct publish has no guild and falls back to the authenticated principal for report files', async t => {

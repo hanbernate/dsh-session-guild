@@ -562,7 +562,7 @@ Guild Server 的统一响应信封：
 | POST | `/commissions` | 发布委托 | jsonbom 查询委托（替代 `/commissions/status`） |
 | POST | `/commissions/publish` | — | 发布委托 |
 | POST | `/commissions/status` | 批量查询：传入 commissionIds，返回各委托的全部内容（状态/report/文件/元数据） | 无，改用 `POST /commissions`（同样按 commissionIds 批量查询） |
-| GET | `/events` | —（p2p 用状态轮询） | SSE：`ready`、`commission.assigned`、`commission.appended`、`commission.resumed`、`blob.uploaded`、`commission.reported` |
+| GET | `/events` | —（p2p 用状态轮询） | SSE：`ready`、`commission.assigned`、`commission.appended`、`commission.resumed`、`commission.reported` |
 | POST | `/commissions/{commissionId}/blobs` | 上传文件到该委托的节点级 blob 存储（空 body 签名） | — |
 | POST | `/blobs` | — | 上传文件到 Guild Server 服务端缓存（空 body 签名；publish/append/report 的附件） |
 | GET | `/commissions/{commissionId}/blobs/{digest}` | 按该委托读取节点 blob 存储（仅台账允许的对端） | 按 commission 读权限拉取该委托的附件 |
@@ -583,7 +583,7 @@ plugin↔plugin（`GET /workspaces`、`POST /commissions`、`POST /commissions/s
 `POST /commissions` 按 commissionIds 批量查询、append/resume/report，统一解信封）。`lib/tools/*` 是入口
 工具，按记录的 `implementation` 字段委派给注册表解析出的实现（`guild-server` 工具由 `guildServerTool` 聚合）；共用的依赖与传输在 `lib/shared/*` 与 `lib/runtime/*`。
 接收方通过同一条 `/events` 长连接收到 Guild Server 的 `commission.assigned` / `commission.appended` /
-`commission.resumed` / `blob.uploaded`，并只通过 `POST /commissions/{commissionId}/report` 上行回报。
+`commission.resumed`，并只通过 `POST /commissions/{commissionId}/report` 上行回报。
 
 直连方言只用 `commissionId` 定位委托：不再有单条查询端点，统一用 `POST /commissions/status`
 批量查询（body `{ commissionIds: [...] }`，返回每项完整内容；读不到的项带 `status: "missing"`）。
@@ -920,8 +920,6 @@ event: commission.appended
 data: {"type":"commission.appended","commissionId":"q-…","message":"…","round":2}
 event: commission.resumed
 data: {"type":"commission.resumed","commissionId":"q-…"}
-event: blob.uploaded
-data: {"type":"blob.uploaded","digest":"sha256:…","name":"spec.pdf","bytes":12345}
 
 # 发起方
 event: commission.reported
@@ -939,8 +937,8 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"reportSeq"
   `commission.appended` / `commission.resumed` 唤醒同一个会话，并只通过
   `POST /commissions/{commissionId}/report` 回报。事件里没有 `sessionId`
   （`client.sessionId` 是发起方自己的会话，仅用于展示来源）。
-- `blob.uploaded` 是通知，不是取文件指令：真正触发下载的是引用该 digest 的
-  `commission.assigned` / `commission.appended` / `commission.reported`。接收方按
+- 附件下载只在处理引用该 digest 的 `commission.assigned` / `commission.appended` /
+  `commission.reported` 时触发：接收方按
   `GET /commissions/{commissionId}/blobs/{digest}` 把字节拉进临时目录并直接 stage
   到会话附件；Guild Server 服务端缓存保留持久副本，节点不再按节点命名空间复制一份。
   `commission.assigned.files` 只带文件引用（名字、可选大小/摘要与一个 `location`），

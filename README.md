@@ -195,7 +195,7 @@ contract), aggregated by `lib/local/localTool.js` (`localTool`),
 (`guildServerTool`); `lib/tools/*` are the public entry tools that dispatch, and shared
 dependencies live in `lib/shared/` and `lib/runtime/`. The receiving side of a guild-server commission
 opens the same `/events` stream and handles `commission.assigned`, `commission.appended`,
-`commission.resumed` and `blob.uploaded`; it reports only through
+`commission.resumed`; it reports only through
 `POST /commissions/{commissionId}/report`.
 `guild_publish_commission` also accepts an optional ACL `group` and `access` mode.
 The server resolves an omitted group to the publisher's primary group; the

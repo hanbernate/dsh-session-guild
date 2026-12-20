@@ -106,7 +106,7 @@ ctx.sessionGuild.listFileProtocols()
 ## 协议与兼容
 
 - 公测期直连协议路径默认 **`/guild/v1`**，每个端点可用 `paths` 单独覆盖；不升级 v2。
-- 资源与事件使用新名：`/commissions`、`/commissions/{commissionId}/...`、`commission.assigned|appended|reported|resumed`、`blob.uploaded`。
+- 资源与事件使用新名：`/commissions`、`/commissions/{commissionId}/...`、`commission.assigned|appended|reported|resumed`。
 - 改名不保留旧名兼容：不提供 `/quests`、`guild.quest`、`contractor*`、`targetKind`、旧工具名或旧参数名；旧节点 / 旧记录必须升级或重新发布。
 - 记录必须带 `implementation`；缺少该字段不参与分派。
 - 插件与 `guild-server-community` 需要同版本升级；协议不一致时在协议校验或路由处明确失败。

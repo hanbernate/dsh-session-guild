@@ -153,7 +153,7 @@ guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（
 `lib/local/localTool.js`（`localTool`）、`lib/p2p/p2pTool.js`（`p2pTool`）与
 `lib/guild-server/guildServerTool.js`（`guildServerTool`）聚合；`lib/tools/*`
 是公开入口工具，按实现分派；共享依赖在 `lib/shared/` 与 `lib/runtime/`。Guild Server 的接收方用同一条
-`/events` 处理 `commission.assigned`、`commission.appended`、`commission.resumed`、`blob.uploaded`，
+`/events` 处理 `commission.assigned`、`commission.appended`、`commission.resumed`，
 并只通过 `POST /commissions/{commissionId}/report` 回报。
 `guild_publish_commission` 还接受可选的 ACL `group` 和 `access` 模式；省略 group 时由 server
 解析为发布者主 group，有效值从 `POST /commissions` 的 `Commission.group` / `Commission.access` 读取，

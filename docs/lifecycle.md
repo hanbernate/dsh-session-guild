@@ -7,14 +7,22 @@
 
 | 状态 | 何时写入 | 含义 |
 |---|---|---|
-| `in_progress` | 投递前保存记录；`guild_append` 重开一轮时 | 当前轮（`round`）还没有回报 |
-| `completed` | commissionSession 调用 `guild_report` | 该轮摘要已记录：job 投递由 commissionClient `job_output` 读取，旧式 prompt 投递则是消息已送达 |
-| `declined` | commissionSession 调用 `guild_report(outcome: "declined")` | 接收方拒绝该轮；commissionClient 回报任务以失败结算并带原因。同一轮不再接受回报 |
+| `in_progress` | 投递前保存记录；`guild_append` 重开一轮时 | 当前轮（`round`）还没有回报；`ask`/`accepted` 不改变这个状态 |
+| `completed` | commissionSession 调用 `guild_report(outcome: "completed")` | 该轮摘要已记录：job 投递由 commissionClient `job_output` 读取，旧式 prompt 投递则是消息已送达。终态只结算一次 |
+| `declined` | commissionSession 调用 `guild_report(outcome: "declined")` | 接收方拒绝该轮；commissionClient 回报任务以失败结算并带原因；可带 `suggestedWorkspace` / `workspaceDescriptionUpdatedAt`。同一轮不再接受回报 |
 | `cancelled` | commissionClient 的 `guild-commission` 任务被终止（`job_kill`、owner 释放） | commissionClient 不再等待；本地委托的当前 turn 会被尽力停止，远端委托只标记本地记录（p2p 与 Guild Server 一致） |
 | `failed` | 需求投递失败 | 会话可能存在，但委托从未开始 |
 
 commissionSession 执行中报错不会产生 `failed`。只有 commissionSession 主动回报，commissionClient 会话才知道；否则
 需要去读 commissionSession。
+
+每轮的**接受状态**独立于委托状态，只保存 `pending | accepted`（不保存 `asked`）：新轮从 `pending` 开始，
+`guild_report(outcome: "accepted")` 把它改为 `accepted`（每轮最多一次）；`guild_report(outcome: "ask")`
+只在记录上设置/更新一个待回答问题 `question: { text, askedAt }`（同一时刻只有一个），不改变委托状态或接受状态。
+问题时回答走 `guild_append`（同一 `round`，不新开轮次）并清空 `question`。`question` 与 `acceptance` 出现在
+`Commission` 视图、`guild_collect` 和 `guild_list_commissions` 中。`guild_report` 的 `ask`/`accepted` 不结算
+后台 job，只有终态 `completed`/`declined` 才结算；每轮内插件维护单调递增的 `reportSeq`，
+同一 `(commissionId, round, reportSeq)` 幂等，终态只结算一次。
 
 实时观测不是委托状态：
 
@@ -33,7 +41,7 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
    目标也可以是 `nodeId/workspaceId`：远端在自己的 `sessionController` 里创建普通会话，
    权限由远端目录核定（永不继承 commissionClient 权限），报告通过 Guild Server 的常驻 SSE，或 p2p 的状态轮询/一次对账收回。
 2. 解析初始权限（显式参数、配置默认值，或继承调用方权限）。
-3. 可选地请求审批（`requireApproval: true`）。
+3. 仅本地实现可选地请求审批（`requireApproval: true`）；远端实现不弹插件确认卡，由模型先与用户交互选定目标并携带 `routingReason` / `routingSource`。
 4. 在 commissionAgent 工作区创建普通会话。
 5. 等待会话 live，写入权限。
 6. 可选（仅本地委托）：把发布时指定的 `provider` / `model` / `reasoningEffort` 只写到该会话
@@ -52,10 +60,16 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
 
 ## 回报
 
-commissionSession 按委托正文里的要求调用 `guild_report(summary)`。默认（`delivery: "job"`）：
+commissionSession 按委托正文里的要求调用 `guild_report(summary, outcome)`。`outcome` 可为
+`ask`/`accepted`/`declined`/`completed`；远端流程要求评估后先 `ask` 或 `accepted`/`declined`，不能直接
+`completed`，本地实现保留直接终态的既有行为。`ask`/`accepted` 不结算，`completed` 默认（`delivery: "job"`）：
 
 1. 用摘要结算 commissionClient 会话的 `guild-commission` 任务：`JobOutcome.result = summary`。
-2. 记录置为 `completed`，写入 `reportedAt` 与 `summary`。
+2. 记录置为 `completed`，写入 `reportedAt`、`reportSeq` 与 `summary`，清空待回答 `question`。
+
+本地实现的 `ask`/`accepted` 通过现有消息通道投递一条带 `guild.report` 块的消息（不改状态、不结算 job）；
+p2p 通过状态查询/对账、Guild Server 通过 `commission.reported`/查询把 `acceptance`、`question` 与
+`reportSeq` 带回归档到本地记录。
 
 文件（`guild_report` 的 `files`）不会随摘要或 `JobOutcome` 传字节：插件先把每个文件导出成一个
 位置引用并写进 `guild.report` 块及记录；接收方按文件协议注册表拿到位置后主动拉取并暂存。
@@ -87,8 +101,8 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
 `guild_append` 用新指令唤醒 commissionSession。它使用工具调用自己的信号，所以中止 commissionClient turn
 会取消追加指令。行为取决于当前状态：
 
-- `in_progress`：当前轮还开着，只投递（steering）。不登记新任务、`round` 不变；commissionAgent
-  会话这一轮的回报照旧结算原来那个 `guild-commission` 任务。
+- `in_progress`：当前轮还开着，只投递（steering）。不登记新任务、`round` 不变；若当前有待回答的 `question`，
+  这次追加同时回答它并清空 `question`（不改变 `acceptance` / `reportSeq`）；commissionAgent 会话这一轮的回报照旧结算原来那个 `guild-commission` 任务。
 - `completed`：开第 N+1 轮。顺序是**先**登记新的 `guild-commission` 后台任务（owner 仍是
   commissionClient 会话），把记录改回 `in_progress`（带 `round` 与新 `jobId`），**再**投递追加
   消息；消息里附 `guild.commission` 块（含 `round` / `jobId`）。因此 commissionClient 的 `job_output`
@@ -122,11 +136,9 @@ cache 重建时用它和 `guild.report` 块（含 `round`）按轮次判定 `com
 - **commissionSession 已在执行。** `guild_resume` 跳过它，而不是排队重复的继续消息。
 - **工具调用未执行。** Host 报 `ABORTED_BEFORE_DISPATCH`，没有副作用。
 
-## 为什么用普通会话而不是 subagent
+## 会话类型
 
-subagent 不出现在普通侧栏，委派时审批策略又被固定为 `never`。这让预期工作流
-无法成立：subagent 无法像普通会话那样先只读、再由用户放权。因此插件创建普通会话：它出现在
-侧栏，可以接管，也可以在对话中途改权限。
+委托使用普通会话，不用 subagent；原因见 [ADR-0002](adrs/0002-normal-session-not-subagent.md)。
 
 ## 权限
 
@@ -143,12 +155,14 @@ subagent 不出现在普通侧栏，委派时审批策略又被固定为 `never`
   按委托归属的持久交付存储（见
   [architecture.md](architecture.md)）。
 - client 会话保存 `guild_publish_commission` / `guild_append` 结果里的 `guild.commission` 块
-  （含 `round`、`jobId`、`delivery`、`extra`；本地委托带模型时 `selection` 在 `extra` 中），以及旧式 prompt
+  （含 `round`、`jobId`、`delivery`、`extra`，远端 `extra.routing = { reason, source }`；本地委托带模型时 `selection` 在 `extra` 中），以及旧式 prompt
   投递产生的 `report:<commissionId>`（或 `:r<n>`）+ `guild.report` 用户消息；agent
   会话保存每轮投递消息里的 `guild.commission` 块和 `guild_report` 结果里的 `guild.report`
   块（含 `round`、`outcome`、`summary`、`artifacts`、`files`，这是重启后补读的来源）。
-- 冷重建**按消息顺序折叠**：commission 块把该轮置为 `in_progress`，report 把同一轮置为
-  `completed`；更高轮次的 commission 块重开委托。折叠对轮次单调：同轮的 commission 块不会把
+- 冷重建**按消息顺序折叠**：commission 块把该轮置为 `in_progress`（新轮 `acceptance: "pending"`、清空
+  `question`/`reportSeq`/旧报告），report 块按 `outcome`/`reportSeq` 折叠 `ask`/`accepted` 轮内事件和
+  `completed`/`declined` 终态；同一 round 的 append/steer 清空待回答 `question`；更高轮次的 commission
+  块重开委托。折叠对轮次单调：同轮的 commission 块不会把
   `completed` 降级（被 compaction 遮掉的 report 不会让旧轮复活），旧轮 report 也不会
   结算新开的轮次。`publish → report → append → report` 重建后就是 `completed` 第 2 轮。
 - 进程内只保留一个可重建的 cache；DSH 重启后 cache 为空，第一次访问某个 Session

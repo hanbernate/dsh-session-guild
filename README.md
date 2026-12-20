@@ -175,12 +175,12 @@ jsonbom `POST /commissions` queries, append/resume, the receiver's
 `GET /commissions/{commissionId}/blobs/{digest}`; it never receives `/commissions/status`,
 `/health` or a cancel route from this plugin. Every `ready` frame first
 republishes this node's workspaces with `POST /workspaces` (full replacement,
-id/title/description only), then runs one `POST /commissions` reconciliation. Every guild-server response is the unified
+id/title/description/descriptionUpdatedAt only), then runs one `POST /commissions` reconciliation. Every guild-server response is the unified
 `{code, error, traceId, data}` envelope (success is `code: ""`), requests carry
 no `protocol` field, and the Guild Server generates the `commissionId`; idempotency is
 `origin + request content hash` (`data.duplicate: true` on replay).
 `availableNodes` accepts an optional `group` filter and returns each node's
-`groups`; a workspace is `{id, title, description}`, and its `id` is the
+`groups`; a workspace is `{id, title, description, descriptionUpdatedAt?}` (description timestamps are UTC ISO-8601 and are read/passed through from the workspace description provider), and its `id` is the
 `nodeId/remoteId` routing key. The plugin strips the `nodeId/` prefix for the
 compatible workspace `id` shown in `guild_list_workspaces`, and exposes the full
 key as `routingId`; `guild_publish_commission` accepts either
@@ -231,16 +231,36 @@ trusted node may publish into which workspace is written in that machine's
 transport rejection. Guild Server reports arrive on the publisher's outbound SSE link; p2p reports are
 collected by status polling (`pollIntervalMs`, default 60s) or `guild_collect`. A
 disconnected node leaves the commission `in_progress` and is reconciled later — never
-failed automatically. `guild_report` gains `outcome` (`completed`/`declined`)
-and `artifacts`: a receiver declines with the same tool, and artifacts travel
-as remote absolute paths plus existence/size by default; pass those paths in `files` to
-deliver the bytes themselves. Tools carry only file references with one
+failed automatically. `guild_report` gains `outcome` (`ask`/`accepted`/`declined`/`completed`),
+`reportSeq`, and `artifacts`: `ask` sets one pending question without changing the
+commission/acceptance state (the client answers with `guild_append`, no new round);
+`accepted` moves acceptance from `pending` to `accepted` (once per round, and remote
+reports must `ask` or `accepted`/`declined` before `completed`; local keeps direct
+terminal reports); `declined` can carry `suggestedWorkspace` and
+`workspaceDescriptionUpdatedAt`; only `completed` supports `artifacts`/`files`.
+`reportSeq` is monotonic per `(commissionId, round)`; duplicates are idempotent and a
+terminal report settles once. Artifacts travel as remote absolute paths plus
+existence/size by default; pass those paths in `files` to deliver the bytes
+themselves. Tools carry only file references with one
 `location: { protocol, extra? }`; the receiving node pulls the bytes through the
 registered file protocol (`local`, direct-p2p commission blob store, Guild Server cache, or a
 protocol added by another plugin). Protocol-specific data stays in `extra` and
 is not validated by the tools; multiple backups are handled inside the protocol
 implementation. Text (summary and artifact locations) travels on Guild Server SSE (p2p uses status
 polling); attachment bytes never do.
+
+Remote publish has no plugin confirmation card: choose the target interactively
+first (call `guild_list_workspaces`, present candidate nodes/workspaces with
+descriptions as choices, allow follow-up questions and changes), then call
+`guild_publish_commission` with a required remote `routingReason` and
+`routingSource: user_selected | model_inferred` (default `model_inferred`; no
+`rule` or `confirmedByUser`). The routing block is persisted in `extra.routing`
+and shown in the receiver's delivery text. `requireApproval` remains local-only.
+The receiving workspace's `description` and `descriptionUpdatedAt` are shown in
+that delivery text so the receiver can judge capability and responsibility;
+`declined` may return `workspaceDescriptionUpdatedAt` to ask the client to call
+`guild_list_workspaces` again. Description writes belong to the external workspace
+description provider, not this plugin.
 
 Acceptance rules live in the `guild-receive` skill, which ships inside the
 package: at load time the plugin registers `guild-workflow` (how the tools fit
@@ -383,13 +403,13 @@ Config lives in the profile patch for the plugin row:
 |---|---|---|
 | `defaultPermissionPreset` | `read-only` | Initial permission of the commission session. `null` inherits the caller's current permission. |
 | `titleMaxBytes` | `80` | UTF-8 byte budget for the commission session title. The `（来自 …）` attribution gives way first; the title itself is cut only after it is gone. Keep it equal to or below the deployment's `session-title` `maxTitleBytes`. |
-| `requireApproval` | `false` | Whether to show a confirmation card before opening the commission session. |
+| `requireApproval` | `false` | Whether to show a confirmation card before opening the commission session (local implementation only; remote targets use model/user interaction instead). |
 | `approveAppend` | `false` | Whether to confirm every follow-up message sent to a agent. |
 | `pollIntervalMs` | `60000` | Direct p2p status polling interval in milliseconds; Guild Server links use SSE. A `remote[]` entry may override it. |
 | `auth` | `ed25519` | This node's signature algorithm; only `ed25519` and `rsa` (RSA-PSS/SHA-256, 2048 bits) are accepted. Any other value is a configuration error that disables the remote features outright — no silent downgrade. |
 | `remote` | `[]` | Direct plugin↔plugin implementations and inbound trust. Entry fields: `id` (required, letters, digits, `.`, `_`, `-`), `name`, `url` (optional — without it the entry can only be trusted inbound), `publicKey` / `publicKeyFile` (optional — without it the entry can only be called outbound), plus `path` (base prefix, default `/guild/v1`), `paths` (per-endpoint full path overrides), `pollIntervalMs` (p2p status polling override; default top-level `pollIntervalMs` = 60000), `timeoutMs`, `connectTimeoutMs`, `idleTimeoutMs`, `reconnectMinMs`, `reconnectMaxMs`, `autoConnect`, `insecure`, `caFile`. At least one of `url` and `publicKey` is required. `workspace` selects a target as `nodeId/workspaceId`; see [docs/remote.md](docs/remote.md). |
 | `guildServer` | `[]` | Guild Server implementations. Same network fields as `remote`, but `url` is required and `publicKey` / `publicKeyFile` are rejected (a Guild Server never calls this node back). The `server: true` marker was replaced by which table the entry lives in. See [docs/remote.md](docs/remote.md). |
-| `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path` (base prefix, default `/guild/v1`), `paths` (per-endpoint full path overrides), `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces` (entries are workspace ids or `{ id, description }`; exposed p2p/server workspaces and remote `guild_list_workspaces` rows carry `description`), `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `maxBlobBytesPerCommission` (2GiB, direct p2p store only, durable with no TTL or plugin prune), `maxBlobBytesTotal` (direct p2p blob store's global total capacity quota across commissions; positive integer, default 8GiB = `8 * 1024 * 1024 * 1024`), `blobDir`, `tempDir` (temporary download/staging root; defaults to the system temp dir and is cleaned by the system or external tooling), `ledgerTtlMs`, `ledgerFile`. `enabled: true` requires at least one `remote[]` entry that carries a public key or a `guildServer[]` implementation; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
+| `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path` (base prefix, default `/guild/v1`), `paths` (per-endpoint full path overrides), `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces` (entries are workspace ids or `{ id, description, descriptionUpdatedAt? }`; exposed p2p/server workspaces and remote `guild_list_workspaces` rows carry `description` and optional `descriptionUpdatedAt`), `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `maxBlobBytesPerCommission` (2GiB, direct p2p store only, durable with no TTL or plugin prune), `maxBlobBytesTotal` (direct p2p blob store's global total capacity quota across commissions; positive integer, default 8GiB = `8 * 1024 * 1024 * 1024`), `blobDir`, `tempDir` (temporary download/staging root; defaults to the system temp dir and is cleaned by the system or external tooling), `ledgerTtlMs`, `ledgerFile`. `enabled: true` requires at least one `remote[]` entry that carries a public key or a `guildServer[]` implementation; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
 
 Configuration problems are logged one by one under four lists: `configErrors`
 (top level, including duplicate ids across the two tables), `remoteErrors`,
@@ -429,7 +449,7 @@ Read these before relying on the plugin in production.
   neither idleness nor archiving changes it.
 - **No automatic resume.** After a restart, nothing is woken or replayed. You
   must ask for the open commissions to be continued.
-- **One report per round; a follow-up opens the next round.** While a commission is
+- **One terminal report per round; a follow-up opens the next round.** `ask`/`accepted` are in-round events (they do not settle the job; `guild_append` answers a pending question without opening a new round). While a commission is
   in progress an append only steers. After a report, an append reopens the
   commission for round N+1 with a fresh report job, so the agent can report
   once more; a repeated report for the same round is refused. A `cancelled`,
@@ -438,9 +458,10 @@ Read these before relying on the plugin in production.
 - **Contractors start read-only.** You must grant write access in the
   commission session, or set `defaultPermissionPreset` to a writable preset.
   The plugin never bypasses the sandbox or approval policy.
-- **Commissions start without a confirmation card by default.** Any registered
+- **Local commissions start without a confirmation card by default.** Any registered
   workspace can be a target. Set `requireApproval: true` if that is too
-  permissive for your deployment.
+  permissive for local publishing. Remote publishing never shows this card;
+  target selection happens through the model/user interaction in `guild-workflow`.
 - **Cross-session commission publishing needs host services.** `permissionPresets` is
   a hard dependency; without the DSH `permission-presets` plugin the Guild does
   not mount. All Guild tools are registered at mount; a headless or minimal
@@ -543,5 +564,6 @@ default package entry.
 - [docs/architecture.md](docs/architecture.md) — module map, call graph, and the state model
 - [docs/modules/](docs/modules/) — per-directory file inventories: shared, tools, local, p2p, guild-server
 - [docs/compatibility.md](docs/compatibility.md) — host contract, capability probing, and degraded behavior
-- [docs/remote.md](docs/remote.md) — remote commissions: config, protocol, security, network conditions, and the two-instance E2E record
+- [docs/remote.md](docs/remote.md) — remote commissions: config, protocol, security, network conditions, and deployment self-check
 - [docs/limitations.md](docs/limitations.md) — detailed limitations
+- [docs/adrs/](docs/adrs/) — architecture decision records: why decisions were made (docs above keep only the final state)

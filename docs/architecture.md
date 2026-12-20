@@ -1,20 +1,8 @@
 # 架构
 
-插件要求 DSH 0.3.0-rc.1+，依赖 DSH 的 `permission-presets` 服务；依赖引入遵循与 DSH 官方一致的政策（见下节），代码按职责拆分，每个文件都可以单独 review。本页说明模块划分、
-调用关系，以及委托状态放在哪里；各一级目录内部的代码文件清单见对应的模块文档。
-
-## 依赖政策
-
-与 DSH 官方 `AGENTS.md` 的依赖规则一致（Agent Note《Prefer maintained dependencies over hand-rolling》）：
-不预设“零依赖”，引入外部依赖是正常的简化，不是政策例外。当维护良好的第三方包，或引擎基线内的 Node 内置能力，
-能真正删掉我们自己维护的实现、专属测试与文档时，优先引入。判断标准：
-
-- **净删除**：替换的是真实存在的自有代码、测试与契约面，而不只是把复杂度挪进一层 wrapper。
-- **健康度**：活跃维护、广泛使用、传递依赖规模合理；不拿自有代码换一个无人维护的包。
-- **边界匹配**：包的语义覆盖我们的实际契约；仍要自己包一层的残留语义，计入成本。
-
-协议语义、鉴权、状态机与错误映射仍由插件自己实现，外部包只接走它真正擅长的解析/传输原语。
-当前版本运行时没有 npm 依赖，这是实现现状，不是政策约束；后续替换按同一标准评审。
+插件要求 DSH 0.3.0-rc.1+，依赖 DSH 的 `permission-presets` 服务；当前运行时没有 npm 依赖，
+代码按职责拆分，每个文件都可以单独 review。本页只说明当前模块划分、调用关系与状态模型；
+决策与理由见 [docs/adrs/](adrs/)。
 
 ## 模块总览
 
@@ -102,54 +90,20 @@ local 与 Guild Server 不创建）：
 | 汇报载体 | 当前轮 `guild.commission` 块里的 `jobId` / `delivery`；`guild-commission` 后台任务归属于 client 会话（每轮一个），其释放/重启会取消任务（回报随后走 `guild_collect` 补读） |
 | commissionAgent 侧身份 | agent 会话中投递消息里的 `guild.commission` 块 |
 | 跨机身份 | 内置远端实现把 `remote: { role, node, nodeName, url?, commissionId }` 放在 `commission.extra` 中；commissionClient `role: "client"`，agent 端 `role: "agent"`；核心不解释这些字段 |
-| 跨机报告 | `guild.report` 块的可选 `outcome`（`declined`）与 `artifacts`；远端报告写接收端 cache，Guild Server 经 SSE 推送，p2p 由调用端轮询状态取回 |
+| 跨机报告 | `guild.report` 块的 `outcome`（`ask`/`accepted`/`declined`/`completed`）、`reportSeq`、`summary`、`artifacts`、`files` 与拒绝反馈字段；远端报告写接收端 cache，Guild Server 经 SSE 推送，p2p 由调用端轮询状态取回。`ask`/`accepted` 是轮内事件（不结算 job），`completed`/`declined` 是终态 |
+| 接受与问题 | 记录上的 `acceptance`（`pending | accepted`）与 `question: { text, askedAt }`；`ask` 只设置问题，`accepted` 只改接受状态（每轮一次），`guild_append` 回答并清空问题、不新开 round；`reportSeq` 在每轮内单调递增并用于幂等 |
+| 远端路由 | `guild_publish_commission` 远端参数 `routingReason` / `routingSource`（`user_selected | model_inferred`）保存在记录 `extra.routing` 并显示在接收端投递文案；插件不弹远端确认卡，也不定义确定性路由规则 |
 | 文件引用 | `guild.commission` / `guild.report` 块的可选 `files`：`name`、可选 `bytes`/`sha256` 与**一个** `location: { protocol, extra? }`；字节不进入 Session 日志。接收方按注册的文件协议拉取：直连 p2p 的 `receiver-blob`／`peer-blob` 字节位于节点上的委托级 `$DSH_HOME/session-guild/blobs/<commissionId>/<sha256>`；Guild Server 字节由服务端缓存持有，节点只流式拉到临时目录并 stage；需要落盘的临时文件使用 `receiver.tempDir`（默认系统临时目录），清理由系统或外部脚本负责。`extra` 由协议实现定义，工具不校验 |
 | 跨机幂等 | 直连接收端 `$DSH_HOME/session-guild/remote-commissions.json`（0600）：`commissionId`、`commissionSessionId`、请求哈希、workspace/权限；不含委托正文与凭据。guild-server 的幂等键是 origin + 请求内容哈希，账本在 Guild Server；guild-server wire 上没有 commissionSession id，两端各自维护 `commissionId → 会话`；直连 wire 也只用 `commissionId` 定位委托 |
-| guild-server 委托状态 | 由 Guild Server 持久化：`commissionId`、`Commission.group` / `Commission.access`、目标节点、轮次与状态；插件不复制，本节点只从 Session log、`POST /commissions` 状态查询与 `commission.reported` 推送观察 |
+| guild-server 委托状态 | 由 Guild Server 持久化：`commissionId`、`Commission.group` / `Commission.access`、目标节点、轮次与状态、`acceptance`、`question`（待回答问题）、最新报告所需字段（`outcome`/`reportSeq`/`summary`/`artifacts`/`files`/`suggestedWorkspace`/`workspaceDescriptionUpdatedAt`）；不要求完整历史报告列表。插件不复制，本节点只从 Session log、`POST /commissions` 状态查询与 `commission.reported` 推送观察 |
 | cache | 纯内存；插件启动时为空，第一次访问某个 Session 时从它的 `deriveMessages()` 重建 |
 
 `lib/runtime/cache.js` 的 `cache.ensureClient` / `cache.ensureAgent` 负责重建；`guild_list_commissions`、
 `guild_collect`、`guild_append`、`guild_resume`、`guild_report` 都会先确保对应缓存。
 
-### 为什么不持久化委托状态
-
-DSH 的 Session log 本身已经是可回放的持久事实。插件再维护一份
-`storageDomain` 只会带来重复状态、迁移和版本兼容问题。现在：
-
-- 委托元数据放在 `guild_publish_commission` / `guild_append` 结果的模型可见内容里（结构化 block）；
-- 完成证据是 report 用户消息的 `report:<commissionId>`（或 `:r<n>`）请求身份与 `guild.report` 块；
-- commissionAgent 侧只需要投递消息里的 `guild.commission` 块；
-- 重启后 cache 从 `Session.deriveMessages()`（DSH 已为下一次请求算好的 surface 投影）
-  按需重建：不扫事件日志、不使用已弃用的同步历史读 API、不做文本正则。
-
-Guild Server 实现不改变这条规则，但持久化的位置不同：委托状态（`commissionId`、
-`Commission.group` / `Commission.access`、目标节点、轮次与状态）由 **Guild Server 持久化**，回报由它
-记录并推送 `commission.reported`，`POST /commissions` 的状态查询也读这份状态。插件不复制这份状态，
-本节点仍然只有 Session log 里的结构化块与可重建的 cache。Guild Server 是独立服务，它的
-存储不在本插件的状态模型里；直连节点之间没有这个中心，两端同样只靠各自的
-Session log。
-
-两个例外都是“传输事实”，不是“委托状态”：
-
-- 直连接收端的跨机幂等账本：commissionClient 在响应丢失后可能重试同一个 `commissionId`，没有账本就会
-  在接收端创建第二个会话。它只保存 id、workspace、权限与请求哈希，不保存委托正文或
-  凭据，7 天 TTL，写入失败只告警。
-- 直连 p2p 的 blob 存储：上传与发布、报告与拉取是两次请求，字节必须落一次盘。它只在
-  直连 p2p 入站节点创建，按 `commissionId` 归属、内容寻址、受
-  `receiver.maxBlobBytesPerCommission` 与全局 `receiver.maxBlobBytesTotal`（正整数，默认 8 GiB）
-  约束；持久保存，不随节点或 TTL 过期，也不由插件清理。
-  local 与 Guild Server 不需要它（Guild Server 的文件缓存留在服务端）。
-
-代价是：
-
-- 只能看到当前 surface：被 compaction 遮蔽的旧委托不会重建（模型同样看不到）；
-- 不再保留“委托时间”，列表只按消息顺序排列；
-- 改名前的 `dsh-workspace-guild@0.0.2` 及更早版本写下的 `presentationMeta` 不再被读取，那些旧委托无法重建。
-
-### 为什么不写自定义 Session 事件
-
-外部插件追加一个未标记的新事件类型，会让该会话在下次启动时拒绝加载。插件只使用
-已有的 `tool/result`、`user/message` 事件，不新增事件类型。
+委托状态不持久化、Guild Server 另存一份状态的原因与代价见
+[ADR-0001](adrs/0001-no-commission-state-storage.md)；不新增 Session 事件类型见
+[ADR-0003](adrs/0003-no-custom-session-events.md)。
 
 ## 信号
 
@@ -181,4 +135,4 @@ Session log。
 行为必须保持不变。
 
 相关文档：[modules/tools.md](modules/tools.md)、[lifecycle.md](lifecycle.md)、
-[compatibility.md](compatibility.md)。
+[compatibility.md](compatibility.md)、[决策记录 ADR](adrs/README.md)。

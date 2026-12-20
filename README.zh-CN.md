@@ -136,14 +136,14 @@ SSE `ready`、publish 的 `client` 块）带
 直连实现用 `GET /workspaces`、`POST /commissions`、`POST /commissions/status`（按 commissionIds 批量查询，返回完整内容）；
 Guild Server 实现用 server 契约的 10 个端点：`POST /availableNodes`、`POST /workspaces`、
 `POST /commissions/publish`、jsonbom `POST /commissions` 查询、append/resume、接收方上行
-`POST /commissions/{commissionId}/report`、`GET /events`、`POST /blobs` 与
+`POST /commissions/{commissionId}/report`（`status` 支持 `ask | accepted | declined | completed` 且带 `reportSeq`；`ask`/`accepted` 不结算，终态只结算一次）、`GET /events`、`POST /blobs` 与
 `GET /commissions/{commissionId}/blobs/{digest}`；插件不会向它请求 `/commissions/status`、`/health`
 或 cancel。链路每次 `ready` 都先 `POST /workspaces` 全量上报本机可接单工作区，再做一次
 `POST /commissions` 对账。
 guild-server 的所有响应都是统一信封 `{code, error, traceId, data}`（成功时
 `code: ""`），请求不带 `protocol` 字段，`commissionId` 由 Guild Server 生成；幂等键是
 `origin + 请求内容哈希`（重放时 `data.duplicate: true`）。`availableNodes` 支持可选的
-`group` 过滤并返回节点的 `groups`；workspace 为 `{id, title, description}`，`id` 是
+`group` 过滤并返回节点的 `groups`；workspace 为 `{id, title, description, descriptionUpdatedAt?}`（描述更新时间使用 UTC ISO-8601，来自描述提供方并原样透传），`id` 是
 `nodeId/remoteId` 路由键；插件在 `guild_list_workspaces` 中去掉 `nodeId/` 前缀得到
 兼容的 workspace id（节点信息由 `node` 引用），并把完整路由键保留为 `routingId`；
 `guild_publish_commission` 用 `<node>/<workspaceId>` 或 `<node>/<routingId>`
@@ -178,14 +178,27 @@ DSH 默认 3080。`remote[].url` 写对方的地址；两边 profile 都写好�
 报告通过
 Guild Server 通过 commissionClient 主动打开的 SSE 长连接推回；p2p 通过状态轮询
 （`pollIntervalMs`，默认 60 秒）或 `guild_collect` 取回。断线/轮询失败时任务保持
-`in_progress`，恢复后自动对账，**不自动判失败**。`guild_report` 新增 `outcome`（`completed`/`declined`）与 `artifacts`：接收方
-用同一个工具拒收，产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
+`in_progress`，恢复后自动对账，**不自动判失败**。`guild_report` 新增 `outcome`（`ask`/`accepted`/`declined`/`completed`）、`reportSeq` 与 `artifacts`：
+`ask` 只设置一个待回答问题，不改变委托/接受状态，对方用 `guild_append` 回答（不新开轮次）；
+`accepted` 把接受状态从 `pending` 改为 `accepted`（每轮最多一次，远端流程要求评估后先 `ask` 或
+`accepted`/`declined`，不能直接 `completed`，本地保留直接终态）；`declined` 可带
+`suggestedWorkspace` 与 `workspaceDescriptionUpdatedAt`；只有 `completed` 支持 `artifacts`/`files`。
+`reportSeq` 在每轮内单调递增，重复到达幂等，终态只成功一次。产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
 的 `files` 时，工具里只有文件引用 `{ name, bytes?, sha256?, location }`，其中
 `location` 只有一个 `{ protocol, extra? }`；接收方按文件协议注册表拉取
 （内置 `local`、直连 p2p 的委托级 blob 存储、Guild Server 缓存，或其它插件注册的协议）。
 协议特有数据全部放在 `extra`，工具不校验；多备份由协议实现内部处理。
 发送端按本机 `receiver.maxFileBytes` 等限额预检，接收端再按本机配置校验；
 **文本/摘要/产物位置走 Guild Server SSE（p2p 走状态轮询），附件字节不随工具传输**。
+
+远端发布不在插件里弹确认卡：首次远端投递前先 `guild_list_workspaces`，把候选节点/工作区做成带说明的
+选项卡与用户交互（支持多轮追问、换候选、调整），用户选定后再调用 `guild_publish_commission`。
+远端必须填写 `routingReason`（为什么投递到该用户机/工作区）与 `routingSource`
+（`user_selected | model_inferred`，默认 `model_inferred`；用户自己指定或选了非模型推荐项为
+`user_selected`，选了模型推荐项或明确让模型决定为 `model_inferred`）；没有确定性路由规则，也没有
+`rule`/`confirmedByUser`。路由写入 `extra.routing` 并展示在接收端投递文案。`requireApproval` 仍只用于本地实现。
+接收端投递文案会展示目标工作区的 `description` 与 `descriptionUpdatedAt`，供接收端用完整上下文判断能力与职责；
+`declined` 可通过 `workspaceDescriptionUpdatedAt` 提醒发起方重新 `guild_list_workspaces`。描述写入由本仓库之外的工作区描述提供方负责。
 
 接收规则以 `guild-receive` skill 表达，它**随插件安装**：插件加载时向宿主的 skill 注册表注册
 `guild-workflow`（工具之间如何配合）、`guild-p2p`（直连配对与排错）、`guild-server`
@@ -297,13 +310,13 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 |---|---|---|
 | `defaultPermissionPreset` | `read-only` | commissionSession 初始权限；`null` 表示继承调用方当前权限 |
 | `titleMaxBytes` | `80` | commissionSession 标题的 UTF-8 字节预算；放不下时先截 `（来自 工作区）`，标题本身最后才截。应与部署里 `session-title` 的 `maxTitleBytes` 保持一致或更小 |
-| `requireApproval` | `false` | 新建 commissionSession 前是否弹确认卡 |
+| `requireApproval` | `false` | 新建 commissionSession 前是否弹确认卡；仅本地实现保留，远端发布改用模型与用户交互选定目标 |
 | `approveAppend` | `false` | 每条追加指令是否也要确认 |
 | `pollIntervalMs` | `60000` | 直连 p2p 状态轮询间隔（毫秒）；Guild Server 链路仍使用 SSE，`remote[]` 条目可覆盖该值 |
 | `auth` | `ed25519` | 本节点签名算法，只接受 `ed25519` 与 `rsa`（RSA-PSS/SHA-256、2048 位）；写别的值会得到配置错误并整体禁用远端功能，不静默降级 |
 | `remote` | `[]` | 直连插件↔插件实现与入站信任；条目字段 `id`（必填，字母数字 `.` `_` `-`）、`name`、`url`（可省略，省略时只能入站）、`publicKey` / `publicKeyFile`（可省略，省略时只能出站）、`path`（基准前缀，默认 `/guild/v1`）、`paths`（按端点覆盖完整路径）、`pollIntervalMs`（p2p 状态轮询覆盖值；默认取顶层 `pollIntervalMs` = 60000）、`timeoutMs`、`connectTimeoutMs`、`idleTimeoutMs`、`reconnectMinMs`、`reconnectMaxMs`、`autoConnect`、`insecure`、`caFile`；`url` 与 `publicKey` 至少有一个。`workspace` 用 `nodeId/workspaceId` 选中，详见 [docs/remote.md](docs/remote.md) |
 | `guildServer` | `[]` | Guild Server 实现；网络字段同 `remote`，但 `url` 必填、不允许 `publicKey` / `publicKeyFile`（server 不反向调用本节点）。原 `server: true` 标记已改为由所在表决定。详见 [docs/remote.md](docs/remote.md) |
-| `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`（基准前缀，默认 `/guild/v1`）、`paths`（按端点覆盖完整路径）、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`（条目为 workspace id 或 `{ id, description }`；p2p/server 对外工作区与远端 `guild_list_workspaces` 行带 `description`）、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`maxBlobBytesPerCommission`(2GiB，仅直连 p2p 使用，持久保存、无 TTL、无插件清理)、`maxBlobBytesTotal`(直连 p2p blob 存储的全局总容量配额，所有委托合计；正整数，默认 8GiB = `8 * 1024 * 1024 * 1024`)、`blobDir`、`tempDir`(临时下载/staging 根目录，默认系统临时目录，由系统或外部脚本清理)、`ledgerTtlMs`、`ledgerFile`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目，或至少有一个 `guildServer[]` 实现；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
+| `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`（基准前缀，默认 `/guild/v1`）、`paths`（按端点覆盖完整路径）、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`（条目为 workspace id 或 `{ id, description, descriptionUpdatedAt? }`；p2p/server 对外工作区与远端 `guild_list_workspaces` 行带 `description` 与可选 `descriptionUpdatedAt`）、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`maxBlobBytesPerCommission`(2GiB，仅直连 p2p 使用，持久保存、无 TTL、无插件清理)、`maxBlobBytesTotal`(直连 p2p blob 存储的全局总容量配额，所有委托合计；正整数，默认 8GiB = `8 * 1024 * 1024 * 1024`)、`blobDir`、`tempDir`(临时下载/staging 根目录，默认系统临时目录，由系统或外部脚本清理)、`ledgerTtlMs`、`ledgerFile`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目，或至少有一个 `guildServer[]` 实现；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
 
 配置错误分四类逐条打印：`configErrors`（顶层，含跨表重复 id）、`remoteErrors`、
 `guildServerErrors`、`receiverErrors`。`receiver.trustedNodes` 由带公钥的 `remote[]`
@@ -331,9 +344,9 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - **只有 commissionSession 回报，委托才会完成。** commissionSession 做完但没回报，委托仍是
   in_progress；空闲或归档都不会改变它。
 - **不会自动续跑。** 重启后不会扫描、唤醒或重放；需要你明确要求继续。
-- **一轮只能回报一次；追加可以开下一轮。** `guild_append` 在 in_progress 时只
-  steering，在 completed 时开 N+1 轮并登记新的回报任务，所以可以再报一次；同一轮
-  重复回报会被拒绝。cancelled/failed/declined 的委托不能追加（没有可继续的开放轮次，resume 也不会选中），需要新开一条委托。
+- **一轮只有一个终态回报；追加可以开下一轮。** `ask`/`accepted` 是轮内事件（不结算 job；`guild_append` 回答待回答问题且不新开轮次）。`guild_append` 在 in_progress 时只
+  steering（并回答待回答问题），在 completed 时开 N+1 轮并登记新的回报任务，所以可以再报一次；同一轮
+  重复终态回报会被拒绝，终态只结算一次。cancelled/failed/declined 的委托不能追加（没有可继续的开放轮次，resume 也不会选中），需要新开一条委托。
 - **跨机文件默认只回路径，显式 `files` 才交付。** 报告默认只带远端路径与 `exists/bytes`；
   把路径也写进 `guild_report` 的 `files` 时，工具里只传文件位置（一个
   `{ protocol, extra? }`），接收方按协议拉取（受两端限额与 `acceptFiles` 约束；直连 p2p 的委托级 blob 存储无 TTL）。跨机报告回收依赖 Guild Server 的常驻事件流，或 p2p 的状态轮询/对账；远端离线时委托保持
@@ -351,8 +364,8 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   [docs/remote.md](docs/remote.md) §14。
 - **commissionSession 默认只读。** 你要在 commissionSession 里放权，或把 `defaultPermissionPreset`
   设成可写预设。插件不会绕过沙箱或审批策略。
-- **默认不弹确认卡。** 任何已注册工作区都可以接收委托；如果这对你的部署太宽松，
-  设置 `requireApproval: true`。
+- **本地默认不弹确认卡。** 任何已注册工作区都可以接收委托；如果这对你的部署太宽松，
+  设置 `requireApproval: true`。远端发布从不弹此卡，目标通过 `guild-workflow` 的模型/用户交互选定。
 - **跨会话委托依赖宿主服务。** `permissionPresets` 是硬依赖；没有 DSH 的
   `permission-presets` 插件时公会不会挂载。所有 Guild 工具都在挂载时注册；
   headless 或最小化部署缺少 `sessionController` 时仍可列出工作区，但不能发布或
@@ -439,4 +452,5 @@ provenance，发布版本会链接回本仓库和提交。
 - [docs/modules/](docs/modules/) — 各一级目录的模块文档：shared、tools、local、p2p、guild-server
 - [docs/compatibility.md](docs/compatibility.md) — 宿主契约、能力探测与降级行为
 - [docs/limitations.md](docs/limitations.md) — 详细限制
-- [docs/remote.md](docs/remote.md) — 跨机委托：配置、协议、安全、网络条件、链路自检与真实 E2E
+- [docs/remote.md](docs/remote.md) — 跨机委托：配置、协议、安全、网络条件与链路自检
+- [docs/adrs/](docs/adrs/) — 架构决策记录（ADR）：只放决策与理由，其他文档只保留最终状态

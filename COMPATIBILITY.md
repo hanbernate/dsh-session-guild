@@ -2,22 +2,17 @@
 
 本包**只支持 DSH 0.3.0-rc.1+**；DSH 0.3.0 起要求 Node.js ≥ 24.22.3（验证使用隔离的 Node 24.24.0）。
 测试对象：`dsh-session-guild 0.0.3`（`0.0.x` 分支）。
-测试日期：2026-12-13（`0.3.0-rc.1`，0.0.3：根解析修复）、2026-12-14（`0.3.0-rc.2`，0.0.3：回归复核，见 [0.3.0 阻断与修复](#030rc1)）。
+测试日期：2026-12-13（`0.3.0-rc.1`，0.0.3：根解析修复）、2026-12-14（`0.3.0-rc.2`，0.0.3：回归复核；历史细节见 [ADR-0014](docs/adrs/0014-compatibility-record.md)）。
 测试环境：npm 发布的 DSH rc 包，每个 rc 版本使用独立 `DSH_HOME`、私有 store 与非 3080 端口。生产 checkout 与 3080 服务全程未触碰；一次性产物不属于本仓库。
 
 ## 结论
 
-- **0.3.0-rc.1 / rc.2：兼容。** Cordis 升级到 4.0.0-rc.12 后根上下文改为 `ctx[Context.root]` 符号，
-  普通属性 `ctx.root` 不再存在且读取会抛 `cannot get property "root" without inject`；当时
-  `lib/runtime/commission-jobs.js` 的 `receiversOf()` 读该属性，整个插件条目 `did not activate`、
-  7 个工具一个都不注册。rc.1 的修复是改读该符号，并在真实 rc.1 宿主上验证：条目正常激活、
-  7 个工具全部注册。**该根解析后来已整体移除**：HMR 跨实例结算能力被放弃后，receiver map
-  改为实例本地 `Map`，插件当前不读取 `ctx[Context.root]`，也不依赖任何应用根上下文。
-  0.3.0 删除了 `tools.resolve/executable` 与按 step 的工具可见性，因此工具不再
-  按 step 隐藏，其余 `state`、
-  归档恢复与双归档事件级联均保留。契约面本身无破坏：`sessionController.create/prompt/state/selectModel`、
-  `permissionPresets.catalog`、`workingDirectory.get`、`archiveSession/unarchiveSession`、两个归档事件均保留。
-  详见 [0.3.0 阻断与修复](#030rc1)。
+- **0.3.0-rc.1 / rc.2：兼容。** 7 个工具常驻注册；`state`、归档恢复与双归档事件级联保留。
+  `sessionController.create/prompt/state/selectModel`、`permissionPresets.catalog`、
+  `workingDirectory.get`、`archiveSession/unarchiveSession` 均可用。
+- 阻断原因、当时的修复及其后续移除、协议改名与字段变更的历史见
+  [ADR-0014](docs/adrs/0014-compatibility-record.md)；验证证据见
+  [ADR-0015](docs/adrs/0015-e2e-verification-record.md)。
 
 ## 跨机委托的宿主能力
 
@@ -51,12 +46,12 @@
 直连节点使用 `GET /workspaces`、`POST /commissions`、`POST /commissions/status`（批量查询，无单条查询与 cancel）；server-mode 使用
 guild-api v1 的 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /commissions/publish`、
 jsonbom `POST /commissions` 查询、append/resume、接收方上行
-`POST /commissions/{commissionId}/report`、`GET /events`、`POST /blobs`、
+`POST /commissions/{commissionId}/report`（`status` 支持 `ask | accepted | declined | completed`，带 `reportSeq`；`ask`/`accepted` 不结算，终态一次结算）、`GET /events`、`POST /blobs`、
 `GET /commissions/{commissionId}/blobs/{digest}`；不请求 `/commissions/status`、`/health` 或 cancel。
 guild-server 响应统一为
 `{code, error, traceId, data}` 信封（成功 `code: ""`），请求不带 `protocol`、客户端
 `commissionId`（由 Guild Server 生成）或 commissionSession `sessionId`，幂等键是 origin + 请求内容哈希；
-`availableNodes` 支持 `group` 过滤并返回节点的 `groups`，workspace 为 `{id, title, description}`。
+`availableNodes` 支持 `group` 过滤并返回节点的 `groups`，workspace 为 `{id, title, description, descriptionUpdatedAt?}`。
 链路每次 `ready`（含重连）先向 Guild Server `POST /workspaces` 全量上报本机可接单工作区（来源与
 直连 `GET /workspaces` 一致：`registry.list()` 按 `receiver.allowedWorkspaces` 过滤，
 只发 `id`/`title`，空数组表示不暴露；上限 500；旧 Guild Server 404 只记日志），再做一次
@@ -84,7 +79,7 @@ guild-server 响应统一为
 
 `fileUploads`/`attachments` 属于 DSH 0.3.0 宿主契约；
 直连文件要求两端插件都包含委托级 blob 路由（Guild Server 文件由服务端缓存）；限额只来自各自本机的 `receiver` 配置——发送端
-预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测节点。插件自己的 `/health`
+预检、接收端再校验，不通过 `/health` 或 `capabilities` 探测节点。工作区描述更新由外部描述提供方负责，本仓库只读取/透传 `description` 与 `descriptionUpdatedAt`。插件自己的 `/health`
 是直连插件公开探活（`identity` 也公开）；`guild-doctor` 直连目标用公开 `GET /identity`
 与签名 `GET /workspaces`，Guild Server 目标用签名 `POST /availableNodes`，均不调用 `/health`。
 Guild Server 没有协议 `/health`（进程探活走 Spring Actuator），插件连 server 时不调用它，
@@ -104,62 +99,11 @@ Guild Server 没有协议 `/health`（进程探活走 Spring Actuator），插�
 | 0.3.0-rc.2（apply 时统一注册 + 内部 commission 命名） | ✅ | ✅ 7/7（真实宿主探针：`guild_append, guild_collect, guild_list_commissions, guild_list_workspaces, guild_publish_commission, guild_report, guild_resume`） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 2026-12-18 隔离 `DSH_HOME`、3197 端口、link 安装 `0.0.x`；web 启动无激活告警，7 个 guild 工具在 `apply` 后全部注册（`guild_list_workspaces` 不再单独提前注册），内部 quest 标识符已统一为 commission |
 | 0.3.0-rc.2（实现数据统一进入 `extra`） | ✅ | ✅ 7/7（真实宿主探针确认 `Commission` schema 增加 `implementation`，`selection`/`group`/`access` 不再占公共顶层字段） | 未重跑（需模型凭据） | 未重跑 | 未重跑 | 未重跑 | 2026-12-18 隔离 `DSH_HOME`、3198 端口、link 安装 `0.0.x`；另以 3199 独立 receiver 监听验证 `GET /guild-remote/v1/identity` 与签名 `GET /guild-remote/v1/health` 均 200；`sessionGuild.listImplementations()` 返回 local/p2p/guild-server |
 
-### <a id="030rc1"></a>0.3.0-rc.1 阻断与修复
+## 历史决策与验证记录
 
-**现象**：`dsh web` 启动日志 `warning: 1 entry did not activate`，`session-guild (dsh-session-guild):
-Error: cannot get property "root" without inject`，调用栈指向 `lib/runtime/commission-jobs.js` 的 `receiversOf()`。
-整个条目激活失败，7 个工具全部未注册（宿主没有 HTTP tool-list 端点，用诊断副本打印 `ctx.tools.getAll()` 确认）。
-
-**根因**：0.3.0-rc.1 把 vendored Cordis 升到 4.0.0-rc.12，根上下文只经 `ctx[Context.root]`（`Symbol.for('cordis.root')`）暴露，
-普通属性 `ctx.root` 被移除且读取时按“未 inject 的服务访问”抛错。插件全仓只有一处读取：`lib/runtime/commission-jobs.js:53`
-`const scope = ctx?.root ?? ctx`。
-
-**最小修复**（不引入新包，只读 Cordis 4 的根符号）：
-
-```js
-const ROOT = Symbol.for('cordis.root')
-function rootScopeOf(ctx) {
-  try { const scope = ctx?.[ROOT]; if (scope !== undefined) return scope } catch {}
-  return ctx
-}
-```
-
-**后续变更（本分支当前状态）**：上述 `rootScopeOf` 与 `Symbol.for('cordis.root')` 槽位已在后续
-重构中移除；`lib/runtime/commission-jobs.js` 现在只用实例本地的 receiver `Map`，HMR 重载会丢掉
-旧实例的结算句柄。下面的验证记录描述的是 0.3.0-rc.1 当时的修复，不代表当前实现。
-
-**宿主变化**：0.3.0-rc.1 删除了 `tools.resolve/executable` 与按 step 的工具可见性。
-7 个 Guild 工具（含 `guild_list_workspaces`）都在 `apply` 时注册并常驻；
-每个 `execute()` 内的归属检查仍然生效。`state`、归档恢复与双归档事件级联保留。
-`modelCatalog` 在 rc.1 被删除，但插件已回退到 `llm.resolveCallConfig`
-（仍在），无行为变化。
-
-**验证状态**：rc.1 的根解析修复当时已落到本仓库工作区，并在真实 `0.3.0-rc.1` 隔离宿主上验证：
-条目正常激活、无 `did not activate`、7 个工具全部注册。`node --check` 与相关单测通过；
-0.3.0-rc.2 回归复核通过（见上表）。该根解析随后被移除（见上），当前实现改用实例本地 map，
-激活与工具注册不受影响。
-
-## 术语与协议改名（commission / commissionClient / commissionAgent / commissionSession）
-
-0.0.x 开发版把委托术语统一为：**commission**（委托）、**commissionClient**（发起委托，简称 client）、
-**commissionAgent**（处理委托，简称 agent）、**commissionSession**（承接会话）。
-插件仍处公测期，**协议版本保持 v1 不变，直连默认路径为 `/guild/v1`（可按端点配置），旧格式直接废弃、不做兼容**：
-
-- 工具 `guild_publish_quest` → `guild_publish_commission`，`guild_list_quests` →
-  `guild_list_commissions`；参数 `quest` → `commission`，`questId` → `commissionId`，
-  `questIds` → `commissionIds`；工具输出的 `sessionId` → `commissionSessionId`。
-- 结构化块 `{"kind":"guild.quest",…}` → `{"kind":"guild.commission",…}`，字段
-  `contractorSessionId` → `commissionSessionId`，`remote.role: "contractor"` → `"agent"`。
-- 直连 wire 资源 `/quests` → `/commissions`（v1 前缀不变），事件 `quest.*` →
-  `commission.*`，后台任务 kind `guild-quest` → `guild-commission`；wire 上 agent 会话
-  id 字段统一为 `commissionSessionId`（`client` 信息里的 commissionClient 会话 id 仍叫
-  `sessionId`）。
-- 当前版本再把公开委托工具结果统一为 `{ commission: Commission }` / `{ commissions }` /
-  `{ commission, report? }` / `{ commission, delivered }` / `{ resumed: [...] }`；`commissionSessionId`
-  只保留在内部记录，不再出现在任何工具输出中。
-
-**不做兼容读取**：cache 重建只认新块/新字段/新角色；旧版本节点与本版本互通会在
-`protocol` 校验或路由处明确失败，需两端同版升级。Guild Server 需同步改名。
+0.3.0-rc.1 阻断修复、0.0.3 协议字段变更、术语改名与双实例验证记录已拆到
+[ADR-0014](docs/adrs/0014-compatibility-record.md) 与
+[ADR-0015](docs/adrs/0015-e2e-verification-record.md)；当前实现不依赖其中的旧形状。
 
 ## 测试与验证
 

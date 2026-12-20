@@ -6,6 +6,9 @@
 > 远端新建的仍然是**普通 DSH 会话**，出现在那台机器的侧栏里，人可以打开、插话、改权限；
 > 插件只负责把需求送过去、把报告收回来，不另起一套会话体系。
 
+本页只写当前配置、协议与操作事实。为什么这样设计（签名鉴权、skill 判断接收、
+无能力协商、版本策略等）见 [docs/adrs/](adrs/README.md)。
+
 ## 1. 两种部署形态
 
 ```
@@ -58,6 +61,8 @@ GuildEndpoint {
 顶层 `auth` 决定**本节点的签名算法**：`ed25519`（默认）或 `rsa`——只支持 node:crypto
 仍然推荐的这两个签名算法。鉴权是**请求签名**，没有共享 token，也没有把 secret 放进委托：
 
+采用请求签名（而非 token/静态凭据）的原因见 [ADR-0005](adrs/0005-request-signing.md)。
+
 - `ed25519` 是一对 Ed25519 密钥；`rsa` 是 RSA-PSS/SHA-256、2048 位。写别的值得到
   配置错误并整体禁用远端功能（`auth` 归一为 `null`，不静默降级）。
 - 私钥只在本地：`$DSH_HOME/session-guild/node-key.pem`（0600）；
@@ -106,11 +111,12 @@ Guild Server 配置：
       nodeName: 开发机
       privateKeyFile: $DSH_HOME/session-guild/node-key.pem
       listen: true
-      # 暴露给节点的工作区（含名称与描述，不含路径）。description 放在每个条目下；这是暴露范围，不是接收规则：
+      # 暴露给节点的工作区（含名称、描述与可选 descriptionUpdatedAt，不含路径）。description / descriptionUpdatedAt 放在每个条目下；这是暴露范围，不是接收规则：
       # 哪个节点能往哪个工作区发委托，写在本机覆盖的 guild-receive skill 里。
       # allowedWorkspaces:
       #   - id: default-workspace
       #     description: 默认工作区
+      #     descriptionUpdatedAt: 2026-12-20T00:00:00.000Z
     remote:                    # 同一张表：url 出站、publicKey 入站信任
       - id: winbox
         name: 渲染机
@@ -132,11 +138,12 @@ Guild Server 配置：
       nodeName: 渲染机
       privateKeyFile: C:/Users/<你>/.dsh/session-guild/node-key.pem
       listen: true
-      # 暴露给节点的工作区（含名称与描述，不含路径）。description 放在每个条目下；这是暴露范围，不是接收规则：
+      # 暴露给节点的工作区（含名称、描述与可选 descriptionUpdatedAt，不含路径）。description / descriptionUpdatedAt 放在每个条目下；这是暴露范围，不是接收规则：
       # 哪个节点能往哪个工作区发委托，写在本机覆盖的 guild-receive skill 里。
       # allowedWorkspaces:
       #   - id: default-workspace
       #     description: 默认工作区
+      #     descriptionUpdatedAt: 2026-12-20T00:00:00.000Z
     remote:
       - id: guild-server
         name: 开发机
@@ -179,9 +186,12 @@ Guild Server 配置：
 节点展示信息出现在 publish 请求的 `client` 块（经 Guild Server 时 server 会把它补进 `guild`）
 与 Guild Server `/availableNodes` 的 `nodes[]`；`GET /identity` 和 `/events` 的 `ready` 帧
 都不返回节点描述，也不返回工作区列表。工作区统一通过 `GET /workspaces` / `guild_list_workspaces`
-获取：每个工作区带自己的 `description`（来自 `receiver.allowedWorkspaces` 中对应
-`{ id, description }` 条目的 `description`，缺省为空串；本地 `guild_list_workspaces` 行不带
-`description`，因为本机 LLM 可以直接查看工作区内的 README）。
+获取：每个工作区带自己的 `description` 与可选 `descriptionUpdatedAt`（UTC ISO-8601 时间戳）。
+`description` / `descriptionUpdatedAt` 优先来自 `receiver.allowedWorkspaces` 中对应
+`{ id, description, descriptionUpdatedAt }` 条目，其次是工作区描述提供方放在 workspace 描述符上的同名字段；
+缺省 `description` 为空串、`descriptionUpdatedAt` 省略。远端行通过 `guild_list_workspaces` 返回，
+本地行只在描述提供方提供这些字段时透传。描述的实际写入由本仓库之外的本机工作区描述提供方/配置负责，
+本插件不提供描述编辑工具或写入接口。
 wire 上没有 `capabilities` 对象，也不通过它判断节点能力。
 
 > 本页说“没有 capabilities”指**远端 wire** 没有这个字段。`lib/shared/compat.js` 的
@@ -356,7 +366,7 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 | commissionClient 显式 `sandboxPermission` | 只是**需求声明**，不是授权：写进投递文案，由接收侧判断 |
 | commissionSession 实际权限 | 一律用**接收端**的 `defaultPermissionPreset`（`null` 时回落 `read-only`）；需要更高权限时由该会话里的人放行 |
 | commissionClient 会话权限 | **永不继承**；远端没有调用方会话可读，也不会读 commissionClient 的权限 |
-| `receiver.allowedWorkspaces` | 本机**暴露**给 p2p/server 的工作区，条目为 workspace id 或 `{ id, description }`（不含路径）；不是接收规则，publish 本身不被拒。description 只随 p2p/server 对外发现与 `guild_list_workspaces` 的远端行返回；本地行不带 description |
+| `receiver.allowedWorkspaces` | 本机**暴露**给 p2p/server 的工作区，条目为 workspace id 或 `{ id, description, descriptionUpdatedAt }`（不含路径）；不是接收规则，publish 本身不被拒。description / descriptionUpdatedAt 随 p2p/server 对外发现、Guild Server 工作区注册与 `guild_list_workspaces` 的远端行返回；本地行只在描述提供方提供时透传这些字段 |
 | 节点 × 工作区对应关系 | 写在本机的 `guild-receive` skill 里（随包默认为“任意信任节点可发到暴露范围内的任意工作区”；按节点限制时覆盖该 skill 的表） |
 | 权限上限（旧 `allowedPermissions`，**已删除**） | 本机不再声明权限上限；接收会话按 `guild-receive` skill 判断，代码不据此拒绝 |
 | 远端 sandbox / approval | 仍然生效；commissionClient 权限不能绕过接收端本机策略 |
@@ -367,18 +377,21 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 `apply()` 时向宿主的 `ctx.skills` 注册一个 provider，正文来自包内 `skills/guild-receive/SKILL.md`，
 不需要手工拷进任何 skills 目录；禁用插件时随之消失。
 
-**分工**：`receiver.allowedWorkspaces` 是**暴露**范围（配置，决定节点能看到哪些工作区名称与描述）；
+**分工**：`receiver.allowedWorkspaces` 是**暴露**范围（配置，决定节点能看到哪些工作区名称、描述与 `descriptionUpdatedAt`）；
 「哪个信任节点能往哪个工作区发委托」写在本机的 `guild-receive` skill 里——随包默认是
 “任意信任节点可发到暴露范围内的任意工作区”，要按节点限制就在
 `<项目>/.dsh/skills/guild-receive/SKILL.md` 或 `~/.dsh/skills/guild-receive/SKILL.md`
 覆盖该 skill 的对应关系表。本机不再声明权限上限（旧 `allowedPermissions` 已删除），
-权限判断同样交给接收会话。代码不据此拒绝 publish 请求。注意：覆盖后这台机器不再跟随插件默认规则的
+权限判断同样交给接收会话。接收会话先读投递原因（`routingReason`）、目标选择来源（`routingSource`）、目标 workspace 上下文与 `descriptionUpdatedAt`，用当前工作区完整上下文判断能力和职责，不要仅因有能力就接职责外任务；需要决定的事项用 `guild_report(outcome=ask)`，确认接用 `accepted`，明确不接用 `declined`（可带 `suggestedWorkspace` / `workspaceDescriptionUpdatedAt`），只有 `accepted` 后才能 `completed`。代码不据此拒绝 publish 请求。注意：覆盖后这台机器不再跟随插件默认规则的
 更新，所以覆盖时只换对应关系表、保留判断规则，并在升级插件后复核一次。
 
 代码里**没有**接收判断规则：没有“任务太贵/太慢/不像本机能做”之类的启发式，也不会自动
 拒收。代码只做鉴权、workspace 存在性、默认权限解析、协议与限额校验，
 失败时返回 400/401/403/413/503 这类协议错误；“接不接这个任务”由 commissionSession 里的智能按本
-skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错误。
+skill 判断，拒收是 `guild_report(outcome=declined)`，不是控制面错误；询问是 `ask`，确认接收是 `accepted`。
+
+分工理由见 [ADR-0007](adrs/0007-receive-decision-in-skill.md)；不新增接收/拒绝工具见
+[ADR-0008](adrs/0008-single-tool-set.md)。
 
 同一次注册还带上以下 skill，职责互不重叠：
 
@@ -519,7 +532,7 @@ server-mode 也不需要 server 公钥。`description` 是自由文本，不含 
 | `remote[]` | 插件直连（批量查询 + append/resume） | 插件形状 `{ok, ...}` | commissionClient 生成，接收端账本按 id 幂等 |
 | `guildServer[]` | guild-api 控制面 v1 | 统一信封 `{code, error, traceId, data}` | Guild Server 生成 |
 
-直连方言保留是为了兼容已部署的插件节点：`GET /workspaces`、`POST /commissions` 发布、
+直连方言保留是为了兼容已部署的插件节点（见 [ADR-0009](adrs/0009-version-in-path-prefix.md)）：`GET /workspaces`、`POST /commissions` 发布、
 `POST /commissions/status` 批量查询、`/identity`、`/health` 以及 `{ok, ...}` 响应都不在 guild-api v1 契约里；
 直连没有单条查询和 cancel 路由。两个方言都不在响应体里返回
 `protocol`：版本由路径前缀携带；guild-server 方言的成功/失败只从信封判断，不读 `ok`。
@@ -544,7 +557,7 @@ Guild Server 的统一响应信封：
 | GET | `/identity` | 公开节点身份与公钥（`node {id,name}`、`auth {algorithm,publicKey,fingerprint}`；不返回工作区，工作区走 `GET /workspaces`） | 无（插件不需要 server 公钥） |
 | GET | `/health` | 公开探活（返回 `{ok, node}`；不判断节点能力，`guild-doctor` 也不调用它） | 无；进程探活走 Spring Actuator |
 | GET | `/workspaces` | 暴露的工作区（id、title、description） | 无，发现走 `POST /availableNodes` |
-| POST | `/workspaces` | — | 上报本机可接单工作区；全量替换，空数组表示不暴露 |
+| POST | `/workspaces` | — | 上报本机可接单工作区（`id`、`title`、`description`、`descriptionUpdatedAt`）；全量替换，空数组表示不暴露 |
 | POST | `/availableNodes` | — | jsonbom 查询可用节点 + 嵌套工作区 |
 | POST | `/commissions` | 发布委托 | jsonbom 查询委托（替代 `/commissions/status`） |
 | POST | `/commissions/publish` | — | 发布委托 |
@@ -555,7 +568,7 @@ Guild Server 的统一响应信封：
 | GET | `/commissions/{commissionId}/blobs/{digest}` | 按该委托读取节点 blob 存储（仅台账允许的对端） | 按 commission 读权限拉取该委托的附件 |
 | POST | `/commissions/{commissionId}/append` | 追加/开下一轮 | 追加/开下一轮（body 不带 `commissionSessionId`） |
 | POST | `/commissions/{commissionId}/resume` | 唤醒/恢复 | 唤醒/恢复（body 可为 `{}`） |
-| POST | `/commissions/{commissionId}/report` | — | 接收方回报一轮（`{round, status, summary, artifacts, files?}`，`data` 为 `{}`） |
+| POST | `/commissions/{commissionId}/report` | — | 接收方回报一轮/轮内事件：`{round, reportSeq, status, summary, artifacts?, files?, suggestedWorkspace?, workspaceDescriptionUpdatedAt?}`；`status` 为 `ask | accepted | declined | completed`，只有终态结算；`data` 为 `{}` |
 
 guild-server 共 10 个端点：`POST /availableNodes`、`POST /workspaces`、`POST /commissions`、
 `POST /commissions/publish`、`POST /commissions/{commissionId}/append`、
@@ -595,7 +608,7 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
       "name": "",
       "description": "",
       "groups": [],
-      "workspaces": { "id": "", "title": "" }
+      "workspaces": { "id": "", "title": "", "description": "", "descriptionUpdatedAt": "" }
     }
   }
 }
@@ -616,7 +629,12 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
         "description": "渲染节点",
         "groups": ["render-team", "ops"],
         "workspaces": [
-          { "id": "winbox/6b0e6f0e-…", "title": "渲染管线" }
+          {
+            "id": "winbox/6b0e6f0e-…",
+            "title": "渲染管线",
+            "description": "负责视频渲染",
+            "descriptionUpdatedAt": "2026-12-20T00:00:00.000Z"
+          }
         ]
       }
     ]
@@ -624,7 +642,7 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
 }
 ```
 
-- 响应不再有 `ok`；节点归属由父节点表达，workspace 只有 `id` 和 `title`。
+- 响应不再有 `ok`；节点归属由父节点表达，workspace 至少有 `id`/`title`，可带 `description` 与 `descriptionUpdatedAt`（UTC ISO-8601）。
 - `workspaces[].id` 是路由键 `nodeId/remoteId`（`nodeId` 是 server 内部节点 id）；
   插件在 `guild_list_workspaces` 里去前缀得到 `id`/`remoteId`，并保留完整路由键为
   `routingId`，同时通过 `node` 引用配置的 Guild Server。`guild_publish_commission`
@@ -632,7 +650,7 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
   选中目标后再把这个路由键发给 server；同一 server 内多节点同名工作区未限定时会
   报错并列出所有候选，不会静默取第一个。
 - 节点的 `groups` 是所属组列表；`group` 过滤只返回属于该组的节点。
-- 插件把每个 workspace 展平时保留 `id`/`title`/`description`，并把完整路由键作为
+- 插件把每个 workspace 展平时保留 `id`/`title`/`description`/`descriptionUpdatedAt`，并把完整路由键作为
   `routingId` 暴露；`guild_list_workspaces` 的 workspace 行只用 `node` 引用配置的
   Guild Server，不再重复节点信息；`id` 只含 workspace 本身，不含 `nodeId/` 前缀，
   `routingId` 则保留节点前缀供多节点消歧。
@@ -648,6 +666,11 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
       "outcome": "",
       "summary": "",
       "round": "",
+      "reportSeq": "",
+      "acceptance": "",
+      "question": { "text": "", "askedAt": "" },
+      "suggestedWorkspace": "",
+      "workspaceDescriptionUpdatedAt": "",
       "title": "",
       "group": "",
       "access": "",
@@ -682,6 +705,10 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
   "sandboxPermission": "workspace-write",
   "group": "render-team",
   "access": "750",
+  "routing": {
+    "reason": "该工作区负责视频渲染，本机有 GPU 与素材",
+    "source": "user_selected"
+  },
   "client": {
     "nodeId": "linux-box",
     "nodeName": "开发机",
@@ -701,6 +728,8 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
 - 没有 `protocol`；版本由路径前缀携带。
 - 没有 `commissionId`：由 Guild Server 生成并在响应里返回，后续 `append`/`resume`/`report`/查询都用它。
 - 没有 `guild`：`guild` 是 Guild Server 自己，由 Guild Server 在转发时用自己的节点身份填入，客户端不能指定。
+- `routing` 为远端发布必带：`{ reason, source }`，`reason` 说明为什么投递到该用户机/工作区，`source` 为 `user_selected | model_inferred`（默认 `model_inferred`；用户自己指定或选了非模型推荐项为 `user_selected`，选了模型推荐项或明确让模型决定为 `model_inferred`）。没有确定性路由规则，也没有 `rule`、`confirmedByUser` 字段（原因见 [ADR-0011](adrs/0011-no-deterministic-routing.md)）；publish 请求不携带 workspace 的 `descriptionUpdatedAt`（是否过时只由发起端对比 `guild_list_workspaces` 的当前值判断）。
+- 远端发布不使用插件审批卡（`confirmPublishCommission` 仅保留给本地实现的 `requireApproval`），目标由模型先与用户交互选定。
 - `questValue` 可省略（默认 0）；`sandboxPermission` 只是需求提示，目标节点决定实际授予的 preset。
 
 响应 `data`：
@@ -714,7 +743,7 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
 }
 ```
 
-- 响应不复述入参：`title`、`workspace`、`files`、`group`、`access`、`sandboxPermission` 都不在
+- 响应不复述入参：`title`、`workspace`、`routing`、`files`、`group`、`access`、`sandboxPermission` 都不在
   `data` 里重复。有效 group / ACL 从 `POST /commissions` 的 `Commission.group`、`Commission.access` 读取。
 - `data` 里没有 `commissionSessionId`：`commissionId` 是唯一标识，各侧自己维护 `commissionId → 会话` 映射。
   `relay` 里也没有 `targetSessionId`。
@@ -755,6 +784,10 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 
 ### 5.5 append / resume / report 与错误
 
+Guild Server 转发 `commission.assigned` 时必须携带 publish 的
+`routing: { reason, source }`；接收节点把它写入记录 `extra.routing` 并展示在投递文案。
+
+
 ```json
 // POST /commissions/{commissionId}/append
 { "commissionId": "q-1a2b3c4d", "message": "继续，把第 3 版也渲出来", "round": 2, "files": [] }
@@ -762,31 +795,35 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 // POST /commissions/{commissionId}/resume
 { "commissionId": "q-1a2b3c4d" }   // body 可为 {}
 
-// POST /commissions/{commissionId}/report（接收方上行）
+// POST /commissions/{commissionId}/report（接收方上行；轮内事件 + 终态）
 {
   "round": 1,
-  "status": "completed",       // 只能是 completed / declined
-  "summary": "渲染完成",
-  "artifacts": [{ "path": "/out/trailer.mp4", "exists": true, "bytes": 12345 }],
-  "files": [{
-    "name": "trailer.mp4",
-    "bytes": 12345,
-    "sha256": "sha256:…",
-    "location": { "protocol": "guild-server", "extra": { "digest": "sha256:…" } }
-  }],
-  "truncated": false
+  "reportSeq": 1,              // 同一 (commissionId, round) 内单调递增
+  "status": "ask",             // ask | accepted | declined | completed
+  "summary": "需要先确认：是否保留 4K 版本？"
 }
+
+// 终态 completed 可带 artifacts / files；终态 declined 可带：
+// { "status": "declined", "summary": "本机没有 GPU", "suggestedWorkspace": "winbox/w-audio",
+//   "workspaceDescriptionUpdatedAt": "2026-12-20T00:00:00.000Z" }
 ```
 
 响应都在信封 `data` 里：
 
 - append：`{}`；不再回传 `commissionId`/`sessionId`/`round`。
 - resume：`{ restored, delivered }`；不回显 id。
-- report：`{}`；Guild Server 记录该轮并向发起方推送 `commission.reported`。
+- report：`{}`；Guild Server 记录该轮/事件并向发起方推送 `commission.reported`。最小服务端契约：
+  - `status` 支持 `ask | accepted | declined | completed`；请求体带 `round`、`reportSeq`、`summary`；`completed` 可带 `artifacts`/`files`，`declined` 可带 `suggestedWorkspace`/`workspaceDescriptionUpdatedAt`。
+  - `ask` 只记录一个待回答问题（`question: { text, askedAt }`）与 `reportSeq`，**不改变委托状态、接受状态，不结算 round/job**；`accepted` 把接受状态从 `pending` 改为 `accepted`（每轮最多一次，不结算）；`ask` 可出现在 `accepted` 之前或之后。
+  - 接受状态只保存 `pending | accepted`，不保存 `asked`；待回答问题只有一份，回答（append 同一 round）后清空。
+  - 同一 `(commissionId, round, reportSeq)` 重复到达必须幂等；终态（`completed`/`declined`）只能成功一次，只有终态才结算。
+  - `POST /commissions` 状态查询与 `commission.reported` 事件返回 `status`（委托状态 `in_progress/completed/declined`）、`outcome`（最新报告事件 `ask/accepted/declined/completed`）、`acceptance`、`question`、`reportSeq`、`summary`、`artifacts`、`files`、`suggestedWorkspace`、`workspaceDescriptionUpdatedAt` 等字段；不要求服务端保存完整历史报告列表，只保留当前待回答问题、接受状态与最新报告。
 
 `commissionId` 在 body 里可选，路径参数是权威；body 没有 `sessionId`，也没有
 `commissionSessionId`，接收方从自己的 `commissionId → 会话` 台账解析。append 的 `round` 是发起方要打开的轮次；服务端不再回显，
-插件以本地轮次为准。report 是接收方回报的唯一入口；`artifacts` 只给位置
+插件以本地轮次为准。同一 `round` 的 append（进行中追加/steering）就是回答待回答 `question` 的消息，**不新开 round**、
+不登记新 job，接收方清空待回答问题但不改变 `acceptance`/`reportSeq`；更高 `round` 的 append 才重开下一轮并重置
+`acceptance: pending`、清空 `question`/`reportSeq`。report 是接收方回报的唯一入口（含 `ask`/`accepted` 轮内事件）；`artifacts` 只给位置
 （`path` / `exists` / `bytes`），不带文件字节；`files` 是文件引用
 `{ name, bytes?, sha256?, location: { protocol, extra? } }`，其中 `location` 只有一个。
 内置的 `guild-server` 协议把 `extra.digest` 指向 Guild Server 缓存；字节由协议实现放到缓存，
@@ -807,7 +844,12 @@ append / resume / cancel 只用 `commissionId`。
 ```json
 {
   "workspaces": [
-    { "id": "6b0e6f0e-…", "title": "渲染管线" }
+    {
+      "id": "6b0e6f0e-…",
+      "title": "渲染管线",
+      "description": "负责视频渲染",
+      "descriptionUpdatedAt": "2026-12-20T00:00:00.000Z"
+    }
   ]
 }
 ```
@@ -815,9 +857,9 @@ append / resume / cancel 只用 `commissionId`。
 - 全量替换：列表里没有的工作区会从 Guild Server 的发现结果中消失；空数组表示当前不暴露任何
   工作区（`receiver.enabled` 为假时插件上报空数组）。上限 500。
 - 数据来源与直连的 `GET /workspaces` 一致：`registry.list()` 按
-  `receiver.allowedWorkspaces` 过滤，只发 `id`、`title` 和 `description`，**不发路径**。
+  `receiver.allowedWorkspaces` 过滤，发 `id`、`title`、`description` 和可选的 `descriptionUpdatedAt`（UTC ISO-8601），**不发路径**。`POST /availableNodes` 的嵌套 workspace、直连 `GET /workspaces` 与 `guild_list_workspaces` 的远端行都返回同一字段；描述写入由外部描述提供方负责。
 - 成功信封 `data` 是 `{count}`，`code` 必须为空串。每次 SSE `ready`（含重连）都上报
-  一次。工作区注册表没有变更事件可供插件订阅，因此目前只在 `ready` 上报，不额外轮询。
+  一次。工作区注册表没有变更事件可供插件订阅，因此目前只在 `ready` 上报，不额外轮询（附件与报告处理见 [ADR-0012](adrs/0012-server-side-report-and-attachments.md)）。
 - 旧 Guild Server 没有该路由时返回 404；插件只记一条 warning，链路与对账照常继续。
 
 **附件拉取（`GET /commissions/{commissionId}/blobs/{digest}`）**：SSE 只带
@@ -854,7 +896,7 @@ X-Guild-Signature: <signature over node.auth.nonce>
 
 ## 6. 推送与轮询
 
-Guild Server 模式使用 SSE（server 不能反向调用节点，必须由节点保持出站长连接）。p2p 模式不使用 SSE：
+Guild Server 模式使用 SSE（server 不能反向调用节点，必须由节点保持出站长连接；见 [ADR-0013](adrs/0013-outbound-connection-and-offline-semantics.md)）。p2p 模式不使用 SSE：
 调用端按 `pollIntervalMs`（顶层配置，默认 60000ms；`remote[].pollIntervalMs` 可覆盖）轮询
 `POST /commissions/status`；`guild_collect` 也走同一个批量查询接口（只传一个 commissionId）。
 
@@ -883,7 +925,14 @@ data: {"type":"blob.uploaded","digest":"sha256:…","name":"spec.pdf","bytes":12
 
 # 发起方
 event: commission.reported
-data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"completed","summary":"…","artifacts":[…],"files":[{"name":"trailer.mp4","bytes":12345,"sha256":"sha256:…","location":{"protocol":"guild-server","extra":{"digest":"sha256:…"}}}]}
+data: {"type":"commission.reported","commissionId":"q-…","round":1,"reportSeq":3,"status":"completed","outcome":"completed","acceptance":"accepted","question":null,"summary":"…","artifacts":[…],"files":[{"name":"trailer.mp4","bytes":12345,"sha256":"sha256:…","location":{"protocol":"guild-server","extra":{"digest":"sha256:…"}}}]}
+
+# 轮内事件示例（不结算 job）
+data: {"type":"commission.reported","commissionId":"q-…","round":1,"reportSeq":1,"status":"ask","outcome":"ask","acceptance":"pending","question":{"text":"需要先确认：是否保留 4K 版本？","askedAt":1766188800000},"summary":"需要先确认：是否保留 4K 版本？"}
+data: {"type":"commission.reported","commissionId":"q-…","round":1,"reportSeq":2,"status":"accepted","outcome":"accepted","acceptance":"accepted","question":null,"summary":"已接受"}
+
+# 对账查询（POST /commissions）中的同名字段
+# Commission: status（in_progress/completed/declined）、outcome、acceptance、question、reportSeq、summary、artifacts、files、suggestedWorkspace、workspaceDescriptionUpdatedAt
 ```
 
 - 接收方收到 `commission.assigned` 后在自己的本地台账里建立 `commissionId → 会话`，用
@@ -913,7 +962,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 ## 7. 报告与产物
 
-`guild_report` 仍是同一个工具，接收侧没有专用版本。新增两个可选参数：
+`guild_report` 仍是同一个工具，接收侧没有专用版本。参数扩展为：
 
 ```json
 {
@@ -922,11 +971,16 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   "artifacts": [
     { "path": "D:\\work\\out\\trailer.mp4", "description": "成片 1080p" },
     { "path": "D:\\work\\out\\cover.png", "description": "封面" }
-  ]
+  ],
+  "files": ["D:\\work\\out\\trailer.mp4"],
+  "suggestedWorkspace": "winbox/w-video",
+  "workspaceDescriptionUpdatedAt": "2026-12-20T00:00:00.000Z"
 }
 ```
 
-- `outcome`：`completed`（默认）或 `declined`；拒绝时 `summary` 即原因。
+- `outcome`：`ask | accepted | declined | completed`（缺省 `completed`）。`ask` 把问题写在 `summary`，只设置一个待回答问题（不改变委托状态/接受状态，不结算；回答由 `guild_append` 投递且不新开 round）；`accepted` 把接受状态从 `pending` 改为 `accepted`（每轮最多一次，可在 `ask` 前后；远端流程要求先 `ask` 或 `accepted`/`declined`，不能直接 `completed`，本地保留直接 `completed`）；`declined` 拒绝，`summary` 即原因，可带 `suggestedWorkspace`（与 publish 兼容的 workspace ref）与 `workspaceDescriptionUpdatedAt`（仅接收端确实更新了描述时，UTC ISO-8601）；`completed` 完成。
+- `artifacts` / `files`：只有 `completed` 支持；`ask`/`accepted`/`declined` 不支持。
+- `reportSeq`：同一 `(commissionId, round)` 内单调递增，由插件维护并写入记录/报告块/上行请求；同一 `(commissionId, round, reportSeq)` 幂等，终态只能成功一次。
 - `artifacts`：在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；路径不存在也
   不阻断回报，但会标 `exists:false`。
 - 默认只回传**远端路径 + 存在性/大小**（`artifacts`）。需要把文件本体交给发起方时，
@@ -934,7 +988,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   `{ name, bytes?, sha256?, location: { protocol, extra? } }`；内置协议实现可能先上传到
   直连 p2p 委托级 blob（仅直连 p2p）或 Guild Server 服务端缓存，再让发起方按位置拉取（见
   [文件位置与 blob 路由](#文件位置与-blob-路由)）。
-- 本地委托同样支持 `outcome` / `artifacts`，行为对称。
+- 本地委托同样支持 `outcome` / `artifacts`，本地实现保留直接 `completed` 行为，并可通过消息通道让 commissionClient 看到 `ask`/`accepted`（不结算 job）。`guild_collect` 与公开 `Commission` 视图/列表增加 `acceptance`、`question`（以及拒绝反馈时 `suggestedWorkspace`、`workspaceDescriptionUpdatedAt`）。
 
 ### 文件位置与 blob 路由
 
@@ -962,7 +1016,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
   `commission.reported.files` 后按协议拉取到临时文件、校验、再 staging 到客户端会话并结算 job。
   附件拉取失败时**不**结算 job、不把委托标成 `completed`，记录保持 `in_progress` 且在
   `notes` 里写原因；下一次 Guild Server `ready`、p2p 轮询或 `guild_collect` 会重试。
-- **没有能力探测**：`/identity`、`/health`（仅直连插件）、`ready` 都不带文件限额或 `capabilities`；
+- **没有能力探测**：`/identity`、`/health`（仅直连插件）、`ready` 都不带文件限额或 `capabilities`（见 [ADR-0004](adrs/0004-no-capability-negotiation.md)）；
   发送端用本机 `receiver.maxFile*` 预检，接收端用本机 `receiver.maxFile*` 再校验。
 - 限额：`receiver.maxFileBytes`（默认 64 MiB）、`maxFilesPerSet`（默认 20）、
   `maxFileSetBytes`（默认 256 MiB），以及 `fileTimeoutMs`、`maxBlobBytesPerCommission`、
@@ -976,13 +1030,13 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 | 工具 | 两端一致 | 远端化方式 |
 |---|---|---|
-| `guild_list_workspaces` | 是 | 内部 `listWorkspaces`；本地 + 节点并列，远端项带 `node` 引用 |
-| `guild_publish_commission` | 是 | 内部 `GuildEndpoint.publish`；`workspace` 可写 `nodeId/workspaceId` |
+| `guild_list_workspaces` | 是 | 内部 `listWorkspaces`；本地 + 节点并列，远端项带 `node` 引用与可选 `descriptionUpdatedAt` |
+| `guild_publish_commission` | 是 | 内部 `GuildEndpoint.publish`；`workspace` 可写 `nodeId/workspaceId`；远端必填 `routingReason` / `routingSource`，不调用插件审批卡 |
 | `guild_list_commissions` | 是 | 本地记录 + 推送/对账更新；远端项显示节点与链路状态 |
 | `guild_collect` | 是 | 推送已到位读缓存；断线/重启做一次对账 |
 | `guild_append` | 是 | endpoint `append`；远端按同一套轮次语义开下一轮 |
 | `guild_resume` | 是 | endpoint `resume`；远端负责取消归档/唤醒 |
-| `guild_report` | 是 | 在 commissionAgent 机器执行；新增 `outcome`/`artifacts`，不新增工具 |
+| `guild_report` | 是 | 在 commissionAgent 机器执行；`outcome` 扩展为 `ask/accepted/declined/completed`，`reportSeq` 幂等；不新增工具或 `accept_with_conditions` 等 outcome |
 
 没有 `guild_accept_commission`、`guild_decline_commission`、`guild_pair`，也没有“接收侧工具集”。
 接收判断是 skill；配对是配置；拒绝是 `guild_report` 的一种 outcome。
@@ -1069,6 +1123,8 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 
 ## 12. 限制与未实现
 
+- **Guild Server 服务端尚未在本仓库实现**：本仓库只定义/更新客户端、协议文档、类型与 mock 测试中的最小契约（publish `routing`、workspace `descriptionUpdatedAt`、report `status` 四态 + `reportSeq`、事件/查询的 `acceptance`/`question`/最新报告字段、同轮幂等与终态一次结算）；后续独立 Guild Server 实现需按 [5.5](#55-append--resume--report-与错误) 与 5.6 的契约补齐。
+- **工作区描述写入不在本插件内**：本仓库只读取/透传 `description` 与 `descriptionUpdatedAt`；描述的实际更新由本机身份/工作区描述提供方（或 `receiver.allowedWorkspaces` 配置维护方）完成，插件不新增描述编辑工具。接收端在 `declined` 中携带 `workspaceDescriptionUpdatedAt` 提醒发起方重新 `guild_list_workspaces`。
 - **文件传输需要显式 `files`**：默认报告只带远端路径与存在性/大小；带文件时只传
   文件位置，接收方按协议拉取，并受两端限额、`acceptFiles` 与直连委托级存储（无 TTL）约束。
 - **一次发布一个目标**：节点可以很多，但广播/竞价/首个接受者属于未来的公会服务。
@@ -1089,133 +1145,13 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"status":"c
 - **没有端到端加密**：签名只保证身份/完整性，正文依赖 TLS/VPN；对 nginx 也隐藏正文的
   payload 加密未实现。
 
-## 13. 双实例端到端记录（2026-12-12）
+上述取舍的原因见 [docs/adrs/](adrs/README.md)。
 
-> 本节是**直连插件↔插件**在公开 `Commission` 形状之前的历史记录。示例中的顶层
-> `commissionSessionId`、`node`/`nodeName`、`path` 与扁平的 `status`/`round` 是当时的
-> 工具结果形状；当前 `guild_publish_commission` 返回 `{ commission }`，`guild_collect` 返回
-> `{ commission, report? }`，`commissionSessionId` 只保留在内部记录，节点等信息在
-> `commission.extra` 中。Guild Server 的 wire 同样没有该会话 id，`commissionId` 是唯一标识。
+## 13. 历史验证记录（已归档）
 
-### 环境
-
-- DSH 独立测试 checkout（`$DSH_TEST_CHECKOUT`，默认 `~/deepseek-harness-test`）。
-- 两个完全隔离的 `DSH_HOME`：
-  - 远端 `win`：`web` profile，端口 **3181**，`receiver.enabled=true`，节点 `win/渲染机`；
-  - commissionClient：`web` profile，端口 **3182**，`remote: [win]`。
-- 两端都使用临时工作目录，插件以 `link` 指向本仓库的版本分支 `0.0.x`（最新开发版本；0.0.3 的跨机能力不在 `master` 上）。
-- 远端插件自带 `guild-receive` skill（无需手工安装）：
-  “只接 `remote-e2e` 工作区、只用本机现有工具、完成后用 `guild_report` 带 artifacts”。
-- 远端模型：`opencode-go/deepseek-v4.1-flash`（本机现有 provider 凭据，未写入任何文件）。
-- commissionClient 为了不依赖模型，用一个临时 driver 插件创建普通会话并直接调用真实的
-  `guild_publish_commission` / `guild_collect` 工具；远端 commissionSession 由**真实模型**执行。
-  验证的是同一条工具/HTTP/会话/报告路径；driver 与临时 home 在记录完成后删除。
-
-### 步骤与结果
-
-1. 远端启动后探测 receiver 路由：
-
-   ```bash
-   curl http://127.0.0.1:3181/guild/v1/identity
-   # {"ok":true,"node":{"id":"win","name":"渲染机"},"auth":{"algorithm":"ed25519","publicKey":"…","fingerprint":"…"}}
-
-   node scripts/guild-doctor.mjs win --url http://127.0.0.1:3181
-   # 直连目标：GET /identity → 200，签名 GET /guild/v1/workspaces → 200
-   ```
-
-2. commissionClient driver 创建会话 `session-779a6ad0-ccc2-412c-b528-24a7c9d324b6`，调用
-   `guild_publish_commission`：
-
-   ```json
-   {
-     "commissionId": "q-13cf2053",
-     "commissionSessionId": "session-05511fed-db31-4cf3-856a-a9a28ef94196",
-     "workspace": "remote-e2e",
-     "path": "…/remote-workdir",
-     "sandboxPermission": "workspace-write",
-     "status": "in_progress",
-     "node": "win",
-     "nodeName": "渲染机",
-     "jobId": "guild-commission-c0b454e794924bc6"
-   }
-   ```
-
-3. 远端新建会话的标题为：
-
-   ```
-   📜 远端E2E（来自 另一台机器）
-   ```
-
-   它作为普通会话出现在远端的会话存储和侧栏中（`<DSH_HOME>/sessions/.../session-05511fed-...`）。
-
-4. 远端模型加载 `guild-receive` skill，在工作区根目录写出 19 字节的
-   `guild-e2e-report.txt`（内容 `guild remote e2e ok`），并调用 `guild_report`：
-
-   ```json
-   {
-     "status": "completed",
-     "round": 1,
-     "outcome": "completed",
-     "summary": "Accepted the commission under guild-receive rules … Created guild-e2e-report.txt … (19 bytes, verified byte-exactly) …",
-     "artifacts": [{
-       "path": "…/remote-workdir/guild-e2e-report.txt",
-       "description": "Text file containing exactly \"guild remote e2e ok\"",
-       "exists": true,
-       "bytes": 19,
-       "isDirectory": false
-     }]
-   }
-   ```
-
-5. commissionClient `guild_collect`（推送/对账后）返回：
-
-   ```json
-   {
-     "commissionId": "q-13cf2053",
-     "status": "completed",
-     "node": "win",
-     "nodeName": "渲染机",
-     "round": 1,
-     "outcome": "completed",
-     "summary": "Accepted the commission under guild-receive rules …",
-     "artifacts": [{ "path": "…/guild-e2e-report.txt", "exists": true, "bytes": 19 }]
-   }
-   ```
-
-   从发布 `06:12:18Z` 到回收 `06:12:41Z`，全程无人工干预；委托状态从 `in_progress`
-   变为 `completed`，产物路径与大小正确，文件没有跨机复制。
-
-6. 远端状态接口独立复核：
-
-   ```json
-   {
-     "ok": true,
-     "commissionId": "q-13cf2053",
-     "commissionSessionId": "session-05511fed-db31-4cf3-856a-a9a28ef94196",
-     "status": "completed",
-     "round": 1,
-     "title": "📜 远端E2E（来自 另一台机器）",
-     "archived": false,
-     "running": false,
-     "active": true
-   }
-   ```
-
-本记录使用的是 `dsh web` 复用 `ctx.webServer` 的形态；桌面版 `receiver.listen` 的
-“新开监听器、不注册到宿主 webServer”路径由 15 项跨机集成用例覆盖（`node --test`），
-尚未在真实 Electron 桌面 app 上重跑。
-
-结论：receiver 路由、鉴权、远端普通会话创建、标题、权限写入、模型执行、`guild_report`
-（含 artifacts）、状态查询与 commissionClient 回收在真实双实例上全部跑通。临时 `DSH_HOME`、
-driver 与隔离工作目录在记录完成后删除；本页保留的是结论与可复现步骤，不依赖临时路径。
-
-该双实例记录拍摄于协议收敛之前。当前代码使用**请求签名**（顶层 `auth`
-默认 `ed25519`，可选 `rsa`）：出站带
-`X-Guild-Node`、`X-Guild-Auth`（`method.path.bodyhash.timestamp`）、`X-Guild-Nonce` 与
-`X-Guild-Signature`（签 `node.auth.nonce`），入站按对方 id 找 profile 里的公钥，校验
-bodyhash、时间窗、nonce 与签名并拒绝时间窗内的重放；私钥不出本机，没有共享 token。
-签名/验签、篡改、重放、时钟偏差、公钥配对、p2p 轮询与快速回报竞态
-由 `node --test` 覆盖；真实桌面端的配对验证见第 14 节（2026-12-12 实测）。
+双实例 E2E（2026-12-12，协议收敛前）与 LAN 真实部署的结论、故意坏签名实测、
+Windows 私钥权限问题见 [ADR-0015](adrs/0015-e2e-verification-record.md)。
+当时的工具结果形状不是当前形状；当前以第 5、7、8 节为准。
 
 ## 14. 部署自检：`guild-doctor`
 
@@ -1288,24 +1224,9 @@ patch 层也可用 JSON，由 `--config` 指定（默认 `$DSH_PROFILE_DIR/cordi
 | `timestamp 超出允许的时钟偏差范围` | 时钟偏差 > 5 分钟 |
 | `缺少 X-Guild-Node 请求头` | 本机请求没带节点 id 头（`receiver.nodeId` 为空） |
 
-### 14.1 本次真实部署（2026-12-12，LAN）
+### 14.1 历史部署记录（已归档）
 
-| | Guild Server `开发机` | 桌面 `winbox` |
-|---|---|---|
-| 机器 | `liumenghan@192.168.0.52`（Linux） | `LIUMENGHAN-ASRO` / `LiuMenghan-ASROCK-X670E`（Windows 10.19045） |
-| 形态 | `dsh web`，profile `web` | DSH 桌面版，profile `desktop` |
-| 监听 | 插件自开 `192.168.0.52:3080`（GUI 只在 `127.0.0.1:3080`） | `receiver.listen` 自开 `192.168.0.16:3080` |
-| `auth` | `ed25519` | `ed25519` |
-| 对方公钥 | winbox `MCow…w3V5_5lmD2SW…` | Guild Server `MCow…UtY3pgN2oU9x…` |
-
-验证结果：
-
-- `guild_list_workspaces` 的 workspace 行只显示 `default-workspace`（`node` 引用配置的 Guild Server）；publish 写 `<配置节点>/<workspaceId>`，插件发往 server 时还原 `winbox/<workspaceId>` 路由键，与 6 个本机工作区并列且带 `[渲染机]` 归属；
-- 从 Guild Server `guild_publish_commission` 发布 `q-beb2a911`（`read-only`），桌面侧新建普通会话
-  `session-bb4e18aa-…` 真实执行；
-- 报告经推送回到 Guild Server，`guild_collect` 拿到 hostname / OS 版本 / DSH 版本 / cwd；
-- 失败分段用四种故意坏掉的签名实测：时钟 `-400s`、未知密钥、错误签名、过期公钥，
-  节点分别返回上表四种明确理由。
+2026-12-12 LAN 部署的实测结论见 [ADR-0015](adrs/0015-e2e-verification-record.md)。
 
 ### 14.2 桌面端（Windows）一次性配对步骤
 
@@ -1318,7 +1239,7 @@ profile 在 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`，`session-gu
 4. 保存（`patchReload: live` 热重载，无需重启桌面 app）；
 5. 自检：`curl http://<本机IP>:3080/guild/v1/identity` 应返回
    `{"ok":true,...,"auth":{"algorithm":"ed25519","publicKey":"...","fingerprint":"..."}}`；
-6. 回退：恢复第 1 步的备份（静态 token 已移除，不能降级到旧凭据）。
+6. 回退：恢复第 1 步的备份（静态 token 已移除，不能降级到旧凭据；见 [ADR-0005](adrs/0005-request-signing.md)）。
 
 Windows 上的密钥权限：插件写私钥时传的是 `0600`，但 **Node 在 Windows 上不执行 mode**，
 文件继承 `%USERPROFILE%\.dsh` 的 ACL（实测：SYSTEM / Administrators / 当前用户 都是继承的

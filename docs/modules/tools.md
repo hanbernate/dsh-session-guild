@@ -60,7 +60,8 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   （可选，绝对路径清单；省略时自动转发触发消息里的附件，`[]` 表示不带）、`group`
   （可选 ACL 组）、`access`（可选 ACL 模式）、`routingReason`（远端必填；为什么投递到该用户机/工作区，本地可选）、
   `routingSource`（可选，`user_selected | model_inferred`，默认 `model_inferred`；没有 `rule`/`confirmedByUser`）。`commission` 是
-  目标与验收标准，不应包含执行计划；回报纪律需要时直接写进 `commission`，插件不追加。
+  目标与验收标准，不应包含执行计划。回报默认先在本会话确认；要跳过确认就在 `commission` 里
+  明确授权（例如写「无需确认，直接回报」），其他回报要求也直接写进 `commission`，插件不追加。
   `title` 是这次委托的名字：commissionSession 在侧边栏里用它、`guild_list_commissions`
   也用它作为条目名，所以写成短标题（几个词，中文约 12 字以内），不要句子、不要复述需求、
   不带句末标点。`label` 只取 `title`；缺 `title` 时取 `commission` 首行前 40 字符。
@@ -104,8 +105,9 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
   owner 主 group，响应/状态返回有效值；owner 无主 group 或歧义时由 server 要求显式
   指定）。`access` 是 owner / 有效 group / other 的三位八进制字符串，默认 750；直连没有
   group，group 位为 0。`sandboxPermission` 仍是 commissionSession 的 sandbox preset，不受 `access` 影响。
-- **没有回报模式参数。** 投递的需求正文就是 `commission` 原文；需要「先确认再回报」这类
-  纪律时，由调用方写进 `commission`。
+- **没有回报模式参数。** 投递的需求正文就是 `commission` 原文。默认回报纪律是先在
+  commissionSession 里与用户确认再回报；需要跳过确认（例如无人值守任务）或增加其他要求时，
+  由调用方在 `commission` 里明确写出来。
 - 本机权限解析顺序：
   1. 显式 `sandboxPermission` 参数，并按宿主权限目录校验；
   2. `defaultPermissionPreset`（配置值不存在时退回 `read-only` 或目录第一项）；
@@ -160,8 +162,8 @@ DSH 0.3.0 没有 `ToolRegistrationOptions.when`，因此 7 个工具在挂载后
 
 投递的提示词包含任务原文（目标/验收标准）和一个结构化的 `guild.commission` 块（委托 id、
 commissionClient/commissionSession id、工作区、路径、权限、轮次、回报载体；本地委托带模型时还有
-`extra.selection`）；不包含执行计划、方案或步骤。怎么执行、什么时候回报由委托正文和 commissionAgent
-会话自己决定，插件不再追加回报纪律。
+`extra.selection`）；不包含执行计划、方案或步骤。怎么执行由 commissionAgent 会话决定；回报默认
+先在本会话确认，只有 `commission` 明确授权跳过时才直接回报，插件不追加回报纪律。
 
 ## `guild_list_commissions`
 
@@ -242,10 +244,10 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
   `ask` 前后，不结算）；`declined`/`completed` 是终态，同一轮重复终态会被拒绝，终态只成功一次。远端流程
   要求评估后先 `ask` 或 `accepted`/`declined`，不能直接 `completed`（本地保留直接终态）。每轮内 `reportSeq`
   单调递增，同一 `(commissionId, round, reportSeq)` 幂等；不新增 `reportId`。
-- **按委托正文的回报要求执行。** 如果 `commission` 要求先给用户确认，就把摘要与待确认事项
-  发在 commissionSession 里，问用户是否发送并等回答，确认后再调用；如果正文没有要求，直接回报。
-  回报结算本轮且不可重发（commissionClient 要 `guild_append` 才开下一轮）：晚报只多一个往返，
-  早报不可撤销；用户没回应时本轮保持 `in_progress` 是正常状态，不是失败。
+- **默认先确认再回报。** 把摘要、改动与待确认事项发在 commissionSession 里，问用户是否发送
+  并等明确回答，确认后再调用 `guild_report`；只有 `commission` 明确授权跳过确认（例如写
+  「无需确认，直接回报」）才可跳过。回报结算本轮且不可重发（commissionClient 要 `guild_append` 才开下一轮）：晚报只多
+  一个往返，早报不可撤销；用户没回应时本轮保持 `in_progress` 是正常状态，不是失败。
 - 后台任务投递（`delivery: "job"`）：用摘要结算 commissionClient 会话的 `guild-commission` 任务
   （`JobOutcome.result`），并把记录置为 `completed`。`job_output` 会一次性交出该
   结果；正在 `job_output(wait)` 上的等待者会让 Host 跳过完成通知。整个过程不产生

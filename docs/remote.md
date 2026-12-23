@@ -382,7 +382,7 @@ DSH 的 `dsh.profile.patchReload: "live"` 会在 `cordis.patch.yml` 变更后重
 “任意信任节点可发到暴露范围内的任意工作区”，要按节点限制就在
 `<项目>/.dsh/skills/guild-receive/SKILL.md` 或 `~/.dsh/skills/guild-receive/SKILL.md`
 覆盖该 skill 的对应关系表。本机不再声明权限上限（旧 `allowedPermissions` 已删除），
-权限判断同样交给接收会话。接收会话先读投递原因（`routingReason`）、目标选择来源（`routingSource`）、目标 workspace 上下文与 `descriptionUpdatedAt`，用当前工作区完整上下文判断能力和职责，不要仅因有能力就接职责外任务；需要决定的事项用 `guild_report(outcome=ask)`，确认接用 `accepted`，明确不接用 `declined`（可带 `suggestedWorkspace` / `workspaceDescriptionUpdatedAt`），只有 `accepted` 后才能 `completed`。代码不据此拒绝 publish 请求。注意：覆盖后这台机器不再跟随插件默认规则的
+权限判断同样交给接收会话。接收会话先读投递原因（`routingReason`）、目标选择来源（`routingSource`）、目标 workspace 上下文与 `descriptionUpdatedAt`，用当前工作区完整上下文判断能力和职责，不要仅因有能力就接职责外任务；需要决定的事项用 `guild_report(outcome=ask)`，确认接用 `accepted`，明确不接用 `declined`（可带 `suggestedWorkspace` / `workspaceDescriptionUpdatedAt`），只有 `accepted` 后才能 `completed`，且完成结果默认先在本会话确认再 `completed`（除非委托正文明确授权直接回报）。代码不据此拒绝 publish 请求。注意：覆盖后这台机器不再跟随插件默认规则的
 更新，所以覆盖时只换对应关系表、保留判断规则，并在升级插件后复核一次。
 
 代码里**没有**接收判断规则：没有“任务太贵/太慢/不像本机能做”之类的启发式，也不会自动
@@ -788,7 +788,8 @@ BOM 约定：
 展示提示。经 Guild Server 时，目标节点用 `guild.nodeId` 作为报告文件的节点/blob
 命名空间；插件不需要 server 公钥，也不拉取 server identity 来构造它。
 
-wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `commission` 表达，目标节点固定
+wire 上没有 `mode`，也没有 `selection`：回报默认先在 commissionSession 里与用户确认，只有
+`commission` 明确授权跳过确认（例如写「无需确认，直接回报」）才跳过；其他回报要求由 `commission` 表达。目标节点固定
 使用自己的部署默认模型，不会应用远端指定的模型。
 
 直连发 `POST /commissions`；guild-server 发 `POST /commissions/publish`。直连方言由 commissionClient 生成

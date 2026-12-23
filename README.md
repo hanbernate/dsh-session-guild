@@ -44,13 +44,13 @@ to carry all of that context. The Guild inverts that split:
 
 Like an adventurers' guild: you publish a commission, the plugin opens a normal
 session; the agent owns the execution plan and decides how to proceed,
-then reports back following the reporting instruction in the commission text (which
-may ask for the user's confirmation first).
+then reports back following the reporting instruction in the commission text.
 
-Reporting discipline belongs to the commission text: write it in `commission` when the
-delegation needs one (for example "confirm with the user before reporting").
-The plugin no longer appends or interprets a reporting mode; the delivered
-requirement is exactly what the caller wrote.
+The default reporting discipline is to confirm the result with the user in that
+session before reporting. Only explicit authorization in `commission` (for example
+"无需确认，直接回报") skips that confirmation; put any other reporting requirement in the same text. The plugin
+no longer appends or interprets a reporting mode; the delivered requirement is
+exactly what the caller wrote.
 
 These three do not compete: `workflow` sequences the steps, and any single step
 can be a plain tool call, a subagent, or a published commission. A agent may run

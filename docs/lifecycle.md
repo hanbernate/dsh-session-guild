@@ -52,7 +52,8 @@ commissionSession 执行中报错不会产生 `failed`。只有 commissionSessio
 8. 登记回报载体：默认在 commissionClient 会话名下开一个 `guild-commission` 后台任务（宿主没有
    `jobs` 服务时退化为消息投递），把 `jobId` / `delivery` / `round`（本地委托带模型
    时 `selection` 放在 `extra` 中）写进委托记录和 `guild.commission` 块。
-9. 用全新的、永不中止的信号投递需求原文；回报纪律由调用方写在 `commission` 里，插件不追加。
+9. 用全新的、永不中止的信号投递需求原文；回报默认先在本会话确认，只有 `commission` 明确授权
+   跳过确认（例如写「无需确认，直接回报」）时才直接回报。插件不追加回报纪律。
 10. 写入 `deliveredAt`；失败则结算任务为 failed、置为 `failed` 并返回 session id。
 
 先保存后投递是刻意的：在第 4 步和第 8 步之间崩溃时，会留下一条可见记录和一个

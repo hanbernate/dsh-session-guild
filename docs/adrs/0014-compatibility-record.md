@@ -25,8 +25,8 @@
 ### 0.3.0-rc.1 阻断与修复
 现象：插件激活失败（`cannot get property "root" without inject`），7 个工具未注册。根因：
 rc.1 把 vendored Cordis 升到 4.0.0-rc.12，根上下文只经 `Symbol.for('cordis.root')` 暴露。
-当时用 `rootScopeOf()` 读取该符号做最小修复；**该修复已在后续重构中移除**，当前用实例本地
-receiver `Map`，HMR 重载会丢旧实例结算句柄。宿主同时删除了 `tools.resolve/executable` 与按
+当时用 `rootScopeOf()` 读取该符号做最小修复；该修复曾在后续重构中移除，当前重新在应用根
+上下文上共享 report-job receiver `Map`，HMR 重载后的新实例仍能结算旧任务。宿主同时删除了 `tools.resolve/executable` 与按
 step 的工具可见性，7 个工具改为 `apply` 时统一常驻注册；`modelCatalog` 删除后回退到
 `llm.resolveCallConfig`。
 

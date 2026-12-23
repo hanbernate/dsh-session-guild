@@ -19,9 +19,10 @@
 `index.js` 为每个插件实例创建一个 `runtime`。`createRuntime` 用 `ctx.get(...)` 取出所需的宿主服务，
 并把具体的服务值（`workspaceRegistry`、`sessionController`、`jobs`、`attachments`、`fileUploads`、`fs` 等）
 传给 runtime 组件与工具；各组件不接收 `host` 或 `ctx` 作为创建参数。`runtime` 的组成见
-[modules/runtime.md](modules/runtime.md)。旧实现为 HMR 跨实例结算而做的根上下文
-（`Symbol.for('cordis.root')`）共享已移除：插件实例之间不共享状态，重载会重建 runtime
-与内存态。工具接收 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的
+[modules/runtime.md](modules/runtime.md)。跨实例共享只有一处：`index.js` 在初始化时从
+应用根上下文（`Symbol.for('cordis.root')`）上的 `Symbol.for('dsh-session-guild.receivers')`
+槽位取得报告结算 receiver map，并把它传给 `createCommissionJobs`，使 HMR 重载后的新实例
+仍能结算重载前登记的任务；其余 runtime 状态随实例重建。工具接收 runtime 并调用辅助方法；工具之间不互相 import。每个一级目录的
 文件清单、职责与边界见上表的模块文档。除类与 DSH 根入口 `name` / `inject` / `apply`
 外，各模块导出与文件同名的命名空间对象，调用方按命名空间成员访问（例如 `keys.signRequest`、
 `config.normalizeConfig`、`client.requestJson`）。每个模块只导出自身职责内的能力，不把另一个

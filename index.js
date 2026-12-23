@@ -97,6 +97,42 @@ import { builtins } from './lib/contracts/builtins.js'
 /** @type {readonly ('configErrors' | 'remoteErrors' | 'guildServerErrors' | 'receiverErrors')[]} */
 const ERROR_SECTIONS = Object.freeze(['configErrors', 'remoteErrors', 'guildServerErrors', 'receiverErrors'])
 
+/** Application-root slot holding live report-job settlement handles across HMR reloads. */
+const RECEIVERS = Symbol.for('dsh-session-guild.receivers')
+
+/** Cordis exposes the application root through this symbol; test contexts fall back to themselves. */
+const ROOT = Symbol.for('cordis.root')
+
+/**
+ * Resolve the application root scope, which outlives every plugin instance.
+ * @param {any} ctx - plugin context.
+ * @returns {any}
+ */
+function rootScopeOf(ctx) {
+  try {
+    return ctx?.[ROOT] ?? ctx
+  } catch {
+    return ctx
+  }
+}
+
+/**
+ * The commissionId → settlement-handle map shared by every plugin instance
+ * under one application root. Keeping it on the root lets an HMR reload's new
+ * instance settle a job its predecessor registered.
+ * @param {any} ctx - plugin context.
+ * @returns {Map<string, any>}
+ */
+function reportReceiversOf(ctx) {
+  const scope = rootScopeOf(ctx)
+  if (scope === null || (typeof scope !== 'object' && typeof scope !== 'function')) return new Map()
+  const existing = scope[RECEIVERS]
+  if (existing !== undefined) return existing
+  const created = new Map()
+  scope[RECEIVERS] = created
+  return created
+}
+
 export const name = 'session-guild'
 
 /**
@@ -283,6 +319,7 @@ function createRuntime(ctx, settings) {
     logger,
     settings,
     cache,
+    receivers: reportReceiversOf(ctx),
   })
   const inbox = runtimeInbox.createPeerInbox({
     logger,

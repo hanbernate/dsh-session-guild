@@ -437,12 +437,11 @@ Read these before relying on the plugin in production.
   session, counts against that session's background-job limit, and keeps the
   session from being archived until it settles. Hosts without the `jobs`
   service fall back to the old message delivery (configure `reportDelivery`).
-  Reloading the plugin's code (HMR) rebuilds the plugin instance, and the
-  settlement map is instance-local: a job started before the reload can no
-  longer be settled. The report is still recorded and `guild_collect` can read
-  it, but that job stays `running`. If you see a `completed` commission whose
-  job is still `running` (a zombie from a reload, a replaced jobs service, or
-  an older version), `guild_collect`'s `notes` names the job and `job_kill`
+  Reloading the plugin's code (HMR) rebuilds the plugin instance, but the
+  settlement map is shared through the application root, so the new instance
+  still settles a job its predecessor registered. If a `completed` commission
+  still has a `running` job (a zombie left by an older version or a different
+  application root), `guild_collect`'s `notes` names the job and `job_kill`
   frees the slot — it cannot alter the completed commission record.
 - **A commission completes only when the agent reports.** If the
   agent finishes but does not report, the commission stays in progress;

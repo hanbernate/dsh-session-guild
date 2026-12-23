@@ -336,11 +336,10 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
   commissionSession 回报后任务结算：`job_output` 拿到摘要，`guild_collect` 可事后补读，
   不会产生用户消息。这个任务需要会话存活、占用该会话的后台任务名额（默认 10 个），
   结算前该会话不可归档。宿主没有 `jobs` 服务时退回旧的消息投递（可配
-  `reportDelivery`）。插件代码热重载（HMR）会重建插件实例，而结算句柄（receiver map）
-  只存在于实例内存：重载前登记的任务无法再由新实例结算。回报仍会被记录、`guild_collect`
-  仍能读到，但那个任务会一直 `running`。若遇到「委托已 completed、任务却仍 running」
-  的僵尸任务（热重载、宿主 `jobs` 服务被替换或旧版本遗留），`guild_collect` 的
-  `notes` 会点名它，用 `job_kill` 释放名额即可（不会改动已完成的委托记录）。
+  `reportDelivery`）。插件代码热重载（HMR）会重建插件实例，但结算句柄（receiver map）
+  存放在应用根上下文中、跨实例共享：重载后的新实例仍能结算重载前登记的任务。若遇到
+  「委托已 completed、任务却仍 running」的僵尸任务（旧版本遗留或来自不同应用根），
+  `guild_collect` 的 `notes` 会点名它，用 `job_kill` 释放名额即可（不会改动已完成的委托记录）。
 - **只有 commissionSession 回报，委托才会完成。** commissionSession 做完但没回报，委托仍是
   in_progress；空闲或归档都不会改变它。
 - **不会自动续跑。** 重启后不会扫描、唤醒或重放；需要你明确要求继续。

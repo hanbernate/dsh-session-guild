@@ -561,6 +561,7 @@ Guild Server 的统一响应信封：
 | POST | `/availableNodes` | — | jsonbom 查询可用节点 + 嵌套工作区 |
 | POST | `/commissions` | 发布委托 | jsonbom 查询委托（替代 `/commissions/status`） |
 | POST | `/commissions/publish` | — | 发布委托 |
+| GET | `/commissions/{commissionId}?commissionSessionId=` | — | 仅 wire parity 保留的旧路由：查询参数被忽略、插件不使用；插件的单条读取也走 `POST /commissions`（取 `data.commissions[0]`） |
 | POST | `/commissions/status` | 批量查询：传入 commissionIds，返回各委托的全部内容（状态/report/文件/元数据） | 无，改用 `POST /commissions`（同样按 commissionIds 批量查询） |
 | GET | `/events` | —（p2p 用状态轮询） | SSE：`ready`、`commission.assigned`、`commission.appended`、`commission.resumed`、`commission.reported` |
 | POST | `/commissions/{commissionId}/blobs` | 上传文件到该委托的节点级 blob 存储（空 body 签名） | — |
@@ -688,7 +689,8 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
 ```
 
 响应 `data.commissions[]` 的元素是业务项本身（schema `Commission`），不是嵌套信封。单条读取也走
-`POST /commissions`，取 `data.commissions[0]`；`GET /commissions/{commissionId}` 已删除。批量里读不到的项
+`POST /commissions`，取 `data.commissions[0]`；`GET /commissions/{commissionId}?commissionSessionId=`
+只是服务端为 wire parity 保留的旧路由，查询参数被忽略、插件不调用。批量里读不到的项
 不会失败整个信封，而是用 `status: "missing"` + 项级 `code`/`error` 标记；不属于调用方
 的 id 也按项级 `not-found` 处理，而不是外层 404/502。插件保持该委托
 `in_progress`，下一次对账再试。查询只按 id，`commissionIds` 必填、最多 200 条，不发送

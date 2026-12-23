@@ -56,12 +56,14 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
 - `allowedWorkspaces` 是本机**暴露范围**（决定 server 能看到哪些工作区），条目可为 workspace id
   字符串或 `{ id, description }`；`description` 写在条目下。是否接收由 `guild-receive` skill 的
   「节点 × 工作区」判断。暴露的工作区只有名称与描述，没有路径。
-- 上报给 server 的工作区与 `guild_list_workspaces` 的远端行带 `description`（未配置为空串）；
-  本地行不带 description（本机可看 README）。
+- 插件上报给 server 的工作区与 `guild_list_workspaces` 的远端行按契约带 `description`
+  （未配置为空串）；本地行不带 description（本机可看 README）。当前社区版尚未保存/回传工作区
+  描述，发现侧会为空或省略（见下方 BOM 缺口表）。
 
 ## Guild Server 端点与行为
 
-- 发现：`POST /availableNodes` 返回可达节点与工作区（`id`、`title`、`description`）。
+- 发现：`POST /availableNodes` 返回可达节点与工作区（节点 `id`/`name`/`description`/`groups`，
+  工作区当前只有 `id`/`title`）。
   `guild_list_workspaces` 去掉 server 的节点前缀得到兼容的 `id`，用配置的 `guildServer`
   节点名显示，并把完整路由键保留为 `routingId`。调用方写 `<配置节点 id>/<workspaceId>`，
   同一 server 背后有多个内部节点且同名工作区时写 `<配置节点 id>/<routingId>`
@@ -71,7 +73,8 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
   `commissionId` 由 **Guild Server 生成**。请求不带 `protocol` 字段；幂等键是
   origin + 请求内容哈希，同内容重放返回第一次结果并置 `duplicate: true`。
 - 接收方每轮 SSE `ready`（含重连）先 `POST /workspaces` 全量上报本机暴露工作区（省略路径，
-  带 `id`/`title`/`description`；空数组表示不暴露），再做一次 `POST /commissions` 对账。
+  带 `id`/`title`；按完整契约还带 `description`/`descriptionUpdatedAt`，当前社区版只接收前两个；
+  空数组表示不暴露），再做一次 `POST /commissions` 对账。
 - 接收方通过 `GET /events` 接收 `commission.assigned` / `commission.appended` /
   `commission.resumed`；发起方在同一流上收 `commission.reported`。事件里没有发起方的
   `sessionId`，`commissionId` 是唯一标识；插件本地用台账映射 `commissionId → 会话`。
@@ -85,6 +88,124 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
 - 断线期间委托保持 `in_progress` 并附说明，恢复后由推送或对账补齐，**不会自动判失败**。
 - 文件限额只读各自本机 `receiver.maxFileBytes` / `maxFilesPerSet` / `maxFileSetBytes`；
   发送端预检、接收端按自己的配置再校验，不做能力探测。
+
+## BOM 需求字段（jsonbom）
+
+`POST /availableNodes` 和 `POST /commissions` 用 `bom` 字段树选择响应。约定：
+
+- **BOM 键是响应字段名**，不是 `@BomMapping` 的源模型路径，也不是数据库列名。响应字段叫
+  `group` 就写 `group`；`groupId` 不是 BOM 键，也不是请求键（`group_id` 只是持久化列名）。
+- 标量字段只有出现在 `bom` 里才会被 server 填充，未选中的保持 `null`/缺省。叶子 `""` 选择
+  标量或整棵子树，对象字段用嵌套 BOM 逐字段选择，`groups` 这类字符串列表用 `[]`。
+- 列表字段是例外：服务端 `Commission`/`CommissionView` 的 `artifacts`、`files` 等以空列表初始化，
+  controller 也总会 set，所以即使 `bom` 没请求它们，响应里仍可能出现 `[]`。`[]` 是 **wire 默认值**，
+  不是 BOM 选中结果；只有标量字段才会因为未选中而保持 `null`/缺省。插件读取时把 `[]` 当空列表，
+  不依赖“未请求就绝不出现”。
+- `nodeId` / `group`（`POST /availableNodes` 的筛选）和 `commissionIds`（`POST /commissions`
+  的定位）是普通请求字段，**不放进 `bom`**。
+- 当前插件只请求社区版 Guild Server 能提供的字段；插件需要但服务端尚未提供的字段单独列在
+  下面的缺口表里，不放进 BOM，避免出现“请求了但永远为空”的静默字段。
+
+### `POST /availableNodes`
+
+```json
+{
+  "nodeId": "winbox",
+  "group": "render-team",
+  "bom": {
+    "nodes": {
+      "id": "",
+      "name": "",
+      "description": "",
+      "groups": [],
+      "workspaces": { "id": "", "title": "" }
+    }
+  }
+}
+```
+
+下表字段都在插件当前 BOM 中（请求侧固定发送）；“必选/可选”表示响应缺失时插件是否还能工作。
+
+| BOM 路径 | 必选/可选 | 为什么需要 |
+|---|---|---|
+| `nodes` | 必选 | 发现结果根；没有它无法列出任何节点/工作区 |
+| `nodes[].id` | 必选 | server 内部节点 id，参与 `routingId` 和发布目标路由 |
+| `nodes[].name` | 可选 | 给用户显示的节点名；缺失时插件退回 id |
+| `nodes[].description` | 可选 | 节点说明，帮助选择目标 |
+| `nodes[].groups` | 可选 | 节点所属组；用于按组过滤和展示 |
+| `nodes[].workspaces` | 必选 | 该节点暴露给调用方的工作区列表；发布目标从这里来 |
+| `nodes[].workspaces[].id` | 必选 | 路由键 `nodeId/remoteId`；插件去前缀得到 workspace id，并保留完整键为 `routingId` |
+| `nodes[].workspaces[].title` | 可选 | 工作区显示名；缺失时为空串 |
+
+社区版当前 `Workspace` / `WorkspaceDescriptor` 只有 `id`/`title`，没有
+`workspaces[].description` 与 `descriptionUpdatedAt`；插件据此降级（描述为空、时间戳省略），
+不把这个需求静默写进 BOM。
+
+### `POST /commissions`
+
+```json
+{
+  "commissionIds": ["q-1a2b3c4d"],
+  "bom": {
+    "commissions": {
+      "commissionId": "",
+      "status": "",
+      "outcome": "",
+      "summary": "",
+      "round": "",
+      "title": "",
+      "group": "",
+      "access": "",
+      "artifacts": { "path": "", "description": "", "exists": "", "bytes": "", "isDirectory": "" },
+      "checkedAt": "",
+      "code": "",
+      "error": ""
+    }
+  }
+}
+```
+
+| BOM 路径 | 必选/可选 | 为什么需要 |
+|---|---|---|
+| `commissions` | 必选 | 批量查询结果根；每项是 `Commission` 本身，不是嵌套信封 |
+| `commissions[].commissionId` | 必选 | 定位委托、把结果对回本地台账；缺失项也靠它标识 |
+| `commissions[].status` | 必选 | 判断 `in_progress`/`completed`/`declined`；批量失败项为 `status: "missing"` |
+| `commissions[].outcome` | 可选 | 最新报告结局（当前服务端为 `completed`/`declined`），用于判断报告是否终态 |
+| `commissions[].summary` | 可选 | 报告摘要文本 |
+| `commissions[].round` | 必选 | 轮次；append/报告与本地轮的匹配依赖它 |
+| `commissions[].title` | 可选 | 会话标题展示 |
+| `commissions[].group` | 可选 | 发布后 server 解析出的有效接收 ACL 组；**BOM 键就是 `group`，不是 `groupId`** |
+| `commissions[].access` | 可选 | 有效 ACL；社区版返回 `{ owner, group, other }` 对象（插件当前按模式字符串归一化，暂不能直接消费，见下方差异） |
+| `commissions[].artifacts` | 可选 | 报告产物列表；下面五个子字段给出路径与存在性/大小等。未选中时响应也可能是 `[]`（wire 默认值） |
+| `commissions[].artifacts[].path` | 可选 | 产物路径，公开展示 |
+| `commissions[].artifacts[].description` | 可选 | 产物说明 |
+| `commissions[].artifacts[].exists` | 可选 | 产物体是否存在 |
+| `commissions[].artifacts[].bytes` | 可选 | 产物字节数 |
+| `commissions[].artifacts[].isDirectory` | 可选 | 产物是否为目录 |
+| `commissions[].checkedAt` | 可选 | server 观测时间戳，展示用 |
+| `commissions[].code` | 可选 | 批量失败项的错误码（如 `not-found`）；外层信封仍成功 |
+| `commissions[].error` | 可选 | 批量失败项的错误文本 |
+
+插件当前不请求 `files`（服务端支持 `digest`/`name`/`bytes`），附件仍从
+`commission.reported`/报告帧获取；但 `files` 列表仍可能以 `files: []` 出现在查询响应里，这是
+wire 默认值，不代表 BOM 选中了它。`missing` 是服务端强制保留的控制字段，响应里通过
+`status: "missing"` 表达，不写进 BOM。
+
+### 插件需求 vs 服务端当前能力
+
+以下字段插件有明确需求，但社区版当前不提供；当前 BOM 不请求，插件按缺失降级：
+
+| 字段 | 位置 | 服务端现状 | 结论 |
+|---|---|---|---|
+| `workspaces[].description`、`workspaces[].descriptionUpdatedAt` | `POST /availableNodes` | 无 wire 字段；`POST /workspaces` 也不接收 | 建议服务端补齐注册、存储与发现响应；插件暂降级 |
+| `reportSeq`、`acceptance`、`question` | `POST /commissions` | `CommissionView`/`Commission`/`ReportCommissionRequest` 都没有；报告只支持 `completed`/`declined` | `ask`/`accepted` 轮内事件需要服务端整套补齐；插件暂降级 |
+| `suggestedWorkspace`、`workspaceDescriptionUpdatedAt` | `POST /commissions` 与 report | 无 wire 字段 | 服务端需要拒绝改投反馈时再加；插件暂不使用 |
+| `archived`、`running`、`active` | `POST /commissions` | `Commission` DTO 有字段，但 `CommissionView` 没有、查询路径不填 | 插件暂按 `false` 观察；服务端需要时补查询映射 |
+| `extra` | `POST /commissions` | 无此 wire 字段 | 插件自身扩展，不应向服务端请求 |
+
+另有一处相关形状差异：社区版 `Commission.access` 是 ACL 对象
+`{ owner, group, other }`，插件侧当前只接受三位八进制字符串；这是字段消费方式问题，
+不是 BOM 键名问题，需在插件访问控制归一化或服务端 wire 形状上单独对齐。
 
 ## 验证
 

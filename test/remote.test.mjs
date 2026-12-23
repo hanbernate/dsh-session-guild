@@ -892,7 +892,16 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.deepEqual(availableBody.bom.nodes.groups, [], 'groups are requested through the bom tree')
   assert.equal(availableBody.bom.nodes.workspaces.id, '')
   assert.equal(availableBody.bom.nodes.workspaces.title, '')
-  assert.equal(availableBody.bom.nodes.workspaces.descriptionUpdatedAt, '')
+  assert.equal(
+    Object.hasOwn(availableBody.bom.nodes.workspaces, 'descriptionUpdatedAt'),
+    false,
+    'the BOM does not request workspace fields the community server does not expose',
+  )
+  assert.equal(
+    Object.hasOwn(availableBody.bom.nodes.workspaces, 'description'),
+    false,
+    'workspace descriptions are a recorded server gap, not a silent BOM request',
+  )
   await publisher.tools.get('guild_list_workspaces').execute({ group: 'render-team' }, publisher.exec())
   assert.equal(availableBodies.at(-1).group, 'render-team', 'the group filter is a request field, not a bom leaf')
 
@@ -940,11 +949,28 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.deepEqual(Object.keys(queryBody).sort(), ['bom', 'commissionIds'], 'the query carries only ids and the bom tree')
   assert.equal(queryBody.bom.commissions.commissionId, '')
   assert.equal(Object.hasOwn(queryBody.bom.commissions, 'sessionId'), false, 'the Commission schema has no sessionId')
-  assert.equal(Object.hasOwn(queryBody.bom.commissions, 'files'), false, 'the Commission schema has no files')
+  assert.equal(Object.hasOwn(queryBody.bom.commissions, 'files'), false, 'the plugin reads report files from frames, not the query')
   assert.equal(queryBody.bom.commissions.group, '')
   assert.equal(queryBody.bom.commissions.access, '')
   assert.equal(queryBody.bom.commissions.code, '')
   assert.equal(queryBody.bom.commissions.error, '')
+  for (const field of [
+    'reportSeq',
+    'acceptance',
+    'question',
+    'suggestedWorkspace',
+    'workspaceDescriptionUpdatedAt',
+    'archived',
+    'running',
+    'active',
+    'extra',
+  ]) {
+    assert.equal(
+      Object.hasOwn(queryBody.bom.commissions, field),
+      false,
+      `${field} is not exposed by the current community server query path and is not requested`,
+    )
+  }
   assert.equal(paths.includes('POST /guild/v1/availableNodes'), true)
   assert.equal(paths.includes('POST /guild/v1/commissions/publish'), true)
   assert.equal(paths.includes('POST /guild/v1/commissions'), true)

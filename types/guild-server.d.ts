@@ -36,7 +36,12 @@ export type GuildServerErrorCode =
   | 'rate-limited'
   | 'blob-expired'
 
-/** jsonbom tree for `POST /availableNodes`. */
+/**
+ * jsonbom tree for `POST /availableNodes`. Keys are response field names, not
+ * `@BomMapping` source paths. The current community server's `Workspace` only
+ * exposes `id` and `title`; the plugin requirements `description` and
+ * `descriptionUpdatedAt` are not requested here (see docs/remote.md §5.3).
+ */
 export interface GuildServerAvailableNodesBom {
   nodes: {
     id: string
@@ -46,8 +51,6 @@ export interface GuildServerAvailableNodesBom {
     workspaces: {
       id: string
       title: string
-      description: string
-      descriptionUpdatedAt: string
     }
   }
 }
@@ -142,7 +145,18 @@ export interface GuildServerPublishData {
   relay?: GuildServerPublishRelay
 }
 
-/** jsonbom tree for the batch query `POST /commissions`. */
+/**
+ * jsonbom tree for the batch query `POST /commissions`. Keys are response field
+ * names: the receiving group is `group`, not `groupId`. The current community
+ * server's query path (`CommissionView` -> `Commission`) only fills these
+ * fields; plugin requirements the server does not provide yet are recorded in
+ * docs/remote.md §5.3 and are intentionally absent here.
+ *
+ * List fields (`artifacts`, `files`, ...) are initialized as empty lists by the
+ * server and may serialize as `[]` even when not selected by this BOM. `[]` is a
+ * wire default, not proof of selection; only unselected scalar fields stay
+ * null/absent.
+ */
 export interface GuildServerCommissionsQueryBom {
   commissions: {
     commissionId: string
@@ -150,14 +164,6 @@ export interface GuildServerCommissionsQueryBom {
     outcome: string
     summary: string
     round: string
-    reportSeq: string
-    acceptance: string
-    question: {
-      text: string
-      askedAt: string
-    }
-    suggestedWorkspace: string
-    workspaceDescriptionUpdatedAt: string
     title: string
     group: string
     access: string
@@ -168,11 +174,7 @@ export interface GuildServerCommissionsQueryBom {
       bytes: string
       isDirectory: string
     }
-    archived: string
-    running: string
-    active: string
     checkedAt: string
-    extra: string
     code: string
     error: string
   }
@@ -188,6 +190,17 @@ export interface GuildServerCommissionsQueryRequest {
 export interface GuildServerQuestion {
   text: string
   askedAt: number
+}
+
+/**
+ * Commission ACL as the community Guild Server currently serializes it.
+ * The plugin also accepts the three-digit octal string form used by the direct
+ * implementation; see `lib/shared/access.js`.
+ */
+export interface GuildServerCommissionAcl {
+  owner: string
+  group: string
+  other: string
 }
 
 /**
@@ -210,7 +223,7 @@ export interface GuildServerStatusFields {
   artifacts?: GuildArtifact[]
   files?: FileRef[]
   group?: string
-  access?: string
+  access?: string | GuildServerCommissionAcl
   archived?: boolean
   running?: boolean
   active?: boolean
@@ -223,7 +236,9 @@ export interface GuildServerStatusFields {
 /**
  * One `Commission` row returned by `POST /commissions`. A missing/unreadable
  * item is the same shape with `status: "missing"` plus item-level `code`/`error`.
- * Query rows do not carry `files` (see `docs/remote.md` §5.3 and `status.js`).
+ * The plugin's current BOM does not request `files`, so rows observed by this
+ * plugin do not carry reported files; the wire may still carry `files: []` as
+ * the server's default list value (see `docs/remote.md` §5.3 and `status.js`).
  */
 export interface GuildServerCommission extends GuildServerStatusFields {
   status: CommissionStatus | 'missing'
@@ -304,7 +319,7 @@ export interface GuildServerAssignedPayload {
   questValue?: number
   sandboxPermission?: string
   group?: string
-  access?: string
+  access?: string | GuildServerCommissionAcl
   routing: GuildServerRouting
   client?: GuildServerPublishClient
   guild: GuildServerGuildInfo

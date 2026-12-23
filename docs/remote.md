@@ -595,8 +595,22 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
 
 插件只发送下面的结构，不引入 Java 库。它**不**请求 `/commissions/status`；工作区用自己的
 快照路由 `POST /workspaces` 上报，附件由 `GET /commissions/{commissionId}/blobs/{digest}` 拉取。
-`bom` 里出现的字段才会被 server 填充；嵌套对象（`workspaces`/`artifacts`/`files`）
-同样按树投影。`nodeId`、`group` 是普通筛选字段，**不放进 `bom`**。
+
+BOM 约定：
+
+- `bom` 的键是客户端要的**响应字段名**（JSON 字段名），标量字段只有出现的键才会被 server 填充；
+  嵌套对象（`workspaces`/`artifacts`）同样按树投影。
+- **列表字段是例外**：服务端 `Commission`/`CommissionView` 的 `artifacts`、`files` 等以空列表
+  初始化，controller 也总会 set，所以即使 `bom` 未请求这些字段，响应仍可能带 `[]`。这个 `[]` 是
+  **wire 默认值**，不是 BOM 选中结果；只有标量字段才会因未选中而保持 `null`/缺省。插件读取时
+  把 `[]` 当空列表，不依赖“未请求就绝不出现”。
+- `nodeId`、`group`（`POST /availableNodes` 的筛选）和 `commissionIds`（`POST /commissions` 的定位）
+  是普通请求字段，**不放进 `bom`**。
+- BOM 键不是 `@BomMapping` 的源模型路径，也不是数据库列名。响应字段叫 `group` 就写 `group`；
+  `groupId` 既不是当前响应字段名，也不是 BOM 请求键（`CommissionRow` 的 `group_id` 只是列名）。
+- 叶子值 `""` 选择标量或整棵子树；对象字段用嵌套 BOM 逐字段选择；`groups` 这类字符串列表用 `[]`。
+- 当前插件只请求社区版服务端能提供的字段；插件需要但服务端尚未提供的字段见本节末尾的缺口表，
+  不会以“请求了但永远为空”的方式静默夹在 BOM 里。
 
 ```json
 // POST /availableNodes
@@ -609,7 +623,7 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
       "name": "",
       "description": "",
       "groups": [],
-      "workspaces": { "id": "", "title": "", "description": "", "descriptionUpdatedAt": "" }
+      "workspaces": { "id": "", "title": "" }
     }
   }
 }
@@ -632,9 +646,7 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
         "workspaces": [
           {
             "id": "winbox/6b0e6f0e-…",
-            "title": "渲染管线",
-            "description": "负责视频渲染",
-            "descriptionUpdatedAt": "2026-12-20T00:00:00.000Z"
+            "title": "渲染管线"
           }
         ]
       }
@@ -643,7 +655,8 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
 }
 ```
 
-- 响应不再有 `ok`；节点归属由父节点表达，workspace 至少有 `id`/`title`，可带 `description` 与 `descriptionUpdatedAt`（UTC ISO-8601）。
+- 响应不再有 `ok`；节点归属由父节点表达。社区版当前 `Workspace` 只有 `id`/`title`；
+  `WorkspaceDescriptor` 也没有 `description`/`descriptionUpdatedAt` 字段，因此暂时无法从发现接口取得。
 - `workspaces[].id` 是路由键 `nodeId/remoteId`（`nodeId` 是 server 内部节点 id）；
   插件在 `guild_list_workspaces` 里去前缀得到 `id`/`remoteId`，并保留完整路由键为
   `routingId`，同时通过 `node` 引用配置的 Guild Server。`guild_publish_commission`
@@ -651,8 +664,9 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
   选中目标后再把这个路由键发给 server；同一 server 内多节点同名工作区未限定时会
   报错并列出所有候选，不会静默取第一个。
 - 节点的 `groups` 是所属组列表；`group` 过滤只返回属于该组的节点。
-- 插件把每个 workspace 展平时保留 `id`/`title`/`description`/`descriptionUpdatedAt`，并把完整路由键作为
-  `routingId` 暴露；`guild_list_workspaces` 的 workspace 行只用 `node` 引用配置的
+- 插件把每个 workspace 展平时保留 `id`/`title`；`description` 在服务端未提供时为空串，
+  `descriptionUpdatedAt` 只在服务端确实返回时出现。完整路由键作为 `routingId` 暴露；
+  `guild_list_workspaces` 的 workspace 行只用 `node` 引用配置的
   Guild Server，不再重复节点信息；`id` 只含 workspace 本身，不含 `nodeId/` 前缀，
   `routingId` 则保留节点前缀供多节点消歧。
 
@@ -667,20 +681,11 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
       "outcome": "",
       "summary": "",
       "round": "",
-      "reportSeq": "",
-      "acceptance": "",
-      "question": { "text": "", "askedAt": "" },
-      "suggestedWorkspace": "",
-      "workspaceDescriptionUpdatedAt": "",
       "title": "",
       "group": "",
       "access": "",
       "artifacts": { "path": "", "description": "", "exists": "", "bytes": "", "isDirectory": "" },
-      "archived": "",
-      "running": "",
-      "active": "",
       "checkedAt": "",
-      "extra": "",
       "code": "",
       "error": ""
     }
@@ -695,6 +700,28 @@ append / resume 请求体不带 `commissionSessionId`。接收端从自己的 `c
 的 id 也按项级 `not-found` 处理，而不是外层 404/502。插件保持该委托
 `in_progress`，下一次对账再试。查询只按 id，`commissionIds` 必填、最多 200 条，不发送
 `status`/`workspace`/`round`/`limit` 这些筛选或分页字段；空列表不请求，直接返回空结果。
+
+当前社区版 `CommissionView` 能提供给 `POST /commissions` 的字段就是上面这棵树：
+`commissionId`、`status`、`outcome`、`summary`、`round`、`title`、`group`、`access`、
+`artifacts`、`checkedAt`、`code`、`error`，另有控制字段 `missing` 与嵌套的 `files`
+（`digest`/`name`/`bytes`）。插件当前不请求 `files`，附件仍从报告帧获取；但 `files` 仍可能以
+`files: []` 出现在查询响应里（wire 默认值，不是 BOM 选中），同理未选中的 `artifacts` 也可能是
+`[]`。`missing` 由服务端强制保留，批量失败项在响应里表现为 `status: "missing"` + 项级
+`code`/`error`。
+
+插件需求与当前社区版能力的缺口（插件不请求这些字段，缺失时降级）：
+
+| 字段 | 端点 | 服务端现状 | 插件处理 / 建议 |
+|---|---|---|---|
+| `workspaces[].description`、`workspaces[].descriptionUpdatedAt` | `POST /availableNodes` | `Workspace` 只有 `id`/`title`；`POST /workspaces` 的 `WorkspaceDescriptor` 也没有字段可接收 | `description` 降级为空串、时间戳省略；建议服务端补齐注册、存储与发现响应 |
+| `reportSeq`、`acceptance`、`question` | `POST /commissions` | `CommissionView`/`Commission`/`ReportCommissionRequest` 都没有；服务端报告只支持 `completed`/`declined` | 插件按缺失降级；`ask`/`accepted` 轮内事件需要服务端整套补齐 |
+| `suggestedWorkspace`、`workspaceDescriptionUpdatedAt` | `POST /commissions` 与 report | 无对应 wire 字段 | 插件不使用拒绝改投反馈；服务端需要时再加 |
+| `archived`、`running`、`active` | `POST /commissions` | `Commission` DTO 有字段，但 `CommissionView` 没有、查询路径不填 | 插件按 `false` 观察；需要时服务端补查询映射 |
+| `extra` | `POST /commissions` | 无此 wire 字段 | 插件自身扩展，不向服务端请求 |
+
+另有一处相关形状差异（不是缺失字段）：`Commission.access` 在社区版是 ACL 对象
+`{owner, group, other}`，而插件侧当前按三位八进制模式字符串归一化；请求 `access` 能拿到值，
+但插件暂时不能直接消费，见 DSH 插件侧的类型与 `access.normalizeAccess`。
 
 ### 5.4 发布（Guild Server）
 
@@ -777,6 +804,9 @@ wire 上没有 `mode`，也没有 `selection`：回报纪律由委托正文 `com
 4=读正文/状态/报告/事件，2=追加/steer/取消，1=领取/执行/提交完成或拒绝，默认 **750**。
 它与 `sandboxPermission`（目标 Session 的 sandbox preset）是**两套概念**，不要混用。
 `Commission.access` 是读取它的唯一出口。
+注意：社区版当前把 `access` 序列化为 ACL 对象 `{ owner, group, other }`（发布请求也按该对象
+反序列化），而插件侧当前按上述三位八进制字符串发送和归一化；这是尚待对齐的 wire 形状差异
+（见 §5.3 末尾），本轮 BOM 字段整理不改变它。
 
 `files` 省略时是纯文本委托；给了 `files` 时，请求 JSON 只带文件引用，其中
 `location` 是 `{ protocol, extra? }`。内置 `guild-server` / `receiver-blob` / `peer-blob`
@@ -809,6 +839,11 @@ Guild Server 转发 `commission.assigned` 时必须携带 publish 的
 // { "status": "declined", "summary": "本机没有 GPU", "suggestedWorkspace": "winbox/w-audio",
 //   "workspaceDescriptionUpdatedAt": "2026-12-20T00:00:00.000Z" }
 ```
+
+> 本节是插件侧对服务端的完整契约要求；当前社区版只实现 `completed`/`declined` 终态，
+> 尚不支持 `ask`/`accepted`、`reportSeq`、`suggestedWorkspace`、`workspaceDescriptionUpdatedAt`
+> 以及查询返回的 `acceptance`/`question` 等字段（见 §5.3 缺口表）。在服务端补齐前，插件对
+> 这些缺失字段降级，`POST /commissions` 的 BOM 也不请求它们。
 
 响应都在信封 `data` 里：
 
@@ -860,6 +895,8 @@ append / resume / cancel 只用 `commissionId`。
   工作区（`receiver.enabled` 为假时插件上报空数组）。上限 500。
 - 数据来源与直连的 `GET /workspaces` 一致：`registry.list()` 按
   `receiver.allowedWorkspaces` 过滤，发 `id`、`title`、`description` 和可选的 `descriptionUpdatedAt`（UTC ISO-8601），**不发路径**。`POST /availableNodes` 的嵌套 workspace、直连 `GET /workspaces` 与 `guild_list_workspaces` 的远端行都返回同一字段；描述写入由外部描述提供方负责。
+- 当前社区版的 `WorkspaceDescriptor` 只接收 `id`/`title`，`description`/`descriptionUpdatedAt`
+  会被忽略（见 §5.3 缺口表）；插件仍按完整契约发送，发现侧在服务端补齐前为空或省略。
 - 成功信封 `data` 是 `{count}`，`code` 必须为空串。每次 SSE `ready`（含重连）都上报
   一次。工作区注册表没有变更事件可供插件订阅，因此目前只在 `ready` 上报，不额外轮询（附件与报告处理见 [ADR-0012](adrs/0012-server-side-report-and-attachments.md)）。
 - 旧 Guild Server 没有该路由时返回 404；插件只记一条 warning，链路与对账照常继续。

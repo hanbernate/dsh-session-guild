@@ -114,13 +114,15 @@ profile 配置里；配置只决定哪些工作区**暴露**给节点（名称�
 3. 按任务要求完成工作，产物落在本机磁盘上。**回报默认先确认**：把摘要、改动和待确认事项
    发给本会话的人，得到明确同意后再 `guild_report`；只有委托正文明确授权跳过确认（例如写
    「无需确认，直接回报」）才可跳过。
-4. `guild_report` 的 `artifacts` 写**本机绝对路径**；commissionClient 只拿到路径与存在性/大小，
-   文件本身不会跨机传输。`ask`/`accepted`/`declined` 不支持 `artifacts`/`files`。
+4. `guild_report` 的 `artifacts` 仍用**本机绝对路径**标识产物；这些路径会并入 `files`，由工具导出成
+   文件位置引用 `{ name, bytes?, sha256?, location }`。报告里的 `artifacts` 只保存
+   `{ file, description? }`，`file` 是同一报告 `files` 数组的下标，不再带本机路径、存在性或大小。
+   `files` 是文件传输层；产物必须是普通文件（目录先打包）。`ask`/`accepted`/`declined` 不支持
+   `artifacts`/`files`。
 5. `summary` 写清改了什么、关键决定、以及需要 commissionClient 确认的事。
-6. 确实需要把文件本体交给 commissionClient 时，在 `completed` 的 `guild_report` 中把绝对路径放进
-   `files`：插件会把每个文件导出成一个位置引用 `{ protocol, extra? }`；接收方按该协议拉取，
-   协议特有数据（包括多备份）由协议实现放在 `extra`，工具不校验。只回路径时用 `artifacts`。
-   两边的文件大小上限都会生效；`files` 的位置导出/上传失败会让本次回报失败
+6. 需要交付文件本体时，在 `completed` 的 `guild_report` 中把绝对路径放进 `files`（`artifacts` 里的路径
+   会自动并入）；接收方按 `location` 的协议拉取，协议特有数据（包括多备份）由协议实现放在 `extra`，
+   工具不校验。两边的文件大小上限都会生效；`files` 的位置导出/上传失败会让本次回报失败
    （委托保持未完成），不会静默降级成只发路径。
 
 ## 不要做的事

@@ -168,11 +168,13 @@ export interface GuildServerCommissionsQueryBom {
     group: string
     access: string
     artifacts: {
-      path: string
+      file: string
       description: string
-      exists: string
+    }
+    files: {
+      digest: string
+      name: string
       bytes: string
-      isDirectory: string
     }
     checkedAt: string
     code: string

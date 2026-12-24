@@ -949,7 +949,7 @@ test('a guild-server publish reads the envelope and server commissionId, filters
   assert.deepEqual(Object.keys(queryBody).sort(), ['bom', 'commissionIds'], 'the query carries only ids and the bom tree')
   assert.equal(queryBody.bom.commissions.commissionId, '')
   assert.equal(Object.hasOwn(queryBody.bom.commissions, 'sessionId'), false, 'the Commission schema has no sessionId')
-  assert.equal(Object.hasOwn(queryBody.bom.commissions, 'files'), false, 'the plugin reads report files from frames, not the query')
+  assert.deepEqual(queryBody.bom.commissions.files, { digest: '', name: '', bytes: '' }, 'the query selects file descriptors so artifact pointers resolve')
   assert.equal(queryBody.bom.commissions.group, '')
   assert.equal(queryBody.bom.commissions.access, '')
   assert.equal(queryBody.bom.commissions.code, '')
@@ -1370,7 +1370,7 @@ test('publish creates a peer session and the pushed report settles the local job
   assert.match(outcome.result, /渲染完成/)
   assert.match(outcome.result, /渲染机/)
   assert.match(outcome.result, /trailer\.mp4/)
-  assert.match(outcome.result, /以下产物路径均为该机器上的路径/)
+  assert.match(outcome.result, /来自远端节点/)
 
   const collected = await publisher.tools.get('guild_collect').execute({ commissionId: commission.commissionId }, publisher.exec())
   assert.deepEqual(Object.keys(collected).sort(), ['commission', 'report'])
@@ -1379,9 +1379,10 @@ test('publish creates a peer session and the pushed report settles the local job
   assert.equal(collected.report.summary, '渲染完成')
   assert.equal(collected.commission.extra.remote.nodeName, '渲染机')
   assert.equal(collected.commission.commissionSessionId, undefined)
-  assert.equal(collected.report.artifacts[0].exists, true)
-  assert.equal(collected.report.artifacts[0].bytes, Buffer.byteLength('video-bytes'))
-  assert.equal(collected.report.artifacts[0].artifactLine, `${artifact}（成片，存在，11 B）`)
+  assert.equal(collected.report.artifacts[0].file, 0)
+  assert.equal(collected.report.artifacts[0].description, '成片')
+  assert.equal(collected.report.files[0].name, 'trailer.mp4')
+  assert.equal(collected.report.files[0].bytes, Buffer.byteLength('video-bytes'))
 })
 
 test('remote append carries a file into the existing agent session', async t => {
@@ -1468,6 +1469,13 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
       stream = res
       res.write('event: ready\ndata: {"node":{"id":"hub","name":"Hub"},"description":"hub"}\n\n')
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/guild/v1/blobs') {
+      readBody(buffer => {
+        const digest = `sha256:${createHash('sha256').update(buffer).digest('hex')}`
+        respond(200, { digest, bytes: buffer.length })
+      })
       return
     }
     if (req.method === 'POST' && url.pathname === '/guild/v1/commissions/q-hub-in/report') {
@@ -1575,14 +1583,14 @@ test('a guild-server downlink creates the agent session and reports over HTTP', 
   assert.equal(reports[0].status, 'accepted')
   assert.equal(reports[0].reportSeq, 1)
   assert.equal(Object.hasOwn(completedReport, 'sessionId'), false, 'the report carries no agent session id')
-  assert.equal(Object.hasOwn(completedReport, 'files'), false, 'the report carries only artifact locations')
   assert.equal(completedReport.round, 1)
   assert.equal(completedReport.reportSeq, 2)
   assert.equal(completedReport.status, 'completed')
   assert.equal(completedReport.summary, '完成')
-  assert.equal(completedReport.artifacts[0].path, artifact)
-  assert.equal(completedReport.artifacts[0].exists, true)
-  assert.equal(completedReport.artifacts[0].bytes, Buffer.byteLength('hub-output'))
+  assert.deepEqual(completedReport.artifacts, [{ file: 0, description: '产物' }])
+  assert.equal(completedReport.files[0].name, 'hub-out.bin')
+  assert.equal(completedReport.files[0].bytes, Buffer.byteLength('hub-output'))
+  assert.equal(completedReport.files[0].location.protocol, 'guild-server')
 
   stream.write(`event: commission.appended\ndata: ${JSON.stringify({
     type: 'commission.appended', commissionId: 'q-hub-in', message: '再来一轮', round: 2,
@@ -2368,7 +2376,7 @@ test('a trusted peer cannot fall back to a self-reported session id without a le
     recordMessage(commissionRecordFor(commissionId, HUB_ID, targetId)),
     recordMessage({
       ...reportRecordFor(commissionId, 'TOP-SECRET-SUMMARY'),
-      artifacts: [{ path: '/secret/artifact', description: 'SECRET-NOTE' }],
+      artifacts: [{ file: 0, description: 'SECRET-NOTE' }],
     }),
   )
   receiver.sessions.set(targetId, target)

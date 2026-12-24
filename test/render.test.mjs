@@ -101,7 +101,7 @@ test('renderCollect returns only JSON for local artifacts', () => {
       outcome: 'completed',
       summary: '完成',
       files: [{ name: 'a.txt', bytes: 10, location: { protocol: 'local' } }],
-      artifacts: [{ path: '/tmp/out.txt', artifactLine: '/tmp/out.txt（5 B）' }],
+      artifacts: [{ file: 0, description: '结果' }],
     },
   }
   const blocks = collect.render({}, value)
@@ -125,7 +125,7 @@ test('renderCollect leaves implementation hints in commission.notes and emits on
       round: 1,
       outcome: 'completed',
       summary: '完成',
-      artifacts: [{ path: '/tmp/out.txt', artifactLine: '/tmp/out.txt（5 B）' }],
+      artifacts: [{ file: 0, description: '结果' }],
     },
   }
   const blocks = collect.render({}, value)
@@ -180,7 +180,7 @@ test('renderReport returns the result JSON without translating the receipt', () 
   assert.deepEqual(resultJson(blocks), value)
 })
 
-test('renderReport prepends only the remote artifact hint', () => {
+test('renderReport emits only the result JSON for remote artifact references', () => {
   const value = {
     delivered: true,
     delivery: 'remote',
@@ -189,12 +189,11 @@ test('renderReport prepends only the remote artifact hint', () => {
     commissionId: 'c1',
     round: 2,
     outcome: 'completed',
-    artifacts: [{ path: '/tmp/out', artifactLine: '/tmp/out' }],
+    artifacts: [{ file: 0 }],
+    files: [{ name: 'out.bin', bytes: 3, location: { protocol: 'peer-blob' } }],
   }
   const blocks = report.render({ summary: '第二轮完成' }, value)
-  assert.equal(blocks.length, 2)
-  assert.match(blocks[0].text, /远端机器/)
-  assert.match(blocks[0].text, /文件未跨机传输/)
+  assert.equal(blocks.length, 1)
   assert.deepEqual(resultJson(blocks), value)
 })
 
@@ -209,7 +208,7 @@ test('guild_report projectContent appends the durable record block', () => {
     commissionId: 'c1',
     round: 1,
     outcome: 'completed',
-    artifacts: [{ path: '/tmp/out', artifactLine: '/tmp/out（5 B）' }],
+    artifacts: [{ file: 0 }],
   }
   const rendered = tool.output.render(args, value)
   const content = tool.projectContent({ arguments: args }, { isError: false, value, content: rendered })
@@ -221,7 +220,7 @@ test('guild_report projectContent appends the durable record block', () => {
     round: 1,
     outcome: 'completed',
     summary: '已完成',
-    artifacts: [{ path: '/tmp/out', artifactLine: '/tmp/out' }],
+    artifacts: [{ file: 0 }],
   })
   assert.equal(tool.projectContent({ arguments: args }, { isError: true, content: [] }), undefined)
 })

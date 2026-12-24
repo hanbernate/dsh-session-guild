@@ -346,7 +346,7 @@ test('a cold agent report is recovered from its message-aligned history', async 
                 round: 1,
                 outcome: 'completed',
                 summary: '冷读到的结果',
-                artifacts: [{ path: '/tmp/cold-out.txt', exists: true, bytes: 3 }],
+                artifacts: [{ file: 0, description: '冷读结果' }],
                 files: [{
                   name: 'cold.txt',
                   bytes: 3,
@@ -365,7 +365,7 @@ test('a cold agent report is recovered from its message-aligned history', async 
   const collected = await f.tools.get('guild_collect').execute({ commissionId: published.commission.commissionId }, f.clientExec())
   assert.equal(collected.commission.status, 'completed')
   assert.equal(collected.report.summary, '冷读到的结果')
-  assert.equal(collected.report.artifacts[0].path, '/tmp/cold-out.txt')
+  assert.equal(collected.report.artifacts[0].file, 0)
   assert.equal(collected.report.files[0].location.extra.path, '/tmp/cold.txt')
 })
 

@@ -229,15 +229,17 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 ## `guild_report`
 
 - 输入：`summary`（必填，不能为空）、`outcome`（可选，`ask`/`accepted`/`declined`/`completed`，默认
-  `completed`）、`artifacts`（可选，`[{ path, description? }]`，路径元数据，仅 `completed` 支持）、
-  `files`（可选，绝对路径清单，仅 `completed` 支持）、`suggestedWorkspace`（仅 `declined`，与 publish 兼容的
+  `completed`）、`artifacts`（可选，`[{ path, description? }]`，用本机路径标识产物，仅 `completed` 支持）、
+  `files`（可选，绝对路径清单，文件传输层，仅 `completed` 支持）、`suggestedWorkspace`（仅 `declined`，与 publish 兼容的
   workspace ref）、`workspaceDescriptionUpdatedAt`（仅 `declined`，UTC ISO-8601，仅确实更新本机描述时填）。插件为每个文件导出一个位置引用
   `{ name, bytes?, sha256?, location: { protocol, extra? } }`；工具载荷只带位置，不带字节。
   不同 protocol 由对应实现负责把字节放到可拉取的位置；接收方收到位置后按协议主动拉取。
+  `artifacts` 中列出的路径会自动并入 `files`；报告只保存 `{ file, description? }`，其中 `file` 是
+  同一报告 `files` 数组的下标。产物必须是普通文件（目录请先打包），不再保存路径、存在性、大小或目录标记。
   `location.extra` 由协议实现定义，工具不校验。
 - 输出是 agent 侧的动作回执：`{ delivered, delivery, settled, to, commissionId, round, reportSeq?, outcome,
   note?, files?, artifacts?, suggestedWorkspace?, workspaceDescriptionUpdatedAt? }`，不是 `Commission`，也不包在 `{ commission }` 里；`note`
-  仍是单个字符串。工具结果是该对象的 JSON；`guild.report` 持久化记录块（含 `outcome`/`reportSeq`/`summary`/`askedAt`/`artifacts`/`files`/拒绝反馈字段）由 `projectContent` 追加在结果之后。远端 `artifacts` 存在时，JSON 前会带一条“文件未跨机传输”的提示文本块。
+  仍是单个字符串。工具结果是该对象的 JSON；`guild.report` 持久化记录块（含 `outcome`/`reportSeq`/`summary`/`askedAt`/`artifacts`/`files`/拒绝反馈字段）由 `projectContent` 追加在结果之后。`artifacts` 指向 `files`，不再附带“文件未跨机传输”的提示块。
 - 只有收到过委托的 commissionSession 可以回报。
 - **轮内事件与终态**：`ask` 只设置一个待回答问题（同一时刻一个，回答由 `guild_append` 投递且不新开 round），
   不改变委托状态/接受状态、不结算 job；`accepted` 把接受状态从 `pending` 改为 `accepted`（每轮最多一次，可在
@@ -264,11 +266,11 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - 摘要不截断（长度由模型决定），并写进 `guild.report` 记录块（commissionSession 自己的工具
   结果里，含 `round`、`outcome`、`artifacts`、`files`），作为重启后的补读来源。prompt 投递的
   请求身份按轮次区分：第 1 轮是 `report:<commissionId>`，第 n 轮是 `report:<commissionId>:r<n>`。
-- `artifacts` 在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；要回传文件本体，
-  把路径也写进 `files`。插件只把文件位置放进报告，接收方通过注册的协议拉取；本机与
-  跨机使用同一套位置引用，协议实现自行决定落点、备份与失败处理。
-- 每个 artifact 带 `artifactLine` 属性：由路径、描述、存在性、大小与目录标记生成的单行文本，
-  工具渲染直接读取，不再各自拼接。
+- `artifacts` 只保存对 `files` 的引用：`{ file, description? }`，`file` 指向同一报告的
+  `files` 数组下标；不再在产出机器上 `stat` 产物，也不保存本机绝对路径、存在性、大小或目录标记。
+  路径由工具入参给出并自动并入 `files`，随后按文件协议导出和传输。
+- 展示产物时按 `file` 下标解析对应的 `FileRef`（`name`、`bytes` 等）再拼单行文本；引用缺失时
+  退化为“文件 #下标”。
 - 跨机 commissionSession（`extra.remote.role === "agent"`）不向本地 commissionClient 投递：它写入本会话的
   `guild.report` 块与内存 cache，由 commissionClient 轮询取回（Guild Server 侧由 server 推 SSE）。commissionClient
   从推送或 `guild_collect` 对账读到摘要/拒绝与产物。
@@ -283,7 +285,7 @@ commissionClient/commissionSession id、工作区、路径、权限、轮次、�
 - 回报内容放在可选的 `report` 字段里，结构与其它地方的 report 值一致：
   `{ commissionId, round, outcome, summary?, artifacts?, files? }`（`report` 只在终态返回；非终态的
   `acceptance` 与待回答 `question` 在 `commission` 视图里，且 `guild_list_commissions` 同样反映）。
-- 远端节点的 `report` 带 `artifacts` 时，结果 JSON 前会带一条“文件未跨机传输”的提示文本块。
+- 报告里的 `artifacts` 只保存对同一报告 `files` 的引用；需要文件本体时查看 `report.files`。
 - 不等待、不轮询、不开启 turn：`completed`/`declined` 带 `report`，`in_progress` 表示
   本轮回报还没到；commissionSession 在执行或等确认时也是 `in_progress`，这是正常状态，不是失败。
 - 冷读历史页时按轮次取最新一条 `guild.report`；只有旧轮回报时不会把新轮置为

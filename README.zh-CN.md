@@ -10,7 +10,7 @@
 > （当前 `0.0.x`）对应最新开发版本；0.0.3 在 `0.0.x` 上开发，可以从本地路径安装，或按
 > `beta` 标签发布（在发布 0.0.3 之前，npm 上的 `beta` 仍是 0.0.2）。beta 之间
 > 工具契约仍可能变化。0.0.3 新增**跨机委托**：
-> 可以把委托发布到另一台机器上的 DSH，远端仍是普通会话、可从侧栏打开，报告与产物路径
+> 可以把委托发布到另一台机器上的 DSH，远端仍是普通会话、可从侧栏打开，报告与产物引用
 > 通过 Guild Server SSE 或 p2p 状态轮询收回。详见 [docs/remote.md](docs/remote.md)。
 
 ## 术语
@@ -183,8 +183,7 @@ Guild Server 通过 commissionClient 主动打开的 SSE 长连接推回；p2p �
 `accepted` 把接受状态从 `pending` 改为 `accepted`（每轮最多一次，远端流程要求评估后先 `ask` 或
 `accepted`/`declined`，不能直接 `completed`，本地保留直接终态）；`declined` 可带
 `suggestedWorkspace` 与 `workspaceDescriptionUpdatedAt`；只有 `completed` 支持 `artifacts`/`files`。
-`reportSeq` 在每轮内单调递增，重复到达幂等，终态只成功一次。产物默认只回传远端绝对路径与存在性/大小；把路径也写进 `guild_report`
-的 `files` 时，工具里只有文件引用 `{ name, bytes?, sha256?, location }`，其中
+`reportSeq` 在每轮内单调递增，重复到达幂等，终态只成功一次。`files` 是文件传输层，`artifacts` 只保存指向同一报告 `files` 下标的引用；`guild_report` 入参用本机绝对路径标识产物并自动并入 `files`。工具里只传文件引用 `{ name, bytes?, sha256?, location }`，其中
 `location` 只有一个 `{ protocol, extra? }`；接收方按文件协议注册表拉取
 （内置 `local`、直连 p2p 的委托级 blob 存储、Guild Server 缓存，或其它插件注册的协议）。
 协议特有数据全部放在 `extra`，工具不校验；多备份由协议实现内部处理。
@@ -346,9 +345,11 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 - **一轮只有一个终态回报；追加可以开下一轮。** `ask`/`accepted` 是轮内事件（不结算 job；`guild_append` 回答待回答问题且不新开轮次）。`guild_append` 在 in_progress 时只
   steering（并回答待回答问题），在 completed 时开 N+1 轮并登记新的回报任务，所以可以再报一次；同一轮
   重复终态回报会被拒绝，终态只结算一次。cancelled/failed/declined 的委托不能追加（没有可继续的开放轮次，resume 也不会选中），需要新开一条委托。
-- **跨机文件默认只回路径，显式 `files` 才交付。** 报告默认只带远端路径与 `exists/bytes`；
-  把路径也写进 `guild_report` 的 `files` 时，工具里只传文件位置（一个
-  `{ protocol, extra? }`），接收方按协议拉取（受两端限额与 `acceptFiles` 约束；直连 p2p 的委托级 blob 存储无 TTL）。跨机报告回收依赖 Guild Server 的常驻事件流，或 p2p 的状态轮询/对账；远端离线时委托保持
+- **`files` 是文件传输层，`artifacts` 只保存文件引用。** 工具里只传文件位置（一个
+  `{ protocol, extra? }`），接收方按协议拉取（受两端限额与 `acceptFiles` 约束；直连 p2p 的委托级 blob 存储无 TTL）。
+  `guild_report` 的 `artifacts` 入参用本机绝对路径标识产物，这些路径会自动并入 `files`；报告只保存
+  `{ file, description? }`，`file` 指向同一报告 `files` 的下标，不再带本机路径、存在性或大小。
+  跨机报告回收依赖 Guild Server 的常驻事件流，或 p2p 的状态轮询/对账；远端离线时委托保持
   `in_progress`，不会自动判失败。
 - **节点直连需要网络可达。** commissionClient 只做出站连接，因此 commissionClient 在 NAT 后没问题；远端在 NAT
   后且没有端口转发时，需要 VPN/Tailscale/`ssh -L` 或未来的公会服务中继。接收端需要

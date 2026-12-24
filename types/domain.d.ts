@@ -55,12 +55,9 @@ export interface StagedFile {
 }
 
 export interface GuildArtifact {
-  path: string
+  /** Index into the same report's `files` array. */
+  file: number
   description?: string
-  exists?: boolean
-  bytes?: number
-  isDirectory?: boolean
-  artifactLine?: string
 }
 
 export type CommissionStatus =

@@ -172,8 +172,8 @@ remote:
 
 ## 限制
 
-- 文件默认只给远端路径与存在性/大小；显式 `files` 才交付字节，文件引用只带一个
-  `location: { protocol, extra? }`，协议实现自行拉取和校验。
+- `files` 是文件传输层，文件引用只带一个 `location: { protocol, extra? }`，协议实现自行拉取和校验；
+  `artifacts` 只保存指向同一报告 `files` 下标的 `{ file, description? }`。
 - 无端到端加密；签名只保证身份与完整性，不可信网络必须加 TLS/VPN。
 - 节点密钥是 1 私钥 + n 公钥，不是 per-pair；私钥泄露需要轮换并更新所有节点。
 - `commissionClient` 需要 `sessionController`；接收端需要 `ctx.webServer` 或 `receiver.listen`。

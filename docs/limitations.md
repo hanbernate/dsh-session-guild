@@ -96,9 +96,9 @@ README 汇总了用户在生产环境依赖本插件前必须知道的限制；�
 
 ## 跨机委托
 
-- **文件只传位置，接收方主动拉取。** 报告默认只回 `artifacts` 的绝对路径、`exists/bytes`；
-  把路径也写进 `files` 时，工具里只有文件引用 `{ name, bytes?, sha256?, location }`，
-  `location` 只有一个 `{ protocol, extra? }`，不带字节。接收方按协议注册表拉取：内置协议包括
+- **文件只传位置，接收方主动拉取。** 工具里只有文件引用 `{ name, bytes?, sha256?, location }`，
+  `location` 只有一个 `{ protocol, extra? }`，不带字节；`artifacts` 只保存指向同一报告
+  `files` 下标的 `{ file, description? }`。接收方按协议注册表拉取：内置协议包括
   本机 `local`、直连的接收方/发送方委托级 blob 与 Guild Server 服务端文件缓存；第三方可以注册自己的协议，
   一个位置的多备份由协议实现自己处理。限额只来自各自本机的 `receiver.maxFileBytes` /
   `maxFilesPerSet` / `maxFileSetBytes` 与 `fileTimeoutMs`：发送端预检、接收端再校验，

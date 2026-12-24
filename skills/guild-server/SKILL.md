@@ -156,7 +156,7 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
       "title": "",
       "group": "",
       "access": "",
-      "artifacts": { "path": "", "description": "", "exists": "", "bytes": "", "isDirectory": "" },
+      "artifacts": { "file": "", "description": "" },
       "checkedAt": "",
       "code": "",
       "error": ""
@@ -176,18 +176,15 @@ server 生成 `commissionId`、保存委托状态，并通过节点打开的 `/e
 | `commissions[].title` | 可选 | 会话标题展示 |
 | `commissions[].group` | 可选 | 发布后 server 解析出的有效接收 ACL 组；**BOM 键就是 `group`，不是 `groupId`** |
 | `commissions[].access` | 可选 | 有效 ACL；社区版返回 `{ owner, group, other }` 对象（插件当前按模式字符串归一化，暂不能直接消费，见下方差异） |
-| `commissions[].artifacts` | 可选 | 报告产物列表；下面五个子字段给出路径与存在性/大小等。未选中时响应也可能是 `[]`（wire 默认值） |
-| `commissions[].artifacts[].path` | 可选 | 产物路径，公开展示 |
+| `commissions[].artifacts` | 可选 | 报告产物引用；每个条目用 `file` 指向同一报告 `files` 的下标。未选中时响应也可能是 `[]`（wire 默认值） |
+| `commissions[].artifacts[].file` | 可选 | 指向 `files` 数组下标 |
 | `commissions[].artifacts[].description` | 可选 | 产物说明 |
-| `commissions[].artifacts[].exists` | 可选 | 产物体是否存在 |
-| `commissions[].artifacts[].bytes` | 可选 | 产物字节数 |
-| `commissions[].artifacts[].isDirectory` | 可选 | 产物是否为目录 |
 | `commissions[].checkedAt` | 可选 | server 观测时间戳，展示用 |
 | `commissions[].code` | 可选 | 批量失败项的错误码（如 `not-found`）；外层信封仍成功 |
 | `commissions[].error` | 可选 | 批量失败项的错误文本 |
 
-插件当前不请求 `files`（服务端支持 `digest`/`name`/`bytes`），附件仍从
-`commission.reported`/报告帧获取；但 `files` 列表仍可能以 `files: []` 出现在查询响应里，这是
+插件现在请求 `files`（服务端支持 `digest`/`name`/`bytes`），把内容描述符转换为带
+`guild-server` 位置的 `FileRef`；`files` 仍可能以 `files: []` 出现在查询响应里，这是
 wire 默认值，不代表 BOM 选中了它。`missing` 是服务端强制保留的控制字段，响应里通过
 `status: "missing"` 表达，不写进 BOM。
 
@@ -238,6 +235,6 @@ wire 默认值，不代表 BOM 选中了它。`missing` 是服务端强制保留
 - 无端到端加密；签名只保证身份与完整性，跨不可信网络必须加 TLS/VPN。
 - 节点密钥是 1 私钥 + n 公钥，不是 per-pair；私钥泄露需要轮换并更新 server 与所有节点。
 - Guild Server 的委托状态与文件缓存由 server 持久化；插件不复制其状态，也不在本地建 blob cache。
-- 文件默认只给远端路径与存在性/大小；显式 `files` 才交付字节，文件引用只带一个
-  `location: { protocol, extra? }`，协议实现自行拉取和校验。
+- `files` 是文件传输层，文件引用只带一个 `location: { protocol, extra? }`，协议实现自行拉取和校验；
+  `artifacts` 只保存指向同一报告 `files` 下标的 `{ file, description? }`。
 - Guild Server 没有协议 `/identity`、`/health`、cancel；`kill` 只影响本机回报任务。

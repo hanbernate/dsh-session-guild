@@ -15,7 +15,7 @@ the result. No user message is inserted into the client session.
 > (the npm `beta` tag still points at 0.0.2 until then). The tool contract may
 > still change between beta releases. 0.0.3 adds **remote nodes**: publish a commission to a DSH
 > instance on another machine, keep it as a normal Session in that machine's
-> sidebar, and receive the report and artifact paths over SSE (Guild Server) or
+> sidebar, and receive the report and artifact references over SSE (Guild Server) or
 > p2p status polling. It also carries files: files attached to the commission are staged into the
 > agent, and report files can come back, locally or across machines. See
 > [docs/remote.md](docs/remote.md).
@@ -239,15 +239,16 @@ reports must `ask` or `accepted`/`declined` before `completed`; local keeps dire
 terminal reports); `declined` can carry `suggestedWorkspace` and
 `workspaceDescriptionUpdatedAt`; only `completed` supports `artifacts`/`files`.
 `reportSeq` is monotonic per `(commissionId, round)`; duplicates are idempotent and a
-terminal report settles once. Artifacts travel as remote absolute paths plus
-existence/size by default; pass those paths in `files` to deliver the bytes
-themselves. Tools carry only file references with one
-`location: { protocol, extra? }`; the receiving node pulls the bytes through the
-registered file protocol (`local`, direct-p2p commission blob store, Guild Server cache, or a
-protocol added by another plugin). Protocol-specific data stays in `extra` and
-is not validated by the tools; multiple backups are handled inside the protocol
-implementation. Text (summary and artifact locations) travels on Guild Server SSE (p2p uses status
-polling); attachment bytes never do.
+terminal report settles once. `files` is the transport layer: tools carry only file
+references with one `location: { protocol, extra? }`, and the receiving node pulls the
+bytes through the registered file protocol (`local`, direct-p2p commission blob store,
+Guild Server cache, or a protocol added by another plugin). `artifacts` names the
+delivered files as `{ file, description? }`, where `file` is an index into the same
+report's `files`; the report input still identifies an artifact by its absolute path,
+which is automatically added to `files`. Protocol-specific data stays in `extra` and is
+not validated by the tools; multiple backups are handled inside the protocol
+implementation. Text (summary and artifact references) travels on Guild Server SSE
+(p2p uses status polling); attachment bytes never do.
 
 Remote publish has no plugin confirmation card: choose the target interactively
 first (call `guild_list_workspaces`, present candidate nodes/workspaces with

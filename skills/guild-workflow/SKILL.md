@@ -136,9 +136,10 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 - `guild_list_workspaces` 的 workspace 行会带 `descriptionUpdatedAt`（与 `description` 并列）。
   接收端可能根据实际能力/职责更新本机描述，并在 `declined` 里返回新的 `workspaceDescriptionUpdatedAt`；
   看到该字段就重新调用 `guild_list_workspaces` 再决定下一步。
-- `artifacts` 默认只有绝对路径、存在性和大小；把路径放进 `files` 才会交付文件本体：
-  工具只传文件位置（一个 `{ protocol, extra? }`），接收方按文件协议拉取。内置协议覆盖
-  本机、直连 p2p 的委托级 blob 与 Guild Server 服务端缓存；多备份和特殊返回由协议实现放进 `extra`。
+- `files` 是文件传输层，工具只传文件位置（一个 `{ protocol, extra? }`），接收方按文件协议拉取；
+  `artifacts` 只保存 `{ file, description? }`，`file` 指向同一报告 `files` 数组的下标。
+  内置协议覆盖本机、直连 p2p 的委托级 blob 与 Guild Server 服务端缓存；多备份和特殊返回由协议实现
+  放进 `extra`。`artifacts` 入参仍是本机路径，这些路径会自动并入 `files`。
 
 ## 轮内事件：ask / accepted / declined / completed
 
@@ -171,8 +172,8 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 - 结果里如果提示某个已完成 commission 的 job 还没结算，按它给出的清理动作处理，不要把这条委托当成失败。
 - 报告默认经 background job 送达（`reportDelivery: auto`）；宿主没有 jobs 时退回消息投递，
   远端委托则降级为 collect-only——节点已经接了，不会回滚。
-- 产物：`artifacts` 只回路径与存在性/大小；需要文件本体时 commissionAgent 把同一批绝对路径再放进
-  `files`，插件为每个文件生成一个位置引用，commissionClient 收到只读附件前按协议主动拉取。
+- 产物：`artifacts` 只保存对 `files` 的引用（`{ file, description? }`）；文件本体由
+  `files` 的位置引用交付，commissionClient 收到只读附件前按协议主动拉取。
   文本报告本身不落聊天消息。
 
 ## 续轮、恢复与收尾
@@ -183,7 +184,7 @@ commissionAgent 是一个人、一个 agent，或者同一个会话里的人和 
 - **恢复**：重启后 commissionSession 若被归档，先 `guild_resume`。它只恢复并唤醒已有会话，绝不新建；
   对已完成的 commission 传 id 只做恢复，不改状态、round 或 job，用来给后面的 append 铺路。
 - **归档级联**：commissionClient 会话被归档时，它的 commissionSession 会一起归档（宿主支持归档事件时）。
-- **收尾**：确认报告、产物路径和用户要的下一步都齐了再回话；没有必要时不要留一堆 `in_progress`。
+- **收尾**：确认报告、产物引用和用户要的下一步都齐了再回话；没有必要时不要留一堆 `in_progress`。
 
 ## publish、subagent 与 workflow 是不同层，不互斥
 

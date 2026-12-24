@@ -684,7 +684,8 @@ BOM 约定：
       "title": "",
       "group": "",
       "access": "",
-      "artifacts": { "path": "", "description": "", "exists": "", "bytes": "", "isDirectory": "" },
+      "artifacts": { "file": "", "description": "" },
+      "files": { "digest": "", "name": "", "bytes": "" },
       "checkedAt": "",
       "code": "",
       "error": ""
@@ -1019,10 +1020,10 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"reportSeq"
 - `outcome`：`ask | accepted | declined | completed`（缺省 `completed`）。`ask` 把问题写在 `summary`，只设置一个待回答问题（不改变委托状态/接受状态，不结算；回答由 `guild_append` 投递且不新开 round）；`accepted` 把接受状态从 `pending` 改为 `accepted`（每轮最多一次，可在 `ask` 前后；远端流程要求先 `ask` 或 `accepted`/`declined`，不能直接 `completed`，本地保留直接 `completed`）；`declined` 拒绝，`summary` 即原因，可带 `suggestedWorkspace`（与 publish 兼容的 workspace ref）与 `workspaceDescriptionUpdatedAt`（仅接收端确实更新了描述时，UTC ISO-8601）；`completed` 完成。
 - `artifacts` / `files`：只有 `completed` 支持；`ask`/`accepted`/`declined` 不支持。
 - `reportSeq`：同一 `(commissionId, round)` 内单调递增，由插件维护并写入记录/报告块/上行请求；同一 `(commissionId, round, reportSeq)` 幂等，终态只能成功一次。
-- `artifacts`：在**产出机器**上 `stat`，记录 `exists/bytes/isDirectory`；路径不存在也
-  不阻断回报，但会标 `exists:false`。
-- 默认只回传**远端路径 + 存在性/大小**（`artifacts`）。需要把文件本体交给发起方时，
-  把绝对路径写进 `files`。插件把每个文件导出成一个位置引用
+- `artifacts` 只保存 `{ file, description? }`：`file` 指向同一报告 `files` 的下标，不再在
+  产出机器上 `stat`，也不保存本机路径、存在性、大小或目录标记。`guild_report` 入参仍用本机
+  绝对路径标识产物，这些路径会自动并入 `files`；产物必须是普通文件（目录先打包）。
+- `files` 是文件传输层。插件把每个文件导出成一个位置引用
   `{ name, bytes?, sha256?, location: { protocol, extra? } }`；内置协议实现可能先上传到
   直连 p2p 委托级 blob（仅直连 p2p）或 Guild Server 服务端缓存，再让发起方按位置拉取（见
   [文件位置与 blob 路由](#文件位置与-blob-路由)）。
@@ -1163,7 +1164,7 @@ data: {"type":"commission.reported","commissionId":"q-…","round":1,"reportSeq"
 
 - **Guild Server 服务端尚未在本仓库实现**：本仓库只定义/更新客户端、协议文档、类型与 mock 测试中的最小契约（publish `routing`、workspace `descriptionUpdatedAt`、report `status` 四态 + `reportSeq`、事件/查询的 `acceptance`/`question`/最新报告字段、同轮幂等与终态一次结算）；后续独立 Guild Server 实现需按 [5.5](#55-append--resume--report-与错误) 与 5.6 的契约补齐。
 - **工作区描述写入不在本插件内**：本仓库只读取/透传 `description` 与 `descriptionUpdatedAt`；描述的实际更新由本机身份/工作区描述提供方（或 `receiver.allowedWorkspaces` 配置维护方）完成，插件不新增描述编辑工具。接收端在 `declined` 中携带 `workspaceDescriptionUpdatedAt` 提醒发起方重新 `guild_list_workspaces`。
-- **文件传输需要显式 `files`**：默认报告只带远端路径与存在性/大小；带文件时只传
+- **文件传输走 `files`**：报告只带文件位置引用，`artifacts` 只保存指向同一报告 `files` 的引用；带文件时只传
   文件位置，接收方按协议拉取，并受两端限额、`acceptFiles` 与直连委托级存储（无 TTL）约束。
 - **一次发布一个目标**：节点可以很多，但广播/竞价/首个接受者属于未来的公会服务。
 - **节点直连需要可达性**：双向 NAT 需要隧道或服务中继。

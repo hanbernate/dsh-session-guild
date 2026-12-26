@@ -412,6 +412,13 @@ Config lives in the profile patch for the plugin row:
 | `guildServer` | `[]` | Guild Server implementations. Same network fields as `remote`, but `url` is required and `publicKey` / `publicKeyFile` are rejected (a Guild Server never calls this node back). The `server: true` marker was replaced by which table the entry lives in. See [docs/remote.md](docs/remote.md). |
 | `receiver` | `{enabled:false}` | The receiver-side inbound route: `enabled`, `nodeId`, `nodeName`, `description`, `privateKeyFile` (default `$DSH_HOME/session-guild/node-key.pem`, 0600), `path` (base prefix, default `/guild/v1`), `paths` (per-endpoint full path overrides), `listen` (`true` or `{host,port,tls:{certFile,keyFile}}`; omitted means reuse `ctx.webServer`), `allowedWorkspaces` (entries are workspace ids or `{ id, description, descriptionUpdatedAt? }`; exposed p2p/server workspaces and remote `guild_list_workspaces` rows carry `description` and optional `descriptionUpdatedAt`), `maxBodyBytes`, `maxArtifacts`, `maxFileBytes` (64MiB), `maxFilesPerSet` (20, ≤100), `maxFileSetBytes` (256MiB), `fileTimeoutMs`, `acceptFiles`, `maxBlobBytesPerCommission` (2GiB, direct p2p store only, durable with no TTL or plugin prune), `maxBlobBytesTotal` (direct p2p blob store's global total capacity quota across commissions; positive integer, default 8GiB = `8 * 1024 * 1024 * 1024`), `blobDir`, `tempDir` (temporary download/staging root; defaults to the system temp dir and is cleaned by the system or external tooling), `ledgerTtlMs`, `ledgerFile`. `enabled: true` requires at least one `remote[]` entry that carries a public key or a `guildServer[]` implementation; a desktop adds `listen` to open its own LAN port. See [docs/remote.md](docs/remote.md). |
 
+When `receiver.nodeId` is omitted, it defaults to the SHA-256 hash (64 lowercase
+hex characters) of local hardware facts plus the generation timestamp. The first
+id needed by a remote feature is stored at `$DSH_HOME/session-guild/node-id`
+(0600) and reused across restarts; a configured id is never replaced. When
+`receiver.nodeName` is omitted it defaults to the machine's server name
+(`os.hostname()`).
+
 Configuration problems are logged one by one under four lists: `configErrors`
 (top level, including duplicate ids across the two tables), `remoteErrors`,
 `guildServerErrors`, and `receiverErrors`. `receiver.trustedNodes` is derived

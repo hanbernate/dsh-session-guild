@@ -358,7 +358,7 @@ function createRuntime(ctx, settings) {
  * @param {Record<string, unknown>} [config] - Raw row config (no schema is declared).
  */
 export function apply(ctx, config = {}) {
-  const settings = runtimeConfig.normalizeConfig(config)
+  const settings = runtimeConfig.normalizeConfig(runtimeConfig.prepareNodeIdentity(config, ctx.logger))
   for (const section of ERROR_SECTIONS) {
     for (const message of settings[section] ?? []) ctx.logger?.warn?.(`session-guild: ${message}`)
   }

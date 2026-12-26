@@ -2152,7 +2152,7 @@ test('receiver.listen opens a dedicated listener even when a host web server exi
 test('config: receiver requires trusted peer public keys; auth lives at the top level', () => {
   const settings = configModule.normalizeConfig({
     auth: 'ed25519',
-    receiver: { enabled: true, nodeId: 'hub' },
+    receiver: { enabled: true, nodeId: 'hub', nodeName: 'hub' },
     remote: [{ id: 'winbox', name: '渲染机', url: 'http://127.0.0.1:3080', publicKey: 'peer-public-key' }],
   })
   assert.equal(settings.receiver.enabled, true)

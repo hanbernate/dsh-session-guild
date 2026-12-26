@@ -251,6 +251,11 @@ receiver:
 
 ### 2.3 只配一边（单向调用）
 
+节点身份默认值：省略 `receiver.nodeId` 时，取本机硬件信息 + 生成时间戳的 SHA-256
+哈希串（64 位小写十六进制）；远端功能首次需要它时保存到
+`$DSH_HOME/session-guild/node-id`（0600）并跨重启复用。省略 `receiver.nodeName`
+时默认取本机 servername（`os.hostname()`）。显式配置的值始终优先。
+
 A→B，A 主动调用 B：
 
 - A：出站身份来自 `receiver` 段——`receiver.nodeId` 是发出去的 id，本机私钥

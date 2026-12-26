@@ -317,6 +317,11 @@ DSH 重启后不会自动续跑。需要继续时，让助手恢复未完成的�
 | `guildServer` | `[]` | Guild Server 实现；网络字段同 `remote`，但 `url` 必填、不允许 `publicKey` / `publicKeyFile`（server 不反向调用本节点）。原 `server: true` 标记已改为由所在表决定。详见 [docs/remote.md](docs/remote.md) |
 | `receiver` | `{enabled:false}` | 接收端入站路由：`enabled`、`nodeId`、`nodeName`、`description`、`privateKeyFile`（默认 `$DSH_HOME/session-guild/node-key.pem`，0600）、`path`（基准前缀，默认 `/guild/v1`）、`paths`（按端点覆盖完整路径）、`listen`（`true` 或 `{host,port,tls:{certFile,keyFile}}`，省略则复用 `ctx.webServer`）、`allowedWorkspaces`（条目为 workspace id 或 `{ id, description, descriptionUpdatedAt? }`；p2p/server 对外工作区与远端 `guild_list_workspaces` 行带 `description` 与可选 `descriptionUpdatedAt`）、`maxBodyBytes`、`maxArtifacts`、`maxFileBytes`(64MiB)、`maxFilesPerSet`(20，≤100)、`maxFileSetBytes`(256MiB)、`fileTimeoutMs`、`acceptFiles`、`maxBlobBytesPerCommission`(2GiB，仅直连 p2p 使用，持久保存、无 TTL、无插件清理)、`maxBlobBytesTotal`(直连 p2p blob 存储的全局总容量配额，所有委托合计；正整数，默认 8GiB = `8 * 1024 * 1024 * 1024`)、`blobDir`、`tempDir`(临时下载/staging 根目录，默认系统临时目录，由系统或外部脚本清理)、`ledgerTtlMs`、`ledgerFile`。`enabled: true` 要求 `remote[]` 里至少有一个带公钥的条目，或至少有一个 `guildServer[]` 实现；桌面版加 `listen` 自开 LAN 端口，详见 [docs/remote.md](docs/remote.md) |
 
+省略 `receiver.nodeId` 时，默认取本机硬件信息 + 生成时间戳的 SHA-256 哈希串
+（64 位小写十六进制）。远端功能首次需要这个 id 时，会保存到
+`$DSH_HOME/session-guild/node-id`（0600）并跨重启复用；显式配置的 id 不会被替换。
+省略 `receiver.nodeName` 时默认使用本机 servername（`os.hostname()`）。
+
 配置错误分四类逐条打印：`configErrors`（顶层，含跨表重复 id）、`remoteErrors`、
 `guildServerErrors`、`receiverErrors`。`receiver.trustedNodes` 由带公钥的 `remote[]`
 条目派生；本机不再声明权限上限，接收会话按 `guild-receive` skill 自行判断。
